@@ -9152,6 +9152,7 @@ dependencies = [
  "bytemuck",
  "glam 0.34.4",
  "glow",
+ "khronos-egl",
  "libloading",
  "meshing",
  "world",

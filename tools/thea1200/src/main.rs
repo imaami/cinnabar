@@ -9,12 +9,58 @@
 
 mod geometry;
 mod gles;
+mod pbuffer;
 mod scene;
 mod window;
 
 use glow::HasContext as _;
+use std::ffi::OsString;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
+
+const SIZE: [i32; 2] = [640, 360];
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Mode {
+    Window,
+    Pbuffer,
+    Copy,
+}
+
+fn options(args: impl IntoIterator<Item = OsString>) -> Option<(Mode, bool)> {
+    let (mut mode, mut quick) = (Mode::Window, false);
+    for arg in args {
+        match arg.to_str()? {
+            "--smoke" if !quick => quick = true,
+            "--pbuffer" if mode == Mode::Window => mode = Mode::Pbuffer,
+            "--copy" if mode == Mode::Window => mode = Mode::Copy,
+            _ => return None,
+        }
+    }
+    Some((mode, quick))
+}
+
+/// Print just graphics library names, never process addresses or environment contents.
+fn libraries() {
+    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else {
+        return;
+    };
+    let libs = maps
+        .lines()
+        .filter_map(|line| line.rsplit_once('/').map(|x| x.1))
+        .filter(|file| {
+            [
+                "libEGL", "libGLES", "libMali", "libmali", "libSDL2", "libGLX", "libgbm", "libdrm",
+            ]
+            .iter()
+            .any(|prefix| file.starts_with(prefix))
+                || file.ends_with("_dri.so")
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    for file in libs {
+        println!("mapped={file}");
+    }
+}
 
 /// Known CPU adapters cannot give us useful GPU timings.
 fn software(renderer: &str) -> bool {
@@ -34,7 +80,19 @@ fn memory() {
         for line in data.lines() {
             if matches!(
                 line.split_once(':').map(|x| x.0),
-                Some("MemTotal" | "MemAvailable" | "MemFree" | "VmHWM" | "VmRSS" | "VmSwap")
+                Some(
+                    "MemTotal"
+                        | "MemAvailable"
+                        | "MemFree"
+                        | "Buffers"
+                        | "Cached"
+                        | "SReclaimable"
+                        | "Shmem"
+                        | "SwapFree"
+                        | "VmHWM"
+                        | "VmRSS"
+                        | "VmSwap"
+                )
             ) {
                 println!("{line}");
             }
@@ -76,19 +134,55 @@ fn identify(gl: &glow::Context) -> Result<bool, String> {
     }
 }
 
-/// One warm frame includes pixel verification. Timed swaps share the same
-/// geometry, with a final drain included in throughput to bound queued work.
-fn run(quick: bool) -> Result<bool, String> {
-    println!("THEA1200 | {} | relief", std::env::consts::ARCH);
+fn run(mode: Mode, quick: bool) -> Result<bool, String> {
+    println!(
+        "THEA1200 | {} | relief | mode={mode:?}",
+        std::env::consts::ARCH
+    );
     memory();
-    let win = window::Window::open()?;
-    let gl = win.gl();
-    let sw = identify(&gl)?;
+    match mode {
+        Mode::Window => {
+            let mut win = window::Window::open(false)?;
+            let gl = win.gl();
+            measure(&gl, win.size, quick, || win.present(&gl))
+        }
+        Mode::Pbuffer | Mode::Copy => {
+            let mut win = (mode == Mode::Copy)
+                .then(|| window::Window::open(true))
+                .transpose()?;
+            let buffer = pbuffer::Pbuffer::open(SIZE)?;
+            let gl = buffer.gl()?;
+            if let Some(ref mut win) = win {
+                println!("Presentation: GPU readback to SDL software window");
+                measure(&gl, SIZE, quick, || win.present(&gl))
+            } else {
+                println!(
+                    "Offscreen only. No TV presentation. Each frame waits for GPU completion."
+                );
+                measure(&gl, SIZE, quick, || {
+                    // SAFETY: this thread owns the current pbuffer context.
+                    unsafe { gl.finish() };
+                    Ok(())
+                })
+            }
+        }
+    }
+}
+
+/// One warm frame includes pixel verification. Timed frames reuse geometry.
+fn measure(
+    gl: &glow::Context,
+    size: [i32; 2],
+    quick: bool,
+    mut present: impl FnMut() -> Result<(), String>,
+) -> Result<bool, String> {
+    libraries();
+    let sw = identify(gl)?;
     if sw {
         println!("CPU software renderer detected. Disregard performance results.");
     }
-    let mut pipe = gles::Pipeline::new(&gl, win.size)?;
-    let aspect = win.size[0] as f32 / win.size[1] as f32;
+    let mut pipe = gles::Pipeline::new(gl, size)?;
+    let aspect = size[0] as f32 / size[1] as f32;
     let palette = scene::palette()?;
     for radius in [2, 3, 5] {
         let start = Instant::now();
@@ -104,9 +198,10 @@ fn run(quick: bool) -> Result<bool, String> {
             (start.elapsed() - mesh_time).as_secs_f64() * 1000.
         );
         pipe.draw(scene::camera(0.35, aspect));
-        pipe.verify(win.size)?;
+        pipe.verify(size)?;
         println!("Center readback passed");
-        win.present()?;
+        present()?;
+        pipe.check()?;
         if quick {
             continue;
         }
@@ -117,7 +212,7 @@ fn run(quick: bool) -> Result<bool, String> {
             let frame = Instant::now();
             let angle = 0.35 + times.len() as f32 * 0.014;
             pipe.draw(scene::camera(angle, aspect));
-            win.present()?;
+            present()?;
             times.push(frame.elapsed());
         }
         // SAFETY: the original context is still current.
@@ -131,7 +226,7 @@ fn run(quick: bool) -> Result<bool, String> {
         let percentile =
             |p: usize| times[(p * times.len()).div_ceil(100) - 1].as_secs_f64() * 1000.;
         println!(
-            "frames={} elapsed_s={:.3} synthetic_fps={:.2} swap_loop_ms_p50={:.2} p95={:.2}",
+            "frames={} elapsed_s={:.3} synthetic_fps={:.2} frame_loop_ms_p50={:.2} p95={:.2}",
             times.len(),
             duration.as_secs_f64(),
             times.len() as f64 / duration.as_secs_f64(),
@@ -144,18 +239,14 @@ fn run(quick: bool) -> Result<bool, String> {
 }
 
 fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
-    let quick = match args.next() {
-        None => false,
-        Some(arg) if arg == "--smoke" && args.next().is_none() => true,
-        _ => {
-            eprintln!("Usage: thea1200 [--smoke]");
-            return ExitCode::from(64);
-        }
+    let Some((mode, quick)) = options(std::env::args_os().skip(1)) else {
+        eprintln!("Usage: thea1200 [--pbuffer | --copy] [--smoke]");
+        return ExitCode::from(64);
     };
-    match run(quick) {
+    match run(mode, quick) {
         Ok(false) => ExitCode::SUCCESS,
         Ok(true) => ExitCode::from(2),
+        Err(message) if message == "Stopped by user" => ExitCode::from(130),
         Err(message) => {
             eprintln!("Test failed: {message}");
             ExitCode::FAILURE
@@ -165,6 +256,25 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn display_modes_are_exclusive_and_smoke_is_independent() {
+        let parse = |s: &str| super::options(s.split_whitespace().map(Into::into));
+        assert_eq!(parse(""), Some((super::Mode::Window, false)));
+        assert_eq!(parse("--smoke --copy"), Some((super::Mode::Copy, true)));
+        assert_eq!(
+            parse("--pbuffer --smoke"),
+            Some((super::Mode::Pbuffer, true))
+        );
+        for args in [
+            "--copy --pbuffer",
+            "--smoke --smoke",
+            "--copy --copy",
+            "--oops",
+        ] {
+            assert_eq!(parse(args), None);
+        }
+    }
+
     #[test]
     fn recognize_software_even_in_a_composite_name() {
         assert!(super::software(

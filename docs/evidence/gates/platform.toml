@@ -21,8 +21,8 @@ open = [
 [[gap]]
 id = "platform-thea1200-display"
 kind = "unverified"
-paths = ["tools/thea1200/src/main.rs"]
-summary = "The offline GLES test measures synthetic opaque geometry. Native client rendering and hardware performance on THEA1200 remain unverified."
+paths = ["tools/thea1200/src/main.rs", "tools/thea1200/src/pbuffer.rs"]
+summary = "The native ARM32 build reached SDL X11 on a physical THEA1200 but could not obtain an EGL display. Default-display offscreen rendering and readback presentation still need hardware verification."
 closes_when = "A physical unit presents a client session with recorded GPU identity, memory use and frame times."
 
 [[gap]]
