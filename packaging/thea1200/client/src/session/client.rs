@@ -68,7 +68,6 @@ struct ActiveWorld {
     prev_eye: Vec3,
     curr_eye: Vec3,
     sim_time: Duration,
-    last_sequence: u64,
     next_tick: Instant,
     world_time_ticks: i64,
     lightmap_dirty: bool,
@@ -318,7 +317,7 @@ impl ActiveWorld {
             |packet| net.send_movement_packet(packet).is_ok(),
         );
         let context = PhysicsTickEvidenceContext {
-            fifo_sequence: self.last_sequence,
+            fifo_sequence: self.stream.committed_sequence(),
             pose_generation: self.ticker.session_generation(),
             dimension: self.stream.authority().current_dimension(),
             perspective: Default::default(),
@@ -439,6 +438,37 @@ impl ActiveWorld {
     }
 }
 
+/// Leave excess work in the bounded transport FIFO. Dropping even one sequence
+/// after a failed admission would block later commits indefinitely.
+fn drain_ingress(stream: &mut WorldStream, network: &mut NetworkHandle<usize>) -> Result<()> {
+    stream.begin_frame_work();
+    stream.begin_ingress();
+    let available = network.world_events_mut().len();
+    for _ in 0..available {
+        if stream.remaining_admission_capacity() == 0 {
+            break;
+        }
+        let Ok(item) = network.world_events_mut().try_recv() else {
+            break;
+        };
+        let sequence = item.identity().1;
+        match item {
+            WorldIngress::LevelChunk { event, payload, .. } => {
+                stream.submit_level_chunk_bytes(sequence, event, payload)?;
+                network.record_level_chunk_consumed();
+            }
+            WorldIngress::FastTransferBarrier { .. } => stream.commit_barrier(sequence)?,
+            WorldIngress::Event(item) => {
+                network.record_readiness_event_consumed(&item.event);
+                stream.submit(sequence, item.event)?;
+            }
+        }
+        stream.dispatch_ingress_decode();
+    }
+    stream.finish_ingress();
+    Ok(())
+}
+
 /// Runs a live Bedrock session until exit, disconnect or `--smoke` first rendered terrain frame.
 #[allow(clippy::too_many_arguments)]
 pub fn run_live(
@@ -540,7 +570,13 @@ pub fn run_live(
             }
 
             // 1. Drain control events (bootstrap, send confirmations, disconnects).
-            while let Ok(control) = network.control_events_mut().try_recv() {
+            loop {
+                use tokio::sync::mpsc::error::TryRecvError;
+                let control = match network.control_events_mut().try_recv() {
+                    Ok(control) => control,
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => bail!("network worker stopped"),
+                };
                 match control {
                     NetworkControlEvent::Bootstrap {
                         session_generation,
@@ -674,7 +710,6 @@ pub fn run_live(
                             prev_eye: initial_eye,
                             curr_eye: initial_eye,
                             sim_time: Duration::ZERO,
-                            last_sequence: 0,
                             next_tick: Instant::now(),
                             world_time_ticks: environment.initial_time,
                             lightmap_dirty: true,
@@ -715,7 +750,7 @@ pub fn run_live(
                             target.port
                         );
                     }
-                    NetworkControlEvent::Stopped { .. } => break,
+                    NetworkControlEvent::Stopped { .. } => bail!("session ended"),
                     NetworkControlEvent::StartupInitializationSent
                     | NetworkControlEvent::ChatPacketSent { .. }
                     | NetworkControlEvent::BlobCacheTelemetry { .. } => {}
@@ -729,35 +764,7 @@ pub fn run_live(
 
             if let Some(active) = &mut world {
                 apply_look_delta(&mut active.rotation, look_delta);
-                while let Ok(item) = network.world_events_mut().try_recv() {
-                    match item {
-                        WorldIngress::LevelChunk {
-                            sequence,
-                            event,
-                            payload,
-                            ..
-                        } => {
-                            active.last_sequence = sequence.get();
-                            let _ = active.stream.submit_level_chunk_bytes(
-                                sequence.get(),
-                                event,
-                                payload,
-                            );
-                            active.stream.dispatch_ingress_decode();
-                        }
-                        WorldIngress::FastTransferBarrier { sequence, .. } => {
-                            active.last_sequence = sequence.get();
-                            let _ = active.stream.commit_barrier(sequence.get());
-                        }
-                        WorldIngress::Event(sequenced) => {
-                            active.last_sequence = sequenced.sequence.get();
-                            let _ = active
-                                .stream
-                                .submit(sequenced.sequence.get(), sequenced.event);
-                            active.stream.dispatch_ingress_decode();
-                        }
-                    }
-                }
+                drain_ingress(&mut active.stream, &mut network)?;
 
                 let _ = active
                     .stream
