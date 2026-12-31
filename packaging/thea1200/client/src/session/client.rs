@@ -389,6 +389,9 @@ impl ActiveWorld {
         renderer: &mut WorldRenderer,
         textures: &GpuTerrainTextures,
     ) -> Result<()> {
+        if self.stream.pending_mesh_change_count() == 0 {
+            return Ok(());
+        }
         let tints = self.stream.resolved_biome_tints_snapshot();
         let assets = Arc::clone(self.stream.runtime_assets());
         let camera = self.curr_eye;

@@ -81,17 +81,11 @@ impl TextureAtlasPlan {
     pub fn resolve(&self, assets: &RuntimeAssets, reference: TextureRef) -> ResolvedTexture {
         let page = reference.page() as usize;
         let layer = reference.layer();
-        let source_grid = assets.texture_source_grid(reference).min(7);
-        let uv_scale = 2.0_f32.powi(-i32::from(source_grid));
-        let Some(&page_layers) = self.page_layer_counts.get(page) else {
-            return ResolvedTexture {
-                shard: 0,
-                local_layer: 0,
-                source_grid: 0,
-                uv_scale: 1.0,
-            };
-        };
-        if page_layers == 0 || layer >= page_layers {
+        if self
+            .page_layer_counts
+            .get(page)
+            .is_none_or(|&count| layer >= count)
+        {
             return ResolvedTexture {
                 shard: 0,
                 local_layer: 0,
@@ -99,6 +93,8 @@ impl TextureAtlasPlan {
                 uv_scale: 1.0,
             };
         }
+        let source_grid = assets.texture_source_grid(reference).min(7);
+        let uv_scale = 1.0 / f32::from(1u8 << source_grid);
         let sub_shard = (layer / self.max_layers_per_shard) as u16;
         let local_layer = (layer % self.max_layers_per_shard) as u16;
         ResolvedTexture {
@@ -130,77 +126,81 @@ impl GpuTerrainTextures {
         let mut shard_textures = Vec::with_capacity(plan.shards().len());
         let mut uploaded_bytes = 0usize;
 
-        // Decode each page once (rebuilding legacy carrier mip chains when needed).
-        let pages: Vec<_> = (0..assets.texture_pages().len())
-            .map(|index| {
-                assets
-                    .terrain_texture_page(index)
-                    .map_err(|e| format!("terrain texture page {index}: {e}"))
-            })
-            .collect::<Result<_, _>>()?;
-
         // SAFETY: the GLES 3.0 context is current on the owning thread and all slices are checked.
         unsafe {
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
-            for slice in plan.shards() {
-                let tex_array = &pages[slice.page_index];
-                let texture = gl.create_texture()?;
-                gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(texture));
-                let mip_count = tex_array.mips.len().max(1);
-                gl.tex_parameter_i32(
-                    glow::TEXTURE_2D_ARRAY,
-                    glow::TEXTURE_MIN_FILTER,
-                    if mip_count > 1 {
-                        glow::NEAREST_MIPMAP_LINEAR as i32
-                    } else {
-                        glow::NEAREST as i32
-                    },
-                );
-                gl.tex_parameter_i32(
-                    glow::TEXTURE_2D_ARRAY,
-                    glow::TEXTURE_MAG_FILTER,
-                    glow::NEAREST as i32,
-                );
-                gl.tex_parameter_i32(
-                    glow::TEXTURE_2D_ARRAY,
-                    glow::TEXTURE_WRAP_S,
-                    glow::REPEAT as i32,
-                );
-                gl.tex_parameter_i32(
-                    glow::TEXTURE_2D_ARRAY,
-                    glow::TEXTURE_WRAP_T,
-                    glow::REPEAT as i32,
-                );
-                gl.tex_parameter_i32(glow::TEXTURE_2D_ARRAY, glow::TEXTURE_BASE_LEVEL, 0);
-                gl.tex_parameter_i32(
-                    glow::TEXTURE_2D_ARRAY,
-                    glow::TEXTURE_MAX_LEVEL,
-                    (mip_count - 1) as i32,
-                );
-                for (level, mip) in tex_array.mips.iter().enumerate() {
-                    let side = mip.size as usize;
-                    let layer_bytes = side * side * 4;
-                    let start = slice.first_layer as usize * layer_bytes;
-                    let len = slice.layer_count as usize * layer_bytes;
-                    let bytes = mip
-                        .rgba8
-                        .get(start..start + len)
-                        .ok_or_else(|| format!("short mip {level} on page {}", slice.page_index))?;
-                    gl.tex_image_3d(
+            // Legacy pages rebuild the full mip chain. Drop it before decoding
+            // the next page, while still uploading every shard from this one.
+            for page in plan.shards().chunk_by(|a, b| a.page_index == b.page_index) {
+                let index = page[0].page_index;
+                let tex_array = assets
+                    .terrain_texture_page(index)
+                    .map_err(|e| format!("terrain texture page {index}: {e}"))?;
+                for slice in page {
+                    let texture = gl.create_texture()?;
+                    gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(texture));
+                    let mip_count = tex_array.mips.len().max(1);
+                    gl.tex_parameter_i32(
                         glow::TEXTURE_2D_ARRAY,
-                        level as i32,
-                        glow::RGBA8 as i32,
-                        mip.size as i32,
-                        mip.size as i32,
-                        slice.layer_count as i32,
-                        0,
-                        glow::RGBA,
-                        glow::UNSIGNED_BYTE,
-                        glow::PixelUnpackData::Slice(Some(bytes)),
+                        glow::TEXTURE_MIN_FILTER,
+                        if mip_count > 1 {
+                            glow::NEAREST_MIPMAP_LINEAR as i32
+                        } else {
+                            glow::NEAREST as i32
+                        },
                     );
-                    uploaded_bytes += bytes.len();
+                    gl.tex_parameter_i32(
+                        glow::TEXTURE_2D_ARRAY,
+                        glow::TEXTURE_MAG_FILTER,
+                        glow::NEAREST as i32,
+                    );
+                    gl.tex_parameter_i32(
+                        glow::TEXTURE_2D_ARRAY,
+                        glow::TEXTURE_WRAP_S,
+                        glow::REPEAT as i32,
+                    );
+                    gl.tex_parameter_i32(
+                        glow::TEXTURE_2D_ARRAY,
+                        glow::TEXTURE_WRAP_T,
+                        glow::REPEAT as i32,
+                    );
+                    gl.tex_parameter_i32(glow::TEXTURE_2D_ARRAY, glow::TEXTURE_BASE_LEVEL, 0);
+                    gl.tex_parameter_i32(
+                        glow::TEXTURE_2D_ARRAY,
+                        glow::TEXTURE_MAX_LEVEL,
+                        (mip_count - 1) as i32,
+                    );
+                    for (level, mip) in tex_array.mips.iter().enumerate() {
+                        let side = mip.size as usize;
+                        let layer_bytes = side * side * 4;
+                        let start = slice.first_layer as usize * layer_bytes;
+                        let len = slice.layer_count as usize * layer_bytes;
+                        let bytes = mip.rgba8.get(start..start + len).ok_or_else(|| {
+                            format!("short mip {level} on page {}", slice.page_index)
+                        })?;
+                        gl.tex_image_3d(
+                            glow::TEXTURE_2D_ARRAY,
+                            level as i32,
+                            glow::RGBA8 as i32,
+                            mip.size as i32,
+                            mip.size as i32,
+                            slice.layer_count as i32,
+                            0,
+                            glow::RGBA,
+                            glow::UNSIGNED_BYTE,
+                            glow::PixelUnpackData::Slice(Some(bytes)),
+                        );
+                        uploaded_bytes += bytes.len();
+                    }
+                    let err = gl.get_error();
+                    if err != glow::NO_ERROR {
+                        return Err(format!(
+                            "GLES texture page {index}, layer {}: 0x{err:x}",
+                            slice.first_layer
+                        ));
+                    }
+                    shard_textures.push(texture);
                 }
-                shard_textures.push(texture);
             }
 
             let lightmap = gl.create_texture()?;
