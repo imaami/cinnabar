@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Cross-compile and stage the THEA1200 ARM32 installable bundle (cinnabar-thea1200 + bedrock-core).
+set -euo pipefail
+
+repo_root="$(CDPATH='' cd -P -- "$(dirname -- "$0")/../.." && pwd)"
+cd "$repo_root"
+
+# shellcheck source=../common/stage-payload.sh
+source "$repo_root/packaging/common/stage-payload.sh"
+
+TARGET="${THEA1200_TARGET:-armv7-unknown-linux-gnueabihf}"
+GLIBC_VERSION="${THEA1200_GLIBC:-2.17}"
+LINKER="${CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER:-arm-linux-gnueabihf-gcc}"
+OUT_DIR="${THEA1200_OUT:-.local/dist/thea1200-armhf}"
+ARCHIVE_DIR="${THEA1200_ARCHIVE_DIR:-}"
+INCLUDE_LOCAL_CARRIERS="${THEA1200_INCLUDE_LOCAL_CARRIERS:-0}"
+GO_BIN="${GO:-go}"
+CARGO_BIN="${CARGO:-cargo}"
+
+# Prefer cargo-zigbuild when available so glibc symbols stay pinned to GLIBC_VERSION (default 2.17).
+ZIGBUILD="${THEA1200_ZIGBUILD:-auto}"
+if [[ "$ZIGBUILD" == "auto" ]]; then
+    if command -v cargo-zigbuild >/dev/null 2>&1; then
+        ZIGBUILD=1
+    else
+        ZIGBUILD=0
+    fi
+fi
+
+VERSION="$(version_of)"
+COMMIT_FULL="${CINNABAR_BUILD_COMMIT:-$(git rev-parse HEAD 2>/dev/null || printf 'unknown')}"
+COMMIT_SHORT="${COMMIT_FULL:0:9}"
+
+rm -rf "$OUT_DIR"
+mkdir -p "$OUT_DIR"
+
+echo "Building static ARM32 bedrock-core (GOARCH=arm GOARM=7)..."
+core_ldflags="$(CINNABAR_BUILD_COMMIT="$COMMIT_FULL" bash "$repo_root/packaging/common/core-ldflags.sh")"
+CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
+    "$GO_BIN" build -trimpath -ldflags "-s -w ${core_ldflags}" \
+    -o "$OUT_DIR/bedrock-core" ./core/cmd/bedrock-core
+
+export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-symbols}"
+
+if [[ "$ZIGBUILD" == "1" ]]; then
+    ZIG_TARGET="${TARGET}.${GLIBC_VERSION}"
+    echo "Building stripped ARM32 cinnabar-thea1200 via cargo-zigbuild ($ZIG_TARGET)..."
+    "$CARGO_BIN" zigbuild --release --locked --target "$ZIG_TARGET" -p cinnabar-thea1200
+else
+    echo "Building stripped ARM32 cinnabar-thea1200 ($TARGET, linker=$LINKER)..."
+    CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="$LINKER" \
+        "$CARGO_BIN" build --release --locked --target "$TARGET" -p cinnabar-thea1200
+fi
+
+install -m 0755 "target/$TARGET/release/cinnabar-thea1200" "$OUT_DIR/cinnabar-thea1200"
+
+# Verify ELF architecture and, when using zigbuild or THEA1200_MAX_GLIBC, enforce the glibc ceiling.
+MAX_GLIBC="${THEA1200_MAX_GLIBC:-}"
+if [[ -z "$MAX_GLIBC" && "$ZIGBUILD" == "1" ]]; then
+    MAX_GLIBC="$GLIBC_VERSION"
+fi
+if command -v readelf >/dev/null 2>&1; then
+    for bin in "$OUT_DIR/cinnabar-thea1200" "$OUT_DIR/bedrock-core"; do
+        hdr="$(readelf -h "$bin")"
+        if ! grep -q 'Class:[[:space:]]*ELF32' <<<"$hdr" || ! grep -q 'Machine:[[:space:]]*ARM' <<<"$hdr"; then
+            echo "error: $bin is not an ELF32 ARM executable" >&2
+            exit 1
+        fi
+    done
+    if [[ -n "$MAX_GLIBC" ]]; then
+        readelf --version-info "$OUT_DIR/cinnabar-thea1200" | python3 -c '
+import re, sys
+limit = tuple(int(p) for p in sys.argv[1].split("."))
+seen = sorted({
+    tuple(int(p) for p in m.group(1).split("."))
+    for m in re.finditer(r"Name:\s+GLIBC_([0-9]+(?:\.[0-9]+)+)", sys.stdin.read())
+})
+bad = [v for v in seen if v > limit]
+fmt = lambda t: ".".join(str(x) for x in t)
+print("cinnabar-thea1200 GLIBC versions:", ", ".join(fmt(v) for v in seen) or "(none)")
+if bad:
+    sys.exit(f"error: GLIBC versions exceed ceiling {sys.argv[1]}: " + ", ".join(fmt(v) for v in bad))
+' "$MAX_GLIBC"
+    fi
+fi
+
+# Stage shared Cinnabar resources: block-physics-v2259.bin, notices, licenses and open UI font.
+stage_shared_resources "$OUT_DIR"
+
+# Opt-in only for local USB testing; CI/distributable artifacts never bundle Mojang game carriers.
+if [[ "$INCLUDE_LOCAL_CARRIERS" == "1" && -f "$repo_root/.local/assets/compiled/vanilla-v2259.mcbea" ]]; then
+    install -m 0644 "$repo_root/.local/assets/compiled/vanilla-v2259.mcbea" "$OUT_DIR/assets/vanilla-v2259.mcbea"
+fi
+
+cat >"$OUT_DIR/run.sh" <<'EOF'
+#!/bin/sh
+CDPATH='' cd -P -- "$(dirname -- "$0")" || exit 1
+if [ -z "${SDL_VIDEODRIVER:-}" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    export SDL_VIDEODRIVER=malifb
+fi
+export GOMEMLIMIT="${GOMEMLIMIT:-96MiB}"
+exec ./cinnabar-thea1200 "$@"
+EOF
+chmod +x "$OUT_DIR/run.sh" "$OUT_DIR/cinnabar-thea1200" "$OUT_DIR/bedrock-core"
+
+cat >"$OUT_DIR/README.txt" <<EOF
+Cinnabar THEA1200 port (armhf / OpenGL ES 3.0 / malifb)
+Version: ${VERSION} (${COMMIT_SHORT})
+
+Quick start on THEA1200 (Pandory Linux plain terminal, outside XFCE):
+  1. Copy this folder onto a writable USB drive beside Pandory/.
+  2. Open the Pandory Linux terminal (not the XFCE desktop) and cd into this folder.
+  3. Run an offline graphics smoke test:
+       ./run.sh --offline --smoke
+  4. Explore the offline terrain demo (WASD + mouse/gamepad, Esc or Start to exit):
+       ./run.sh --offline
+  5. Join a Bedrock server:
+       ./run.sh --address <server-ip>:19132 --render-distance 5
+
+Optional full vanilla textures:
+  This bundle ships no Mojang game assets. To render full vanilla textures on live
+  servers, run 'make assets' on a desktop checkout and copy
+  .local/assets/compiled/vanilla-v2259.mcbea into this folder's assets/ directory.
+EOF
+
+echo "Staged THEA1200 ARM32 bundle in $OUT_DIR"
+ls -lh "$OUT_DIR"
+
+if [[ -n "$ARCHIVE_DIR" ]]; then
+    mkdir -p "$ARCHIVE_DIR"
+    stem="cinnabar-thea1200-${VERSION}-${COMMIT_SHORT}-armhf"
+    stage_parent="$(mktemp -d)"
+    trap 'rm -rf "$stage_parent"' EXIT
+    cp -a "$OUT_DIR" "$stage_parent/cinnabar-thea1200"
+
+    tar_path="$ARCHIVE_DIR/${stem}.tar.gz"
+    zip_path="$ARCHIVE_DIR/${stem}.zip"
+    tar -C "$stage_parent" -czf "$tar_path" cinnabar-thea1200
+    python3 -c '
+import os, sys, zipfile
+root_parent, folder, out_zip = sys.argv[1], sys.argv[2], sys.argv[3]
+src = os.path.join(root_parent, folder)
+with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    for dirpath, dirnames, filenames in os.walk(src):
+        dirnames.sort()
+        filenames.sort()
+        for name in filenames:
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, root_parent)
+            info = zipfile.ZipInfo.from_file(full, rel)
+            info.external_attr = (os.stat(full).st_mode & 0xFFFF) << 16
+            with open(full, "rb") as fh:
+                zf.writestr(info, fh.read(), compress_type=zipfile.ZIP_DEFLATED)
+' "$stage_parent" cinnabar-thea1200 "$zip_path"
+
+    (
+        cd "$ARCHIVE_DIR"
+        sha256sum "${stem}.zip" "${stem}.tar.gz" > SHA256SUMS.txt
+    )
+    echo "Packed archives in $ARCHIVE_DIR:"
+    ls -lh "$ARCHIVE_DIR"
+fi

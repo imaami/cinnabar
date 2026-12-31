@@ -1,0 +1,102 @@
+name: THEA1200
+
+# Cross-compiles the experimental ARM32 (armhf / OpenGL ES 3.0 / malifb) USB bundle for THEA1200
+# running Pandory Linux, pinned to glibc 2.17 via cargo-zigbuild so the binary loads on older
+# embedded Linux userlands without shipping Mojang-derived game assets.
+on:
+  push:
+    branches:
+      - thea1200
+  pull_request:
+    paths:
+      - packaging/thea1200/**
+      - tools/thea1200/**
+      - .github/workflows/thea1200.yml
+  workflow_dispatch:
+    inputs:
+      glibc:
+        description: Maximum glibc ABI version targeted by cargo-zigbuild (e.g. 2.17 or 2.27)
+        required: true
+        default: "2.17"
+        type: string
+
+concurrency:
+  group: thea1200-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  armhf:
+    name: Build armhf USB bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_BUILD_DIR: "{workspace-root}/target"
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+      CINNABAR_BUILD_COMMIT: ${{ github.sha }}
+      THEA1200_GLIBC: ${{ inputs.glibc || '2.17' }}
+      THEA1200_ZIGBUILD: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain and armv7 target
+        run: |
+          rustup toolchain install
+          rustup target add armv7-unknown-linux-gnueabihf
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install cargo-zigbuild and Zig linker
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zigbuild"
+          "$RUNNER_TEMP/zigbuild/bin/pip" install --quiet cargo-zigbuild
+          echo "$RUNNER_TEMP/zigbuild/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/zigbuild/bin/cargo-zigbuild" --version
+          "$RUNNER_TEMP/zigbuild/bin/python-zig" version
+
+      - name: Run THEA1200 unit and runner tests
+        run: |
+          cargo test --locked -p cinnabar-thea1200 -p thea1200
+          sh tools/thea1200/tests/runner.sh
+
+      - name: Build and pack the ARM32 USB bundle
+        run: |
+          THEA1200_ARCHIVE_DIR="$RUNNER_TEMP/dist" \
+            bash packaging/thea1200/build-armhf.sh
+
+      - name: Summarize build artifacts
+        run: |
+          {
+            echo "## THEA1200 armhf installable"
+            echo ""
+            echo "- Target: \`armv7-unknown-linux-gnueabihf.${THEA1200_GLIBC}\`"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo ""
+            echo '```'
+            ls -lh "$RUNNER_TEMP/dist"
+            echo ""
+            cat "$RUNNER_TEMP/dist/SHA256SUMS.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cinnabar-thea1200-armhf
+          path: |
+            ${{ runner.temp }}/dist/*.zip
+            ${{ runner.temp }}/dist/*.tar.gz
+            ${{ runner.temp }}/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
