@@ -40,6 +40,7 @@ macro_rules! api {
 }
 
 api! {
+    SDL_SetHint(*const c_char, *const c_char) -> i32;
     SDL_Init(u32) -> i32;
     SDL_Quit() -> ();
     SDL_GetError() -> *const c_char;
@@ -84,6 +85,8 @@ impl Window {
                     .to_string_lossy()
                     .into_owned()
             };
+            // On GLES-only X11 systems the default path may require a missing libGL.
+            (s.SDL_SetHint)(c"SDL_VIDEO_X11_FORCE_EGL".as_ptr(), c"1".as_ptr());
             if (s.SDL_Init)(VIDEO) != 0 {
                 return Err(error());
             }
