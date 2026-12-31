@@ -16,7 +16,7 @@ mod world_renderer;
 
 use anyhow::{Context, Result};
 use assets::RuntimeAssets;
-use cli::{ClientArgs, ParseOutcome, RunTarget};
+use cli::{ClientArgs, ParseOutcome, RunMode, RunTarget};
 use gles::terrain::TerrainPipeline;
 use gles::textures::GpuTerrainTextures;
 use render_model::LightmapInputs;
@@ -114,11 +114,11 @@ fn run(args: ClientArgs) -> Result<()> {
             let (quads, elapsed) =
                 offline::populate_world(&gl, &mut renderer, &runtime_assets, &textures, radius)?;
             println!(
-                "offline world ready: radius={} sub_chunks={} quads={} vbo_kib={} mesh_ms={:.1} {}",
+                "offline world ready: radius={} sub_chunks={} quads={} vbo_bytes={} build_upload_ms={:.1} {}",
                 radius,
                 renderer.resident_sub_chunks(),
                 quads,
-                renderer.total_vbo_bytes() / 1024,
+                renderer.total_vbo_bytes(),
                 elapsed.as_secs_f64() * 1000.0,
                 gles::memory_summary()
             );
@@ -128,8 +128,8 @@ fn run(args: ClientArgs) -> Result<()> {
                 &pipeline,
                 &textures,
                 &mut renderer,
-                args.render_distance,
-                args.smoke,
+                radius as u8,
+                args.mode,
             )
         }
         RunTarget::Address(address) => {
@@ -151,7 +151,7 @@ fn run(args: ClientArgs) -> Result<()> {
                     server_address: address,
                     render_distance: args.render_distance,
                     assets_dir,
-                    smoke: args.smoke,
+                    smoke: args.mode == RunMode::Smoke,
                 },
             )
         }
@@ -168,7 +168,7 @@ fn run(args: ClientArgs) -> Result<()> {
                 server_address: String::new(),
                 render_distance: args.render_distance,
                 assets_dir,
-                smoke: args.smoke,
+                smoke: args.mode == RunMode::Smoke,
             },
         ),
     };

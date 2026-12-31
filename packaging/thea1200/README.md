@@ -61,10 +61,17 @@ Extract `cinnabar-thea1200/` onto a writable USB drive beside `Pandory/`, open t
 Linux terminal (outside XFCE), and run:
 
 ```sh
-./run.sh --offline --smoke
-./run.sh --offline
-./run.sh --address <server-ip>:19132
+sh run.sh --offline --smoke
+sh run.sh --offline --benchmark
+sh run.sh --offline
+sh run.sh --address 192.0.2.1:19132
 ```
+
+Use your own server address in the last command. The offline benchmark first verifies two
+frames. It then sweeps the camera for 150 frames through the client renderer, recording total
+frame and SDL swap durations separately. Both timings are CPU wall time and include driver
+waits. No per-frame readbacks run during timing. The offline world has a five-chunk radius
+limit and excludes networking, physics and live terrain streaming.
 
 `assets/block-physics-v2259.bin` is included in the bundle for exact collision geometry. To use
 full vanilla textures on live servers, copy `vanilla-v2259.mcbea` (compiled on a desktop checkout

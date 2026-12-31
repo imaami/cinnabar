@@ -21,6 +21,7 @@ Options:
   --render-distance <CHUNKS>    View radius in chunks (default: 5, range: 2..=12)
   --offline                     Run the offline meshed-terrain demo without a server
   --smoke                       Check two offline frames or the first live terrain draw and exit
+  --benchmark                   Verify offline rendering and time a 150-frame camera sweep
   --width <PX>                  Requested window width (default: 1280)
   --height <PX>                 Requested window height (default: 720)
   -h, --help                    Show this help message
@@ -33,6 +34,13 @@ pub enum RunTarget {
     Offline,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunMode {
+    Interactive,
+    Smoke,
+    Benchmark,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientArgs {
     pub target: RunTarget,
@@ -41,7 +49,7 @@ pub struct ClientArgs {
     pub assets: Option<PathBuf>,
     pub display_name: String,
     pub render_distance: u8,
-    pub smoke: bool,
+    pub mode: RunMode,
     pub size: [i32; 2],
 }
 
@@ -67,6 +75,7 @@ impl ClientArgs {
         let mut display_name = String::from("THEA1200");
         let mut render_distance = DEFAULT_RENDER_DISTANCE_CHUNKS;
         let mut smoke = false;
+        let mut benchmark = false;
         let mut size = [1280, 720];
 
         let next_value =
@@ -153,6 +162,7 @@ impl ClientArgs {
                 }
                 "--offline" => offline = true,
                 "--smoke" => smoke = true,
+                "--benchmark" => benchmark = true,
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
@@ -170,6 +180,16 @@ impl ClientArgs {
         } else {
             RunTarget::Offline
         };
+        let mode = if benchmark {
+            if target != RunTarget::Offline || smoke {
+                return Err("--benchmark runs offline and includes its own smoke check".into());
+            }
+            RunMode::Benchmark
+        } else if smoke {
+            RunMode::Smoke
+        } else {
+            RunMode::Interactive
+        };
         Ok(ParseOutcome::Run(ClientArgs {
             target,
             core,
@@ -177,7 +197,7 @@ impl ClientArgs {
             assets,
             display_name,
             render_distance,
-            smoke,
+            mode,
             size,
         }))
     }
@@ -199,7 +219,18 @@ mod tests {
         assert_eq!(args.target, RunTarget::Offline);
         assert_eq!(args.render_distance, DEFAULT_RENDER_DISTANCE_CHUNKS);
         assert_eq!(args.size, [1280, 720]);
-        assert!(!args.smoke);
+        assert_eq!(args.mode, RunMode::Interactive);
+    }
+
+    #[test]
+    fn benchmark_is_offline_only() {
+        let ParseOutcome::Run(args) = parse("--offline --benchmark").unwrap() else {
+            panic!("expected run")
+        };
+        assert_eq!(args.mode, RunMode::Benchmark);
+        assert!(parse("--smoke --benchmark").is_err());
+        assert!(parse("--address 127.0.0.1 --benchmark").is_err());
+        assert!(parse("--socket-dir /tmp/foo --benchmark").is_err());
     }
 
     #[test]

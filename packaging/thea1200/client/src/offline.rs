@@ -1,5 +1,6 @@
 //! Offline meshed-terrain runner for hardware verification without a Bedrock server.
 
+use crate::cli::RunMode;
 use crate::gles::terrain::TerrainPipeline;
 use crate::gles::textures::GpuTerrainTextures;
 use crate::input::InputHost;
@@ -218,12 +219,14 @@ pub fn run_offline(
     textures: &GpuTerrainTextures,
     renderer: &mut WorldRenderer,
     render_distance: u8,
-    smoke: bool,
+    mode: RunMode,
 ) -> Result<()> {
     let mut input = InputHost::default();
     let mut events = Vec::new();
     let mut checked_frames = 0;
-    let mut mouse_captured = !smoke;
+    let interactive = mode == RunMode::Interactive;
+    let mut mouse_captured = interactive;
+    let mut sweep = Sweep::default();
     if mouse_captured {
         window.set_relative_mouse(true);
     }
@@ -244,35 +247,40 @@ pub fn run_offline(
 
         window.poll_events(&mut events);
         input.ingest(&events, mouse_captured);
-        if input.toggle_capture_requested {
+        if interactive && input.toggle_capture_requested {
             mouse_captured = !mouse_captured;
             window.set_relative_mouse(mouse_captured);
         }
         let (snapshot, look_delta) = input.sample(dt);
         if input.quit_requested || InputHost::controller_quit_pressed(&snapshot) {
-            if smoke {
-                bail!("offline smoke interrupted");
+            if !interactive {
+                bail!("offline check interrupted");
             }
             break;
         }
-        apply_look_delta(&mut rotation, look_delta);
+        if interactive {
+            apply_look_delta(&mut rotation, look_delta);
 
-        let dir = sim::view_direction(rotation[0], rotation[1]);
-        let forward = Vec3::new(dir.x as f32, dir.y as f32, dir.z as f32).normalize_or_zero();
-        let right = Vec3::new(-forward.z, 0.0, forward.x).normalize_or_zero();
-        let speed = if snapshot.phases[semantic_input::Action::Sprint as usize].held {
-            24.0
-        } else {
-            10.0
-        };
-        let vertical = f32::from(
-            snapshot.phases[semantic_input::Action::Jump as usize].held as i8
-                - snapshot.phases[semantic_input::Action::Sneak as usize].held as i8,
-        );
-        camera_pos +=
-            (forward * snapshot.movement[1] + right * snapshot.movement[0] + Vec3::Y * vertical)
+            let dir = sim::view_direction(rotation[0], rotation[1]);
+            let forward = Vec3::new(dir.x as f32, dir.y as f32, dir.z as f32).normalize_or_zero();
+            let right = Vec3::new(-forward.z, 0.0, forward.x).normalize_or_zero();
+            let speed = if snapshot.phases[semantic_input::Action::Sprint as usize].held {
+                24.0
+            } else {
+                10.0
+            };
+            let vertical = f32::from(
+                snapshot.phases[semantic_input::Action::Jump as usize].held as i8
+                    - snapshot.phases[semantic_input::Action::Sneak as usize].held as i8,
+            );
+            camera_pos += (forward * snapshot.movement[1]
+                + right * snapshot.movement[0]
+                + Vec3::Y * vertical)
                 * speed
                 * dt;
+        } else if checked_frames == 2 {
+            rotation[1] = sweep.yaw();
+        }
 
         let [w, h] = window.size;
         let aspect = w as f32 / h.max(1) as f32;
@@ -284,8 +292,8 @@ pub fn run_offline(
             fog_end + 32.0,
         );
         pipeline.clear_frame(gl, window.size, CLEAR_SKY);
-        renderer.draw(gl, pipeline, textures, camera_pos, vp, fog_range, CLEAR_SKY);
-        if smoke {
+        let spans = renderer.draw(gl, pipeline, textures, camera_pos, vp, fog_range, CLEAR_SKY);
+        if !interactive && checked_frames < 2 {
             let pixel = pipeline
                 .verify_center_pixel(gl, window.size)
                 .map_err(anyhow::Error::msg)?;
@@ -302,7 +310,11 @@ pub fn run_offline(
             window.swap();
             println!("offline smoke frame {checked_frames}: center={pixel:?}");
             if checked_frames == 2 {
-                return Ok(());
+                if mode == RunMode::Smoke {
+                    return Ok(());
+                }
+                sweep.start(gl);
+                continue;
             }
             // Swap can discard depth. Force a known near plane and the mask
             // left by the blend pass, so a missed clear reliably hides terrain.
@@ -316,9 +328,91 @@ pub fn run_offline(
             }
             continue;
         }
-        window.swap();
+        if interactive {
+            window.swap();
+        } else {
+            let swap = Instant::now();
+            window.swap();
+            if sweep.record(gl, now, swap, spans)? {
+                break;
+            }
+        }
     }
     Ok(())
+}
+
+/// A repeatable offline camera sweep. Timing includes presentation and event
+/// handling. Only the two boundaries synchronize the CPU with the GPU.
+#[derive(Default)]
+struct Sweep {
+    start: Option<Instant>,
+    frame_times: Vec<Duration>,
+    swap_times: Vec<Duration>,
+    spans: usize,
+}
+
+impl Sweep {
+    const FRAMES: usize = 150;
+
+    fn start(&mut self, gl: &glow::Context) {
+        self.frame_times.reserve_exact(Self::FRAMES);
+        self.swap_times.reserve_exact(Self::FRAMES);
+        // SAFETY: the render thread owns this current context.
+        unsafe { gl.finish() };
+        self.start = Some(Instant::now());
+    }
+
+    fn yaw(&self) -> f32 {
+        let fraction = self.frame_times.len() as f32 / Self::FRAMES as f32;
+        35.0 * (std::f32::consts::TAU * fraction).sin()
+    }
+
+    /// Return true once the final sample has been presented and reported.
+    fn record(
+        &mut self,
+        gl: &glow::Context,
+        frame: Instant,
+        swap: Instant,
+        spans: usize,
+    ) -> Result<bool> {
+        let end = Instant::now();
+        self.frame_times.push(end - frame);
+        self.swap_times.push(end - swap);
+        self.spans += spans;
+        if self.frame_times.len() < Self::FRAMES {
+            return Ok(false);
+        }
+        // SAFETY: the render thread owns this current context.
+        let error = unsafe {
+            gl.finish();
+            gl.get_error()
+        };
+        if error != glow::NO_ERROR {
+            bail!("GLES error during benchmark: 0x{error:x}");
+        }
+        let elapsed = self
+            .start
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("sweep did not start"))?
+            .elapsed();
+        self.frame_times.sort_unstable();
+        self.swap_times.sort_unstable();
+        let ms = |times: &[Duration], p: usize| {
+            times[(times.len() * p).div_ceil(100) - 1].as_secs_f64() * 1000.0
+        };
+        println!(
+            "offline frames={} fps={:.2} frame_ms_p50={:.2} frame_ms_p95={:.2} swap_ms_p50={:.2} swap_ms_p95={:.2} spans={} {}",
+            Self::FRAMES,
+            Self::FRAMES as f64 / elapsed.as_secs_f64(),
+            ms(&self.frame_times, 50),
+            ms(&self.frame_times, 95),
+            ms(&self.swap_times, 50),
+            ms(&self.swap_times, 95),
+            self.spans,
+            crate::gles::memory_summary(),
+        );
+        Ok(true)
+    }
 }
 
 #[cfg(test)]
