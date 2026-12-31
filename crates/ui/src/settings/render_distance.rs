@@ -3,6 +3,7 @@
 use render_api::MAX_DEVICE_VIEW_DISTANCE_CHUNKS;
 
 pub const MIN_RENDER_DISTANCE_CHUNKS: u8 = 5;
+const RAM_BASE_KIB: u64 = 0x180000;
 const SHARED_MEMORY_DISTANCE: u8 = 16;
 const ANDROID_DEFAULT_RENDER_DISTANCE_CAP: u8 = 8;
 const SHARED_MEMORY_THRESHOLD_BYTES: u64 = 350 * 1024 * 1024;
@@ -50,12 +51,18 @@ pub fn device_view_distance_chunks(physical_memory_bytes: u64) -> u8 {
         physical_memory_bytes,
         ..Default::default()
     };
-    device.defaults().native_maximum
+    // Login describes the retail device capacity, independent of local menu defaults.
+    device.defaults_for_platform(false).native_maximum
 }
 
 impl RenderDistanceDevice {
     /// Computes the recommendation separately from the RAM-limited list of levels.
     pub fn defaults(self) -> RenderDistanceDefaults {
+        // On small Linux boards the retail subtraction wraps to the highest memory tier.
+        // Bound the local default and preset range without changing saved preferences.
+        if cfg!(target_os = "linux") && self.physical_memory_bytes >> 10 < RAM_BASE_KIB {
+            return RenderDistanceDefaults::default();
+        }
         self.defaults_for_platform(cfg!(target_os = "android"))
     }
 
@@ -64,7 +71,7 @@ impl RenderDistanceDevice {
         if self.physical_memory_bytes == 0 {
             return RenderDistanceDefaults::default();
         }
-        let ram_units = (self.physical_memory_bytes >> 10).wrapping_sub(0x180000) / 0xa00;
+        let ram_units = (self.physical_memory_bytes >> 10).wrapping_sub(RAM_BASE_KIB) / 0xa00;
         let native_maximum = ((ram_units as f32).sqrt() as u32).clamp(
             MIN_RENDER_DISTANCE_CHUNKS as u32,
             MAX_DEVICE_VIEW_DISTANCE_CHUNKS as u32,
@@ -91,6 +98,33 @@ impl RenderDistanceDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn small_linux_hosts_keep_the_login_maximum_but_start_at_the_local_floor() {
+        for bytes in [512 << 20, 468 << 20, 1 << 30, (RAM_BASE_KIB << 10) - 1] {
+            let device = RenderDistanceDevice {
+                physical_memory_bytes: bytes,
+                ..Default::default()
+            };
+            assert_eq!(
+                device_view_distance_chunks(bytes),
+                MAX_DEVICE_VIEW_DISTANCE_CHUNKS
+            );
+            assert_eq!(
+                device.defaults(),
+                RenderDistanceDefaults::default(),
+                "{bytes} bytes"
+            );
+        }
+        for mib in [0, 1536, 1664, 2048, 8192] {
+            let device = RenderDistanceDevice {
+                physical_memory_bytes: mib << 20,
+                ..Default::default()
+            };
+            assert_eq!(device.defaults(), device.defaults_for_platform(false));
+        }
+    }
 
     #[test]
     fn device_inputs_choose_the_recommendation_and_ram_levels_independently() {

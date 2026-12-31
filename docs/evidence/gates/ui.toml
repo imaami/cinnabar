@@ -988,3 +988,10 @@ gate = "P5.8-SETTINGS"
 paths = ["crates/client-ui/src/ui_runtime/presentation/menu_artwork.rs"]
 summary = "The four-atlas artwork budget is provisional, without route-cycle, decode latency or memory captures."
 closes_when = "Captures set the budget."
+
+[[gap]]
+id = "ui-small-linux-distance"
+kind = "unverified"
+paths = ["crates/ui/src/settings/render_distance.rs"]
+summary = "The conservative Linux default below 1.5 GiB is tested with synthetic memory values."
+closes_when = "A low-memory device confirms the default, a saved preference and a reset during a session."

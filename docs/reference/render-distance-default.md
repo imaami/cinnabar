@@ -24,5 +24,8 @@ recommendation and logs the unavailable probe.
 The native adapter probes use DXGI dedicated memory for Windows DX12, discrete Vulkan
 memory heaps on Windows and Linux, and the selected Metal device's registry VRAM on macOS.
 Unified Metal memory is shared. Other rendering backends use the logged fallback.
-This table covers ordinary rendering; experimental low-memory overrides and
-advanced graphics preset policies are not yet verified.
+
+On Linux with less than 1.5 GiB installed, the local default and ordinary
+device maximum are five chunks. The login calculation keeps the unsigned
+subtraction described above. Existing saved choices still take precedence.
+Hardware performance under memory pressure remains unverified.
