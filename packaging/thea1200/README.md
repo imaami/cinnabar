@@ -26,7 +26,7 @@ binary, paired with a native GLES 3.0 terrain renderer that expands packed chunk
 ## Run locally on desktop Linux
 
 ```sh
-# Offline meshed-terrain check (one verified frame):
+# Offline check (two readbacks, with stale depth forced between frames):
 cargo run --locked -p cinnabar-thea1200 -- --offline --smoke
 
 # Interactive offline fly-around (WASD + mouse/gamepad, Escape to release/quit):

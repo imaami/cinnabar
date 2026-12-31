@@ -5,7 +5,7 @@ use crate::gles::terrain::TerrainPipeline;
 use crate::gles::textures::GpuTerrainTextures;
 use crate::input::InputHost;
 use crate::mesh_expand::expand_chunk_mesh;
-use crate::sdl::{SdlEvent, Window};
+use crate::sdl::Window;
 use crate::session::{apply_look_delta, camera_view_proj, core_process::CoreConnection};
 use crate::world_renderer::WorldRenderer;
 use anyhow::{Context, Result, bail, ensure};
@@ -26,7 +26,6 @@ use gameplay::{
     respawn::RespawnLifecycle,
 };
 use glam::Vec3;
-use glow::HasContext as _;
 use player_state::PlayerState;
 use protocol::{ClientRandomId, ClientSkin, LoginSettings};
 use render_model::{LightmapInputs, celestial};
@@ -553,12 +552,6 @@ pub fn run_live(
             last_frame = now;
 
             window.poll_events(&mut events);
-            for &event in &events {
-                if let SdlEvent::Resized([w, h]) = event {
-                    // SAFETY: GLES context is current on the main thread.
-                    unsafe { gl.viewport(0, 0, w, h) };
-                }
-            }
             input.ingest(&events, mouse_captured);
             if input.toggle_capture_requested {
                 mouse_captured = !mouse_captured;
@@ -566,6 +559,7 @@ pub fn run_live(
             }
             let (actions, look_delta) = input.sample(dt);
             if input.quit_requested || InputHost::controller_quit_pressed(&actions) {
+                ensure!(!config.smoke, "live smoke interrupted");
                 break;
             }
 
@@ -822,19 +816,23 @@ pub fn run_live(
                 aspect,
                 fog_end + 32.0,
             );
-            // SAFETY: active GLES 3.0 framebuffer owned by SDL2 window.
-            unsafe {
-                gl.viewport(0, 0, w, h);
-                gl.clear_color(sky[0], sky[1], sky[2], 1.0);
-                gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
-            }
-            if world.is_some() {
-                renderer.draw(gl, pipeline, textures, camera_pos, vp, fog_range, sky);
-            }
-            window.swap();
-            if config.smoke && renderer.resident_sub_chunks() > 0 {
+            pipeline.clear_frame(gl, window.size, sky);
+            let draws = if world.is_some() {
+                renderer.draw(gl, pipeline, textures, camera_pos, vp, fog_range, sky)
+            } else {
+                0
+            };
+            if config.smoke && draws > 0 {
+                // A live camera can face empty sky. Require visible terrain draws
+                // and successful readback, not a particular center pixel color.
+                let pixel = pipeline
+                    .verify_center_pixel(gl, window.size)
+                    .map_err(anyhow::Error::msg)?;
+                window.swap();
+                println!("live smoke: spans={draws} center={pixel:?}");
                 break;
             }
+            window.swap();
         }
         Ok(())
     })();

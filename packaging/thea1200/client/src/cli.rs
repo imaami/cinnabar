@@ -20,7 +20,7 @@ Options:
   --name <NAME>                 Player display name for offline/unauthenticated joins
   --render-distance <CHUNKS>    View radius in chunks (default: 5, range: 2..=12)
   --offline                     Run the offline meshed-terrain demo without a server
-  --smoke                       Verify one rendered frame (center pixel) and exit
+  --smoke                       Check two offline frames or the first live terrain draw and exit
   --width <PX>                  Requested window width (default: 1280)
   --height <PX>                 Requested window height (default: 720)
   -h, --help                    Show this help message

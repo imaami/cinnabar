@@ -76,10 +76,14 @@ jobs:
           THEA1200_ARCHIVE_DIR="$RUNNER_TEMP/dist" \
             bash packaging/thea1200/build-armhf.sh
 
-      - name: Check client startup against the packaged ARM core
+      - name: Check consecutive GLES frames and packaged ARM core startup
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-user
+          sudo apt-get install -y --no-install-recommends \
+            qemu-user xvfb xauth libsdl2-2.0-0 libegl-mesa0 libgles2 libgl1-mesa-dri
+          cargo build --locked -p cinnabar-thea1200
+          LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=x11 SDL_VIDEODRIVER=x11 xvfb-run -a \
+            target/debug/cinnabar-thea1200 --offline --smoke
           export THEA1200_TEST_CORE="$RUNNER_TEMP/run-arm-core"
           printf '#!/bin/sh\nexec qemu-arm "%s" "$@"\n' \
             "$PWD/.local/dist/thea1200-armhf/bedrock-core" > "$THEA1200_TEST_CORE"

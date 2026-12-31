@@ -207,6 +207,18 @@ impl TerrainPipeline {
         }
     }
 
+    /// Clear the default framebuffer before drawing terrain or the loading sky.
+    pub fn clear_frame(&self, gl: &glow::Context, [w, h]: [i32; 2], sky: [f32; 3]) {
+        // SAFETY: SDL owns the current GLES 3.0 framebuffer.
+        unsafe {
+            gl.viewport(0, 0, w, h);
+            gl.clear_color(sky[0], sky[1], sky[2], 1.0);
+            // glClear respects the write mask left by the last transparent pass.
+            gl.depth_mask(true);
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+        }
+    }
+
     /// Binds shared terrain pipeline state and per-frame camera/fog uniforms.
     pub fn begin_frame(
         &self,

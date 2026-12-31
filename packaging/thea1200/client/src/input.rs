@@ -180,7 +180,6 @@ impl InputHost {
                         }
                     }
                 }
-                SdlEvent::Resized(_) => {}
             }
         }
     }

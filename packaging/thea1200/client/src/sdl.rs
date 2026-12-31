@@ -205,7 +205,6 @@ sdl_api! {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SdlEvent {
     Quit,
-    Resized([i32; 2]),
     FocusLost,
     Key {
         scancode: u16,
@@ -401,7 +400,6 @@ impl Window {
                             (self.api.SDL_GL_GetDrawableSize)(self.handle, &mut w, &mut h);
                             if w > 0 && h > 0 {
                                 self.size = [w, h];
-                                out.push(SdlEvent::Resized(self.size));
                             }
                         }
                         SDL_WINDOWEVENT_FOCUS_LOST => out.push(SdlEvent::FocusLost),

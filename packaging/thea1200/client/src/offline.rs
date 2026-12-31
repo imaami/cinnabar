@@ -4,7 +4,7 @@ use crate::gles::terrain::TerrainPipeline;
 use crate::gles::textures::GpuTerrainTextures;
 use crate::input::InputHost;
 use crate::mesh_expand::expand_chunk_mesh;
-use crate::sdl::{SdlEvent, Window};
+use crate::sdl::Window;
 use crate::session::{apply_look_delta, camera_view_proj};
 use crate::world_renderer::WorldRenderer;
 use anyhow::{Result, bail};
@@ -210,7 +210,7 @@ pub fn populate_world(
     Ok((quads, started.elapsed()))
 }
 
-/// Runs the interactive offline fly-around (or one verified frame in `--smoke` mode).
+/// Runs the interactive offline fly-around (or two verified frames in `--smoke` mode).
 pub fn run_offline(
     window: &mut Window,
     gl: &glow::Context,
@@ -222,6 +222,7 @@ pub fn run_offline(
 ) -> Result<()> {
     let mut input = InputHost::default();
     let mut events = Vec::new();
+    let mut checked_frames = 0;
     let mut mouse_captured = !smoke;
     if mouse_captured {
         window.set_relative_mouse(true);
@@ -242,12 +243,6 @@ pub fn run_offline(
         last_frame = now;
 
         window.poll_events(&mut events);
-        for &event in &events {
-            if let SdlEvent::Resized([w, h]) = event {
-                // SAFETY: GLES context is current on the main thread.
-                unsafe { gl.viewport(0, 0, w, h) };
-            }
-        }
         input.ingest(&events, mouse_captured);
         if input.toggle_capture_requested {
             mouse_captured = !mouse_captured;
@@ -255,6 +250,9 @@ pub fn run_offline(
         }
         let (snapshot, look_delta) = input.sample(dt);
         if input.quit_requested || InputHost::controller_quit_pressed(&snapshot) {
+            if smoke {
+                bail!("offline smoke interrupted");
+            }
             break;
         }
         apply_look_delta(&mut rotation, look_delta);
@@ -285,12 +283,7 @@ pub fn run_offline(
             aspect,
             fog_end + 32.0,
         );
-        // SAFETY: active GLES 3.0 framebuffer owned by SDL2 window.
-        unsafe {
-            gl.viewport(0, 0, w, h);
-            gl.clear_color(CLEAR_SKY[0], CLEAR_SKY[1], CLEAR_SKY[2], 1.0);
-            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
-        }
+        pipeline.clear_frame(gl, window.size, CLEAR_SKY);
         renderer.draw(gl, pipeline, textures, camera_pos, vp, fog_range, CLEAR_SKY);
         if smoke {
             let pixel = pipeline
@@ -302,11 +295,26 @@ pub fn run_offline(
                 .zip(sky)
                 .map(|(&p, s)| (i32::from(p) - i32::from(s)).abs())
                 .sum();
-            window.swap();
             if diff < 12 {
                 bail!("smoke check failed: center pixel {pixel:?} matched clear sky {sky:?}");
             }
-            return Ok(());
+            checked_frames += 1;
+            window.swap();
+            println!("offline smoke frame {checked_frames}: center={pixel:?}");
+            if checked_frames == 2 {
+                return Ok(());
+            }
+            // Swap can discard depth. Force a known near plane and the mask
+            // left by the blend pass, so a missed clear reliably hides terrain.
+            // SAFETY: this test runs on the render thread with the window current.
+            unsafe {
+                gl.depth_mask(true);
+                gl.clear_depth_f32(0.0);
+                gl.clear(glow::DEPTH_BUFFER_BIT);
+                gl.clear_depth_f32(1.0);
+                gl.depth_mask(false);
+            }
+            continue;
         }
         window.swap();
     }
