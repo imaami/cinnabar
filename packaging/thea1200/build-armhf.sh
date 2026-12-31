@@ -120,21 +120,52 @@ CDPATH='' cd -P -- "$(dirname -- "$0")" || exit 1
 if [ -z "${SDL_VIDEODRIVER:-}" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
     export SDL_VIDEODRIVER=malifb
 fi
-exec ./cinnabar-thea1200 "$@"
+if [ "${SDL_VIDEODRIVER:-}" = "malifb" ] && [ -z "${SDL_AUDIODRIVER:-}" ]; then
+    export SDL_AUDIODRIVER=alsa
+fi
+if [ -z "${SDL_GAMECONTROLLERCONFIG_FILE:-}" ] && [ -r "../gamecontrollerdb.txt" ]; then
+    export SDL_GAMECONTROLLERCONFIG_FILE="$PWD/../gamecontrollerdb.txt"
+fi
+
+# Belt-and-suspenders tty failsafe: silence console echo and always restore on exit/signal.
+saved_tty=""
+if [ -t 0 ] && command -v stty >/dev/null 2>&1; then
+    saved_tty="$(stty -g 2>/dev/null || true)"
+    stty -echo -icanon 2>/dev/null || true
+fi
+restore_tty() {
+    [ -n "$saved_tty" ] && stty "$saved_tty" 2>/dev/null || true
+    [ -t 1 ] && printf '\033[?25h' 2>/dev/null || true
+}
+trap restore_tty EXIT INT TERM
+
+if [ "${CINNABAR_STDOUT:-0}" != "1" ] && [ "${SDL_VIDEODRIVER:-}" = "malifb" ] && [ -t 1 ]; then
+    ./cinnabar-thea1200 "$@" >./cinnabar.log 2>&1
+    rc=$?
+    exit "$rc"
+fi
+./cinnabar-thea1200 "$@"
 EOF
 chmod +x "$OUT_DIR/run.sh" "$OUT_DIR/cinnabar-thea1200" "$OUT_DIR/bedrock-core" "$OUT_DIR/bedrock-local-server"
 
 install -m 0755 packaging/thea1200/bench.sh "$OUT_DIR/bench.sh"
+install -m 0755 packaging/thea1200/install-pandory-launcher.sh "$OUT_DIR/install-pandory-launcher.sh"
 cat >"$OUT_DIR/README.txt" <<EOF
 Cinnabar THEA1200 port (armhf / OpenGL ES 3.0 / malifb)
 Version: ${VERSION} (${COMMIT_SHORT})
 
-Extract cinnabar-thea1200/ beside Pandory/ on the USB drive. From the
-standalone Pandory Linux terminal outside XFCE, cd into that directory.
+Extract cinnabar-thea1200/ beside Pandory/ on the USB drive.
 
-  sh run.sh                             Play a saved local Creative hills world (no Wi-Fi needed)
-  sh run.sh --game-mode survival        Play a saved local Survival world
-  sh run.sh --world ./worlds/myworld    Use a named world save directory
+One-click launcher in THEA1200's USB browser (no terminal or XFCE):
+  On your Linux PC (with squashfs-tools installed), run:
+    bash cinnabar-thea1200/install-pandory-launcher.sh /path/to/usb
+  Then on THEA1200, open the USB stick icon -> Games/ -> Minecraft (Cinnabar).
+  (Reversible anytime with --uninstall.)
+
+Manual launch from the standalone Pandory Linux terminal:
+  sh run.sh                             Open the graphical Title Screen & World Picker
+  sh run.sh --direct                    Skip Title Screen and launch ./worlds/default
+  sh run.sh --game-mode survival        Launch a local Survival world directly
   sh run.sh --address 192.0.2.1:19132   Join a Bedrock server on your LAN/network
   sh run.sh --offline                   Explore synthetic terrain without starting a server
   sh bench.sh                           Check and time terrain radii 2, 3 and 5

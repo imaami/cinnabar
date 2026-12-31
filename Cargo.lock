@@ -2521,6 +2521,7 @@ dependencies = [
  "glam 0.34.4",
  "glow",
  "inventory 0.4.6",
+ "libc",
  "libloading",
  "meshing",
  "pack-runtime",

@@ -1,6 +1,7 @@
 //! Live Bedrock session loop: sky, terrain, entities, held block, HUD, menus, and SDL2 audio.
 
 use crate::audio::{SoundEffect, SoundMixer};
+use crate::cli::LocalWorldOptions;
 use crate::gles::entities::EntityRenderer;
 use crate::gles::sky::{SkyRenderer, sky_colors};
 use crate::gles::terrain::TerrainPipeline;
@@ -10,7 +11,7 @@ use crate::hud::{DebugOverlayInfo, HudAssets, draw_hud, draw_loading_screen};
 use crate::input::InputHost;
 use crate::menu::{MenuCommand, MenuState};
 use crate::sdl::Window;
-use crate::session::core_process::CoreConnection;
+use crate::session::core_process::{CoreConnection, OwnedCore};
 use crate::session::local_server::OwnedLocalServer;
 use crate::session::world_state::{ActiveWorld, BootstrapParams};
 use crate::session::{apply_look_delta, camera_view_proj};
@@ -37,6 +38,50 @@ pub struct LiveSessionConfig {
     pub assets_dir: Option<PathBuf>,
     pub smoke: bool,
     pub local_server: Option<OwnedLocalServer>,
+}
+
+/// Spawns an owned local world server + `bedrock-core` and runs one live session until quit.
+#[allow(clippy::too_many_arguments)]
+pub fn run_local_world(
+    window: &mut Window,
+    gl: &glow::Context,
+    pipeline: &TerrainPipeline,
+    textures: &GpuTerrainTextures,
+    renderer: &mut WorldRenderer,
+    runtime_assets: Arc<RuntimeAssets>,
+    opts: &LocalWorldOptions,
+    core_override: Option<&Path>,
+    display_name: String,
+    render_distance: u8,
+    assets_dir: Option<PathBuf>,
+    smoke: bool,
+) -> Result<()> {
+    let server = OwnedLocalServer::spawn(opts)?;
+    let address = server.address().to_owned();
+    println!(
+        "local world ready: dir={} addr={} mode={}",
+        server.world_dir().display(),
+        address,
+        opts.game_mode.as_flag()
+    );
+    let core = OwnedCore::spawn_for_address(core_override, &address, None)?;
+    run_live(
+        window,
+        gl,
+        pipeline,
+        textures,
+        renderer,
+        runtime_assets,
+        CoreConnection::Owned(core),
+        LiveSessionConfig {
+            display_name,
+            server_address: address,
+            render_distance,
+            assets_dir,
+            smoke,
+            local_server: Some(server),
+        },
+    )
 }
 
 /// Runs a live Bedrock session against `core` (and optional `local_server`) until quit.
@@ -533,6 +578,9 @@ pub fn run_live(
                         active.items.selected_slot(),
                         &palette,
                     );
+                    if menu.is_open() && input.mouse_pointer_visible {
+                        ui_renderer.cursor(gl, input.mouse_pos);
+                    }
                 }
                 ui_renderer.end(gl);
             } else {

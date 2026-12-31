@@ -11,12 +11,12 @@ pub const MAX_THEA1200_RENDER_DISTANCE_CHUNKS: u8 = 12;
 pub const HELP: &str = "\
 Usage: cinnabar-thea1200 [OPTIONS]
 
-Default mode launches a persistent local Minecraft world (no Wi-Fi required) using the sibling
-bedrock-local-server and bedrock-core binaries. Pass --address to join a remote/LAN server, or
---offline to run the standalone terrain graphics test.
+Default mode opens the full-screen graphical Title Screen & World Picker (no Wi-Fi or terminal
+flags required). Pass --direct, --world, --address, or --offline to skip the Title Screen.
 
 Options:
-  --world <DIR>                 World save directory for local play (default: ./worlds/default)
+  --direct                      Skip the Title Screen and launch ./worlds/default immediately
+  --world <DIR>                 World save directory for local play (skips Title Screen)
   --game-mode <MODE>            Local world mode: creative (default) or survival
   --flat                        Use a flat generator instead of wooded hills for a new local world
   --server <PATH>               Path to bedrock-local-server executable (default: sibling binary)
@@ -60,6 +60,7 @@ pub struct LocalWorldOptions {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunTarget {
+    Launcher { server: Option<PathBuf> },
     LocalWorld(LocalWorldOptions),
     Address(String),
     SocketDir(PathBuf),
@@ -105,6 +106,7 @@ impl ClientArgs {
         let mut server: Option<PathBuf> = None;
         let mut game_mode = LocalGameMode::Creative;
         let mut flat = false;
+        let mut direct = false;
         let mut local_flag_set = false;
         let mut core: Option<PathBuf> = None;
         let mut auth_cache: Option<PathBuf> = None;
@@ -129,6 +131,10 @@ impl ClientArgs {
             };
             match flag {
                 "-h" | "--help" => return Ok(ParseOutcome::Help),
+                "--direct" => {
+                    direct = true;
+                    local_flag_set = true;
+                }
                 "--world" => {
                     world_dir = Some(PathBuf::from(next_value(flag, &mut iter)?));
                     local_flag_set = true;
@@ -247,13 +253,20 @@ impl ClientArgs {
             RunTarget::SocketDir(dir)
         } else if offline || benchmark {
             RunTarget::Offline
-        } else {
+        } else if direct
+            || smoke
+            || world_dir.is_some()
+            || flat
+            || game_mode != LocalGameMode::Creative
+        {
             RunTarget::LocalWorld(LocalWorldOptions {
                 world_dir,
                 server,
                 game_mode,
                 flat,
             })
+        } else {
+            RunTarget::Launcher { server }
         };
         let mode = if benchmark {
             if target != RunTarget::Offline || smoke {
@@ -287,12 +300,20 @@ mod tests {
     }
 
     #[test]
-    fn defaults_to_local_creative_world_at_low_memory_render_distance() {
+    fn defaults_to_graphical_launcher_at_low_memory_render_distance() {
         let ParseOutcome::Run(args) = parse("").expect("empty args") else {
             panic!("expected run");
         };
+        assert_eq!(args.target, RunTarget::Launcher { server: None });
+        assert_eq!(args.render_distance, DEFAULT_RENDER_DISTANCE_CHUNKS);
+        assert_eq!(args.size, [1280, 720]);
+        assert_eq!(args.mode, RunMode::Interactive);
+
+        let ParseOutcome::Run(direct_args) = parse("--direct").expect("direct args") else {
+            panic!("expected run");
+        };
         assert_eq!(
-            args.target,
+            direct_args.target,
             RunTarget::LocalWorld(LocalWorldOptions {
                 world_dir: None,
                 server: None,
@@ -300,9 +321,6 @@ mod tests {
                 flat: false,
             })
         );
-        assert_eq!(args.render_distance, DEFAULT_RENDER_DISTANCE_CHUNKS);
-        assert_eq!(args.size, [1280, 720]);
-        assert_eq!(args.mode, RunMode::Interactive);
     }
 
     #[test]

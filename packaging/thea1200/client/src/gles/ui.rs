@@ -212,6 +212,52 @@ impl Ui2dRenderer {
         self.flush(gl, None, true);
     }
 
+    /// Draws a crisp software arrow mouse cursor (needed on `malifb` which has no OS pointer).
+    pub fn cursor(&mut self, gl: &glow::Context, pos: [f32; 2]) {
+        let [x, y] = pos;
+        let black = [0.05, 0.05, 0.06, 0.96];
+        let white = [0.98, 0.98, 0.98, 0.98];
+        let uv = [0.0, 0.0];
+        let push_tri =
+            |out: &mut Vec<UiVertex>, a: [f32; 2], b: [f32; 2], c: [f32; 2], color: [f32; 4]| {
+                out.push(UiVertex { pos: a, uv, color });
+                out.push(UiVertex { pos: b, uv, color });
+                out.push(UiVertex { pos: c, uv, color });
+            };
+        self.scratch.clear();
+        // Outer dark border arrow
+        push_tri(
+            &mut self.scratch,
+            [x - 1.0, y - 2.0],
+            [x - 1.0, y + 23.0],
+            [x + 17.0, y + 15.0],
+            black,
+        );
+        push_tri(
+            &mut self.scratch,
+            [x + 4.0, y + 14.0],
+            [x + 10.0, y + 24.0],
+            [x + 13.0, y + 22.0],
+            black,
+        );
+        // Inner white arrow body
+        push_tri(
+            &mut self.scratch,
+            [x + 1.0, y + 1.0],
+            [x + 1.0, y + 19.0],
+            [x + 14.0, y + 14.0],
+            white,
+        );
+        push_tri(
+            &mut self.scratch,
+            [x + 5.0, y + 14.0],
+            [x + 10.0, y + 22.0],
+            [x + 12.0, y + 21.0],
+            white,
+        );
+        self.flush(gl, None, false);
+    }
+
     /// Measures ASCII string width in pixels at integer scale `scale`.
     pub fn measure_text(&self, text: &str, scale: f32) -> f32 {
         text.chars().count() as f32 * 6.0 * scale

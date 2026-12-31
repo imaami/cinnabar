@@ -66,22 +66,46 @@ sound carriers copied into `assets/`.
 
 ## Install and run on THEA1200
 
-Extract `cinnabar-thea1200/` onto a writable USB drive beside `Pandory/`, open the plain Pandory
-Linux terminal (outside XFCE), and run:
+Extract `cinnabar-thea1200/` onto a writable USB drive beside `Pandory/`.
+
+### Launch directly from THEA1200's USB browser (no terminal or XFCE)
+
+On a Linux PC with `squashfs-tools` (`mksquashfs`), run the included launcher installer against the
+mounted Pandory1200 USB drive:
 
 ```sh
-sh run.sh                             # Play a saved local Creative hills world (no Wi-Fi needed)
-sh run.sh --game-mode survival        # Play a saved local Survival world
+bash packaging/thea1200/install-pandory-launcher.sh /path/to/usb
+```
+
+This creates `Games/Minecraft (Cinnabar).hdf` + `.cfg` using an existing Pandory1200 app slot
+(default: `syncterm`, backed up as `.pandory-orig` and reversible with `--uninstall`; no Pandory
+runtime image or binary is modified). On THEA1200, select the USB stick icon, open `Games/`, and
+select **Minecraft (Cinnabar)** to launch directly into Cinnabar's full-screen Title Screen & World
+Picker with zero background terminal or desktop, returning cleanly to the USB browser on Quit.
+
+### Manual launch from the Pandory Linux terminal
+
+You can also run directly from the standalone Pandory Linux terminal (outside XFCE):
+
+```sh
+sh run.sh                             # Open the graphical Title Screen & World Picker
+sh run.sh --direct                    # Skip Title Screen and launch ./worlds/default
+sh run.sh --game-mode survival        # Play a saved local Survival world directly
 sh run.sh --address 192.0.2.1:19132   # Join a Bedrock server on your LAN/network
 sh run.sh --offline                   # Synthetic offline fly-around
 sh bench.sh                           # Check and time radii 2, 3 and 5
 ```
 
-Running `sh run.sh` with no arguments starts a loopback `bedrock-local-server` (`-generator hills
--starter-kit`, saved in `./worlds/default`) and `bedrock-core` with low-memory Go caps
-(`GOMEMLIMIT=80MiB` for the server, `64MiB` for core on `< 1.5 GiB` RAM hosts). Press `E` (or
-gamepad `Select`/`Y`) for the server-driven Creative Block Picker, `Esc` (or `Start`) for the Game
-Menu (switch Creative/Survival, change time of day, Save and Quit), and `F3` for the debug overlay.
+Running `sh run.sh` with no arguments opens the full-screen GLES 3.0 Title Screen & World Picker
+(navigable via mouse with a built-in software cursor, keyboard, or USB gamepad), where you can
+launch saved worlds, create new Creative or Survival worlds, or delete worlds with confirmation.
+While running on `malifb`, `cinnabar-thea1200` silences Linux `fbcon` console echo (`KD_GRAPHICS` +
+raw `termios`, restored on exit/signal/panic) so held movement keys never draw over graphics.
+Local worlds start loopback `bedrock-local-server` (`-generator hills -starter-kit`) and
+`bedrock-core` with low-memory Go caps (`GOMEMLIMIT=80MiB` for the server, `64MiB` for core on
+`< 1.5 GiB` RAM hosts). Press `E` (or gamepad `Select`/`Y`) for the server-driven Creative Block
+Picker, `Esc` (or `Start`) for the Game Menu (switch Creative/Survival, change time of day, Save
+and Quit back to the Title Screen), and `F3` for the debug overlay.
 
 `assets/block-physics-v2259.bin` is included in the bundle for exact collision geometry. For full
 vanilla textures, sky, item icons, HUD sprites and sound effects, run `make assets` on a desktop

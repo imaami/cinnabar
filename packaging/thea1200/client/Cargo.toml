@@ -36,5 +36,8 @@ ui = { path = "../../../crates/ui" }
 web-time.workspace = true
 world = { path = "../../../crates/world" }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [lints]
 workspace = true

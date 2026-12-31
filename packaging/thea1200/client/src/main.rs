@@ -7,9 +7,11 @@
 
 mod audio;
 mod cli;
+mod console;
 mod gles;
 mod hud;
 mod input;
+mod launcher;
 mod menu;
 mod mesh_expand;
 mod offline;
@@ -22,10 +24,10 @@ use assets::RuntimeAssets;
 use cli::{ClientArgs, ParseOutcome, RunMode, RunTarget};
 use gles::terrain::TerrainPipeline;
 use gles::textures::GpuTerrainTextures;
+use launcher::LauncherChoice;
 use render_model::LightmapInputs;
-use session::client::{LiveSessionConfig, run_live};
+use session::client::{LiveSessionConfig, run_live, run_local_world};
 use session::core_process::{CoreConnection, OwnedCore};
-use session::local_server::OwnedLocalServer;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -64,6 +66,7 @@ fn run(args: ClientArgs) -> Result<()> {
     let (runtime_assets, assets_dir) = load_world_assets(&args)?;
     let mut window = sdl::Window::open("Cinnabar | THEA1200", args.size)
         .map_err(|e| anyhow::anyhow!("SDL2 window init failed: {e}"))?;
+    let _console_guard = console::ConsoleGuard::acquire(&window.driver);
     let gl = window.gl();
     let gpu = gles::probe_gpu(&gl).map_err(|e| anyhow::anyhow!("GLES probe failed: {e}"))?;
     println!(
@@ -137,34 +140,50 @@ fn run(args: ClientArgs) -> Result<()> {
                 args.mode,
             )
         }
-        RunTarget::LocalWorld(opts) => {
-            let server = OwnedLocalServer::spawn(&opts)?;
-            let address = server.address().to_owned();
-            println!(
-                "local world ready: dir={} addr={} mode={}",
-                server.world_dir().display(),
-                address,
-                opts.game_mode.as_flag()
-            );
-            let core = OwnedCore::spawn_for_address(args.core.as_deref(), &address, None)?;
-            run_live(
+        RunTarget::Launcher { server: server_bin } => loop {
+            match launcher::run_launcher(
                 &mut window,
                 &gl,
                 &pipeline,
-                &textures,
-                &mut renderer,
-                runtime_assets,
-                CoreConnection::Owned(core),
-                LiveSessionConfig {
-                    display_name: args.display_name,
-                    server_address: address,
-                    render_distance: args.render_distance,
-                    assets_dir,
-                    smoke: args.mode == RunMode::Smoke,
-                    local_server: Some(server),
-                },
-            )
-        }
+                assets_dir.as_deref(),
+                server_bin.as_deref(),
+            )? {
+                LauncherChoice::Quit => break Ok(()),
+                LauncherChoice::Play(opts) => {
+                    if let Err(err) = run_local_world(
+                        &mut window,
+                        &gl,
+                        &pipeline,
+                        &textures,
+                        &mut renderer,
+                        Arc::clone(&runtime_assets),
+                        &opts,
+                        args.core.as_deref(),
+                        args.display_name.clone(),
+                        args.render_distance,
+                        assets_dir.clone(),
+                        false,
+                    ) {
+                        eprintln!("session ended with error: {err:#}");
+                    }
+                    renderer.clear(&gl);
+                }
+            }
+        },
+        RunTarget::LocalWorld(ref opts) => run_local_world(
+            &mut window,
+            &gl,
+            &pipeline,
+            &textures,
+            &mut renderer,
+            runtime_assets,
+            opts,
+            args.core.as_deref(),
+            args.display_name,
+            args.render_distance,
+            assets_dir,
+            args.mode == RunMode::Smoke,
+        ),
         RunTarget::Address(address) => {
             let core = OwnedCore::spawn_for_address(
                 args.core.as_deref(),

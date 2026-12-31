@@ -64,6 +64,7 @@ pub struct InputHost {
     mouse_released: Vec<u8>,
     mouse_motion: [f32; 2],
     pub mouse_pos: [f32; 2],
+    pub mouse_pointer_visible: bool,
     pub scroll_steps: i32,
     pub toggle_pause_requested: bool,
     pub toggle_palette_requested: bool,
@@ -93,6 +94,7 @@ impl Default for InputHost {
             mouse_released: Vec::new(),
             mouse_motion: [0.0; 2],
             mouse_pos: [640.0, 360.0],
+            mouse_pointer_visible: false,
             scroll_steps: 0,
             toggle_pause_requested: false,
             toggle_palette_requested: false,
@@ -121,6 +123,11 @@ impl InputHost {
     /// Applies raw SDL2 events for a live playable session with optional Pause/Palette overlays.
     pub fn ingest_live(&mut self, events: &[SdlEvent], mouse_captured: bool, menu_open: bool) {
         self.ingest_with_menu(events, mouse_captured, menu_open, true);
+    }
+
+    /// Applies raw SDL2 events for a full-screen launcher menu (Title Screen / World Picker).
+    pub fn ingest_launcher(&mut self, events: &[SdlEvent]) {
+        self.ingest_with_menu(events, false, true, false);
     }
 
     fn ingest_with_menu(
@@ -154,6 +161,8 @@ impl InputHost {
                         if scancode == SCANCODE_ESCAPE {
                             if live_menus {
                                 self.toggle_pause_requested = true;
+                            } else if menu_open {
+                                self.menu_events.push(MenuEvent::Back);
                             } else if mouse_captured {
                                 self.toggle_capture_requested = true;
                             } else {
@@ -198,6 +207,9 @@ impl InputHost {
                 }
                 SdlEvent::MouseMotion { x, y, dx, dy } => {
                     self.mouse_pos = [x, y];
+                    if menu_open {
+                        self.mouse_pointer_visible = true;
+                    }
                     if mouse_captured && !menu_open {
                         self.km_activity = self.next_activity();
                         self.mouse_motion[0] += dx;
@@ -212,6 +224,7 @@ impl InputHost {
                 } => {
                     self.mouse_pos = [x, y];
                     if menu_open {
+                        self.mouse_pointer_visible = true;
                         if pressed && button == 1 {
                             self.menu_events.push(MenuEvent::Click([x, y]));
                         }
@@ -271,16 +284,18 @@ impl InputHost {
                     button,
                     pressed,
                 } => {
-                    if pressed && live_menus {
-                        // Start (SDL 6) opens Pause; Back/Select (SDL 4) or Y (SDL 3) opens Block Palette.
-                        if button == 6 {
+                    if pressed {
+                        self.mouse_pointer_visible = false;
+                        if live_menus && button == 6 {
+                            // Start (SDL 6) opens Pause in live sessions.
                             self.toggle_pause_requested = true;
-                        } else if button == 4 || (!menu_open && button == 3) {
+                        } else if live_menus && (button == 4 || (!menu_open && button == 3)) {
+                            // Back/Select (SDL 4) or Y (SDL 3) opens Block Palette.
                             self.toggle_palette_requested = true;
                         } else if menu_open {
                             match button {
-                                0 => self.menu_events.push(MenuEvent::Confirm), // A
-                                1 => self.menu_events.push(MenuEvent::Back),    // B
+                                0 | 6 => self.menu_events.push(MenuEvent::Confirm), // A / Start
+                                1 => self.menu_events.push(MenuEvent::Back),        // B
                                 11 => self.menu_events.push(MenuEvent::Up),
                                 12 => self.menu_events.push(MenuEvent::Down),
                                 13 => self.menu_events.push(MenuEvent::Left),
