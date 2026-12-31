@@ -11,7 +11,7 @@ source "$repo_root/packaging/common/stage-payload.sh"
 TARGET="${THEA1200_TARGET:-armv7-unknown-linux-gnueabihf}"
 GLIBC_VERSION="${THEA1200_GLIBC:-2.17}"
 LINKER="${CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER:-arm-linux-gnueabihf-gcc}"
-OUT_DIR="${THEA1200_OUT:-.local/dist/thea1200-armhf}"
+DEST_DIR="${THEA1200_OUT:-.local/dist/thea1200-armhf}"
 ARCHIVE_DIR="${THEA1200_ARCHIVE_DIR:-}"
 INCLUDE_LOCAL_CARRIERS="${THEA1200_INCLUDE_LOCAL_CARRIERS:-0}"
 GO_BIN="${GO:-go}"
@@ -31,8 +31,12 @@ VERSION="$(version_of)"
 COMMIT_FULL="${CINNABAR_BUILD_COMMIT:-$(git rev-parse HEAD 2>/dev/null || printf 'unknown')}"
 COMMIT_SHORT="${COMMIT_FULL:0:9}"
 
-rm -rf "$OUT_DIR"
-mkdir -p "$OUT_DIR"
+# Stage only this build's artifacts. Never delete caller-owned output trees
+# or archive files left there by previous runs.
+stage_parent="$(mktemp -d)"
+trap 'rm -rf -- "$stage_parent"' EXIT
+OUT_DIR="$stage_parent/cinnabar-thea1200"
+mkdir "$OUT_DIR"
 
 echo "Building static ARM32 bedrock-core (GOARCH=arm GOARM=7)..."
 core_ldflags="$(CINNABAR_BUILD_COMMIT="$COMMIT_FULL" bash "$repo_root/packaging/common/core-ldflags.sh")"
@@ -103,36 +107,37 @@ exec ./cinnabar-thea1200 "$@"
 EOF
 chmod +x "$OUT_DIR/run.sh" "$OUT_DIR/cinnabar-thea1200" "$OUT_DIR/bedrock-core"
 
+install -m 0755 packaging/thea1200/bench.sh "$OUT_DIR/bench.sh"
 cat >"$OUT_DIR/README.txt" <<EOF
 Cinnabar THEA1200 port (armhf / OpenGL ES 3.0 / malifb)
 Version: ${VERSION} (${COMMIT_SHORT})
 
-Quick start on THEA1200 (Pandory Linux plain terminal, outside XFCE):
-  1. Copy this folder onto a writable USB drive beside Pandory/.
-  2. Open the Pandory Linux terminal (not the XFCE desktop) and cd into this folder.
-  3. Run an offline graphics smoke test:
-       ./run.sh --offline --smoke
-  4. Explore the offline terrain demo (WASD + mouse/gamepad, Esc or Start to exit):
-       ./run.sh --offline
-  5. Join a Bedrock server:
-       ./run.sh --address <server-ip>:19132 --render-distance 5
+Extract cinnabar-thea1200/ beside Pandory/ on the USB drive. From the
+standalone Pandory Linux terminal outside XFCE, cd into that directory.
 
-Optional full vanilla textures:
-  This bundle ships no Mojang game assets. To render full vanilla textures on live
-  servers, run 'make assets' on a desktop checkout and copy
-  .local/assets/compiled/vanilla-v2259.mcbea into this folder's assets/ directory.
+  sh bench.sh                          Check and time radii 2, 3 and 5
+  sh run.sh --offline --smoke          Check two frames and exit
+  sh run.sh --offline                  Explore terrain with WASD or a gamepad
+  sh run.sh --address 192.0.2.1:19132  Replace the example with your server
+
+The benchmark writes CINNABAR-0.txt or the next unused number. It checks
+the actual terrain renderer with synthetic data. GPU identity, memory,
+frame time and swap time are recorded. The smoke check runs before timing.
+
+The live client is experimental. It lacks actors, HUD, interaction and
+audio. This build ships no Mojang game assets. To use full vanilla
+textures, run 'make assets' on a desktop checkout and copy the resulting
+.local/assets/compiled/vanilla-v2259.mcbea to assets/ beside run.sh.
 EOF
 
-echo "Staged THEA1200 ARM32 bundle in $OUT_DIR"
-ls -lh "$OUT_DIR"
+mkdir -p -- "$DEST_DIR"
+cp -a -- "$OUT_DIR"/* "$DEST_DIR/"
+echo "Staged THEA1200 ARM32 bundle in $DEST_DIR"
+ls -lh -- "$DEST_DIR"
 
 if [[ -n "$ARCHIVE_DIR" ]]; then
     mkdir -p "$ARCHIVE_DIR"
     stem="cinnabar-thea1200-${VERSION}-${COMMIT_SHORT}-armhf"
-    stage_parent="$(mktemp -d)"
-    trap 'rm -rf "$stage_parent"' EXIT
-    cp -a "$OUT_DIR" "$stage_parent/cinnabar-thea1200"
-
     tar_path="$ARCHIVE_DIR/${stem}.tar.gz"
     zip_path="$ARCHIVE_DIR/${stem}.zip"
     tar -C "$stage_parent" -czf "$tar_path" cinnabar-thea1200
@@ -147,10 +152,7 @@ with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslev
         for name in filenames:
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, root_parent)
-            info = zipfile.ZipInfo.from_file(full, rel)
-            info.external_attr = (os.stat(full).st_mode & 0xFFFF) << 16
-            with open(full, "rb") as fh:
-                zf.writestr(info, fh.read(), compress_type=zipfile.ZIP_DEFLATED)
+            zf.write(full, rel)
 ' "$stage_parent" cinnabar-thea1200 "$zip_path"
 
     (

@@ -52,6 +52,9 @@ rustup target add armv7-unknown-linux-gnueabihf
 THEA1200_ARCHIVE_DIR=.local/dist/archives bash packaging/thea1200/build-armhf.sh
 ```
 
+Archives use a clean staging directory. The output folder is updated in place, so earlier
+local-only assets and diagnostic logs stay there. Distribute the generated archives.
+
 Set `THEA1200_INCLUDE_LOCAL_CARRIERS=1` for local USB builds if you have already compiled
 `.local/assets/compiled/vanilla-v2259.mcbea` with `make assets` and want it copied into `assets/`.
 
@@ -61,13 +64,15 @@ Extract `cinnabar-thea1200/` onto a writable USB drive beside `Pandory/`, open t
 Linux terminal (outside XFCE), and run:
 
 ```sh
+sh bench.sh
 sh run.sh --offline --smoke
 sh run.sh --offline --benchmark
 sh run.sh --offline
 sh run.sh --address 192.0.2.1:19132
 ```
 
-Use your own server address in the last command. The offline benchmark first verifies two
+`sh bench.sh` runs the offline checks at radii 2, 3 and 5 and writes `CINNABAR-0.txt` or the
+next available number. Use your own server address in the last command. The offline benchmark first verifies two
 frames. It then sweeps the camera for 150 frames through the client renderer, recording total
 frame and SDL swap durations separately. Both timings are CPU wall time and include driver
 waits. No per-frame readbacks run during timing. The offline world has a five-chunk radius
