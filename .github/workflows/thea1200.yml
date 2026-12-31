@@ -80,7 +80,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            qemu-user xvfb xauth libsdl2-2.0-0 libegl-mesa0 libgles2 libgl1-mesa-dri
+            qemu-user xvfb xauth libsdl2-2.0-0 libegl1 libgles2 libgl1-mesa-dri
           cargo build --locked -p cinnabar-thea1200
           LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=x11 SDL_VIDEODRIVER=x11 xvfb-run -a \
             target/debug/cinnabar-thea1200 --offline --smoke
