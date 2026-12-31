@@ -105,6 +105,7 @@ members = [
     "tools/dist",
     "tools/jsonui-editor",
     "tools/jsonui-mcp",
+    "tools/thea1200",
     "tools/ui-snapshot",
     "tools/mcp-stdio",
     "tools/cinnabar-mcp",

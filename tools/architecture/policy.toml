@@ -815,6 +815,12 @@ allowed_dependencies = ["json-ui", "jsonui-editor", "mcp-stdio"]
 forbidden_dependencies = ["asset-compiler"]
 
 [[crates]]
+name = "thea1200"
+path = "tools/thea1200"
+allowed_dependencies = ["assets", "meshing", "world"]
+forbidden_transitive_dependencies = ["app", "cinnabar", "client-shell", "render"]
+
+[[crates]]
 name = "ui-snapshot"
 path = "tools/ui-snapshot"
 allowed_dependencies = ["update-manifest", "client-ui", "cosmetics", "assets", "bridge", "inventory", "json-ui", "jsonui-editor", "launcher", "mod-ui", "resource-pack", "oreui", "player-state", "protocol", "render-api", "render-model", "semantic-input", "shaderpack", "ui", "ui-engine", "ui-screens"]

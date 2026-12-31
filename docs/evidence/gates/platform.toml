@@ -19,6 +19,13 @@ open = [
 
 # Clients and hosts
 [[gap]]
+id = "platform-thea1200-display"
+kind = "unverified"
+paths = ["tools/thea1200/src/main.rs"]
+summary = "The offline GLES test measures synthetic opaque geometry. Native client rendering and hardware performance on THEA1200 remain unverified."
+closes_when = "A physical unit presents a client session with recorded GPU identity, memory use and frame times."
+
+[[gap]]
 id = "platform-browser-client"
 kind = "defect"
 paths = ["crates/session-scope", "web/client"]

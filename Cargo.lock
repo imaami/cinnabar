@@ -9145,6 +9145,19 @@ name = "test-time"
 version = "0.4.6"
 
 [[package]]
+name = "thea1200"
+version = "0.4.6"
+dependencies = [
+ "assets",
+ "bytemuck",
+ "glam 0.34.4",
+ "glow",
+ "libloading",
+ "meshing",
+ "world",
+]
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"

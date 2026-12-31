@@ -1,0 +1,18 @@
+[package]
+name = "thea1200"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+assets = { path = "../../crates/assets" }
+meshing = { path = "../../crates/meshing" }
+world = { path = "../../crates/world" }
+glam.workspace = true
+bytemuck = { version = "1", features = ["derive"] }
+glow = "0.18"
+libloading = "0.8"
+
+[lints]
+workspace = true
