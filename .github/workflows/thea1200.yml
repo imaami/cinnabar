@@ -76,6 +76,16 @@ jobs:
           THEA1200_ARCHIVE_DIR="$RUNNER_TEMP/dist" \
             bash packaging/thea1200/build-armhf.sh
 
+      - name: Check client startup against the packaged ARM core
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user
+          export THEA1200_TEST_CORE="$RUNNER_TEMP/run-arm-core"
+          printf '#!/bin/sh\nexec qemu-arm "%s" "$@"\n' \
+            "$PWD/.local/dist/thea1200-armhf/bedrock-core" > "$THEA1200_TEST_CORE"
+          chmod +x "$THEA1200_TEST_CORE"
+          cargo test --locked -p cinnabar-thea1200 packaged_core_starts_and_stops
+
       - name: Summarize build artifacts
         run: |
           {

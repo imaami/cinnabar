@@ -57,19 +57,7 @@ impl OwnedCore {
         let pack_cache = dir.path().join("pack-cache");
         std::fs::create_dir_all(&pack_cache)?;
 
-        let normalized = normalize_address(address);
-        let mut command = Command::new(&executable);
-        command
-            .arg("-address")
-            .arg(&normalized)
-            .arg("-socket-dir")
-            .arg(dir.path())
-            .arg("-resource-pack-cache-dir")
-            .arg(&pack_cache)
-            .stdin(Stdio::piped());
-        if let Some(cache) = auth_cache {
-            command.arg("-auth-cache").arg(cache);
-        }
+        let mut command = core_command(&executable, address, dir.path(), &pack_cache, auth_cache);
         // Keep the Go runtime GC well below the console's 471 MiB zero-swap RAM limit.
         if std::env::var_os("GOMEMLIMIT").is_none() {
             let mem = total_memory_bytes();
@@ -104,18 +92,29 @@ impl OwnedCore {
     pub fn socket_dir(&self) -> &Path {
         self.dir.path()
     }
+
+    /// Signal EOF on the parent lifeline and give the core time to release its socket.
+    fn stop(&mut self) -> Result<()> {
+        drop(self.child.stdin.take());
+        let deadline = Instant::now() + STOP_GRACE;
+        while Instant::now() < deadline {
+            if let Some(status) = self.child.try_wait()? {
+                ensure!(status.success(), "bedrock-core exited with {status}");
+                return Ok(());
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
+        anyhow::bail!("bedrock-core ignored EOF")
+    }
 }
 
 impl Drop for OwnedCore {
     fn drop(&mut self) {
-        // Closing stdin signals `bedrock-core` to disconnect cleanly before falling back to SIGKILL.
-        drop(self.child.stdin.take());
-        let deadline = Instant::now() + STOP_GRACE;
-        while Instant::now() < deadline {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
-                return;
-            }
-            thread::sleep(POLL_INTERVAL);
+        if self.child.stdin.is_some() {
+            let _ = self.stop();
+        }
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return;
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -142,19 +141,38 @@ fn resolve_core_executable(override_path: Option<&Path>) -> Result<PathBuf> {
     )
 }
 
-/// Appends Bedrock's default port `19132` when no port is given.
-pub fn normalize_address(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.starts_with('[') {
-        if trimmed.contains("]:") {
-            trimmed.to_owned()
-        } else {
-            format!("{trimmed}:19132")
-        }
-    } else if trimmed.contains(':') {
-        trimmed.to_owned()
+fn core_command(
+    executable: &Path,
+    address: &str,
+    socket_dir: &Path,
+    pack_cache: &Path,
+    auth_cache: Option<&Path>,
+) -> Command {
+    let mut command = Command::new(executable);
+    command
+        .arg("-upstream")
+        .arg(normalize_address(address))
+        .arg("-socket-dir")
+        .arg(socket_dir)
+        .arg("-resource-pack-cache-dir")
+        .arg(pack_cache)
+        .stdin(Stdio::piped());
+    if let Some(cache) = auth_cache {
+        command.arg("-auth-cache").arg(cache);
+    }
+    command
+}
+
+/// The Go dialer expects a host and a port, including brackets around IPv6 hosts.
+fn normalize_address(raw: &str) -> String {
+    let address = raw.trim();
+    let port = bridge::contract::DEFAULT_BEDROCK_PORT;
+    if address.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{address}]:{port}")
+    } else if address.ends_with(']') || !address.contains(':') {
+        format!("{address}:{port}")
     } else {
-        format!("{trimmed}:19132")
+        address.to_owned()
     }
 }
 
@@ -163,9 +181,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn packaged_core_starts_and_stops() -> Result<()> {
+        let Some(exe) = std::env::var_os("THEA1200_TEST_CORE") else {
+            eprintln!("Skipping core startup test, missing THEA1200_TEST_CORE");
+            return Ok(());
+        };
+        // The core waits for the IPC handshake before dialing an upstream.
+        let mut core = OwnedCore::spawn_for_address(Some(Path::new(&exe)), "127.0.0.1", None)?;
+        assert!(bridge::bridge_endpoint_exists(core.socket_dir()));
+        core.stop()
+    }
+
+    #[test]
+    fn forwards_server_and_paths_using_the_go_cores_flags() {
+        let command = core_command(
+            Path::new("core"),
+            " host ",
+            Path::new("a b"),
+            Path::new("packs"),
+            Some(Path::new("auth")),
+        );
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "-upstream",
+                "host:19132",
+                "-socket-dir",
+                "a b",
+                "-resource-pack-cache-dir",
+                "packs",
+                "-auth-cache",
+                "auth",
+            ]
+        );
+    }
+
+    #[test]
     fn normalizes_bedrock_default_port() {
         assert_eq!(normalize_address("127.0.0.1"), "127.0.0.1:19132");
         assert_eq!(normalize_address("127.0.0.1:19133"), "127.0.0.1:19133");
+        assert_eq!(normalize_address(" ::1 "), "[::1]:19132");
         assert_eq!(normalize_address("[::1]"), "[::1]:19132");
         assert_eq!(normalize_address("[::1]:19134"), "[::1]:19134");
     }
