@@ -58,7 +58,7 @@ stop=no
         if [ ! -x "$binary" ]; then echo "$abi cannot execute $binary (mode or mount)"; continue; fi
         if [ ! -e "$loader" ]; then echo "$abi missing ELF interpreter $loader"; continue; fi
         echo "$abi binary and interpreter present"
-        if [ -z "$DISPLAY" ] && [ -z "$SDL_VIDEODRIVER" ]; then
+        if [ -z "$DISPLAY$WAYLAND_DISPLAY" ] && [ -z "$SDL_VIDEODRIVER" ]; then
             SDL_VIDEODRIVER=malifb try_mode malifb "$@"
             [ "$stop" = no ] || break
             case $rc in 0|2|126|127) continue ;; esac
@@ -66,11 +66,6 @@ stop=no
         try_mode window "$@"
         [ "$stop" = no ] || break
         case $rc in 0|2|126|127) continue ;; esac
-        if [ -n "$DISPLAY" ] && [ -z "$SDL_VIDEODRIVER" ]; then
-            SDL_VIDEODRIVER=malifb try_mode malifb "$@"
-            [ "$stop" = no ] || break
-            case $rc in 0|2|126|127) continue ;; esac
-        fi
         try_mode pbuffer --pbuffer "$@"
         [ "$stop" = no ] || break
         case $rc in 0|2) try_mode copy --copy "$@" ;; esac

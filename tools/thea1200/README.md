@@ -9,8 +9,9 @@ files, network access or changes to the console firmware.
 Extract the ZIP at the root of a writable USB drive. Keep `RELIEF2/`
 beside `Pandory/`. The earlier `RELIEF/` can stay in place.
 
-On the console, open a terminal on the Pandory Linux desktop. In the
-extracted `RELIEF2/` directory, run the following command as a normal user.
+Open the standalone Pandory Linux terminal outside XFCE. The runner tries
+`malifb` first when no desktop is active and respects an explicit
+`SDL_VIDEODRIVER`. Run the following in the extracted `RELIEF2/` directory.
 
 ```sh
 sh check.sh
