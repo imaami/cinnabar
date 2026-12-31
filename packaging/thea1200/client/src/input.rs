@@ -240,18 +240,15 @@ impl InputHost {
                     .expect("empty DeviceFrame always finalizes")
             }
         };
-        // Mouse delta arrives directly in pixels; controller right stick integrates over dt.
-        let mut delta_yaw = mouse_motion[0] * MOUSE_DEGREES_PER_PIXEL;
-        let mut delta_pitch = mouse_motion[1] * MOUSE_DEGREES_PER_PIXEL;
-        for state in self.controllers.values() {
-            let [rx, ry] = semantic_input::radial_deadzone(
-                [state.axes[2], state.axes[3]],
-                semantic_input::DEFAULT_GAMEPAD_DEADZONE,
-            );
-            delta_yaw += rx * GAMEPAD_LOOK_DEGREES_PER_SECOND * dt_seconds;
-            delta_pitch -= ry * GAMEPAD_LOOK_DEGREES_PER_SECOND * dt_seconds;
-        }
-        (snapshot, [delta_yaw, delta_pitch])
+        // The router already merged sticks, applied deadzones and gated inactive
+        // controls. Mouse counts are per frame, stick deflection is a rate.
+        let scale = match snapshot.input_mode {
+            InputMode::GamePad => GAMEPAD_LOOK_DEGREES_PER_SECOND * dt_seconds,
+            InputMode::KeyboardMouse => MOUSE_DEGREES_PER_PIXEL,
+            InputMode::Touch => 1.0,
+        };
+        let look = snapshot.look_delta.map(|v| v * scale);
+        (snapshot, look)
     }
 
     /// Returns whether the player pressed the Back or Menu controller button to quit offline mode.
@@ -371,6 +368,49 @@ mod tests {
         let (snapshot, _) = host.sample(0.02);
         assert!(snapshot.movement[1] > 0.5);
         assert!(snapshot.phases[Action::Jump as usize].pressed);
+    }
+
+    #[test]
+    fn merged_sticks_turn_once_and_yield_to_mouse_motion() {
+        let mut host = InputHost::default();
+        for instance_id in [1, 2] {
+            host.ingest(&[SdlEvent::ControllerAdded { instance_id }], true);
+        }
+        let _ = host.sample(0.02);
+        for instance_id in [1, 2] {
+            host.ingest(
+                &[SdlEvent::ControllerAxis {
+                    instance_id,
+                    axis: 2,
+                    value: 1.0,
+                }],
+                true,
+            );
+        }
+        let (snapshot, look) = host.sample(0.02);
+        assert_eq!(snapshot.input_mode, InputMode::GamePad);
+        assert!((look[0] - 3.2).abs() < 1e-5, "{look:?}");
+        host.ingest(&[SdlEvent::MouseMotion { dx: -10.0, dy: 0.0 }], true);
+        let (snapshot, look) = host.sample(0.02);
+        assert_eq!(snapshot.input_mode, InputMode::KeyboardMouse);
+        assert!((look[0] + 1.5).abs() < 1e-5, "{look:?}");
+    }
+
+    #[test]
+    fn stick_up_looks_up_and_focus_loss_stops_rotation() {
+        let mut host = InputHost::default();
+        host.ingest(
+            &[SdlEvent::ControllerAxis {
+                instance_id: 1,
+                axis: 3,
+                value: -1.0,
+            }],
+            true,
+        );
+        let (_, look) = host.sample(0.02);
+        assert!((look[1] + 3.2).abs() < 1e-5, "{look:?}");
+        host.ingest(&[SdlEvent::FocusLost], true);
+        assert_eq!(host.sample(0.02).1, [0.0, 0.0]);
     }
 
     #[test]
