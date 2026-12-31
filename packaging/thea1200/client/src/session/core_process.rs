@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const STOP_GRACE: Duration = Duration::from_secs(2);
 const LOW_MEMORY_THRESHOLD_BYTES: u64 = 1_536 * 1024 * 1024;
-const LOW_MEMORY_GO_MEMLIMIT: &str = "64MiB";
+const LOW_MEMORY_GO_MEMLIMIT: &str = "32MiB";
 
 /// Either an owned `bedrock-core` child process or an external socket directory.
 pub enum CoreConnection {
@@ -163,9 +163,13 @@ fn core_command(
     command
 }
 
-/// The Go dialer expects a host and a port, including brackets around IPv6 hosts.
+/// The Go dialer expects a host and a port (including brackets around IPv6 hosts), or a `unix:`
+/// local socket target preserved verbatim.
 fn normalize_address(raw: &str) -> String {
     let address = raw.trim();
+    if address.starts_with("unix:") {
+        return address.to_owned();
+    }
     let port = bridge::contract::DEFAULT_BEDROCK_PORT;
     if address.parse::<std::net::Ipv6Addr>().is_ok() {
         format!("[{address}]:{port}")
@@ -224,5 +228,9 @@ mod tests {
         assert_eq!(normalize_address(" ::1 "), "[::1]:19132");
         assert_eq!(normalize_address("[::1]"), "[::1]:19132");
         assert_eq!(normalize_address("[::1]:19134"), "[::1]:19134");
+        assert_eq!(
+            normalize_address(" unix:/tmp/cinnabar-local/server.sock "),
+            "unix:/tmp/cinnabar-local/server.sock"
+        );
     }
 }

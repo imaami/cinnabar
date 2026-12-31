@@ -90,13 +90,22 @@ pub(super) fn draw_launcher(
     }
 
     if let Some(notice) = &state.status_notice {
-        let nw = ui.measure_text(notice, 1.8) + 24.0;
+        let upper = notice.to_ascii_uppercase();
+        let max_chars = ((w - 64.0) / (6.0 * 1.6)).floor().max(24.0) as usize;
+        let shown: String = if upper.chars().count() > max_chars {
+            let mut clipped: String = upper.chars().take(max_chars.saturating_sub(3)).collect();
+            clipped.push_str("...");
+            clipped
+        } else {
+            upper
+        };
+        let nw = (ui.measure_text(&shown, 1.6) + 28.0).min(w - 24.0);
         ui.rect(
             gl,
             [(w - nw) * 0.5, h - 78.0, nw, 28.0],
-            [0.55, 0.14, 0.14, 0.92],
+            [0.55, 0.14, 0.14, 0.94],
         );
-        ui.text_centered(gl, notice, w * 0.5, h - 70.0, 1.8, [1.0, 0.95, 0.95, 1.0]);
+        ui.text_centered(gl, &shown, w * 0.5, h - 70.0, 1.6, [1.0, 0.95, 0.95, 1.0]);
     }
 
     let footer = "MOUSE: CLICK   ARROWS / D-PAD: MOVE   ENTER / A: SELECT   ESC / B: BACK";

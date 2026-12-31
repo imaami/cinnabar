@@ -93,16 +93,26 @@ struct HandCubeVertex {
     shade: f32,
 }
 
+// 6 slots for color (up to 2 uploads/frame * 3 frames in flight) and 3 for the held block.
+const COLOR_RING_SLOTS: usize = 6;
+const HAND_RING_SLOTS: usize = 3;
+const INITIAL_COLOR_VBO_BYTES: usize = 32 * 1024;
+const INITIAL_HAND_VBO_BYTES: usize = 4 * 1024;
+
 /// Renders selection outlines, mining cracks, dropped items, remote actors and the held hand/block.
 pub struct EntityRenderer {
     color_program: glow::Program,
-    color_vao: glow::VertexArray,
-    color_vbo: glow::Buffer,
+    color_vaos: [glow::VertexArray; COLOR_RING_SLOTS],
+    color_vbos: [glow::Buffer; COLOR_RING_SLOTS],
+    color_caps: [usize; COLOR_RING_SLOTS],
+    color_ring: usize,
     u_color_vp: glow::UniformLocation,
 
     hand_program: glow::Program,
-    hand_vao: glow::VertexArray,
-    hand_vbo: glow::Buffer,
+    hand_vaos: [glow::VertexArray; HAND_RING_SLOTS],
+    hand_vbos: [glow::Buffer; HAND_RING_SLOTS],
+    hand_caps: [usize; HAND_RING_SLOTS],
+    hand_ring: usize,
     u_hand_mvp: glow::UniformLocation,
     u_hand_tint: glow::UniformLocation,
 
@@ -120,15 +130,30 @@ impl EntityRenderer {
             let u_color_vp = gl
                 .get_uniform_location(color_program, "u_view_proj")
                 .ok_or("missing u_view_proj")?;
-            let color_vao = gl.create_vertex_array()?;
-            let color_vbo = gl.create_buffer()?;
-            gl.bind_vertex_array(Some(color_vao));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(color_vbo));
             let c_stride = size_of::<ColorVertex>() as i32;
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, c_stride, 0);
-            gl.enable_vertex_attrib_array(1);
-            gl.vertex_attrib_pointer_f32(1, 4, glow::FLOAT, false, c_stride, 12);
+            let mut color_vaos_vec = Vec::with_capacity(COLOR_RING_SLOTS);
+            let mut color_vbos_vec = Vec::with_capacity(COLOR_RING_SLOTS);
+            for _ in 0..COLOR_RING_SLOTS {
+                let vao = gl.create_vertex_array()?;
+                let vbo = gl.create_buffer()?;
+                gl.bind_vertex_array(Some(vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+                gl.buffer_data_size(
+                    glow::ARRAY_BUFFER,
+                    INITIAL_COLOR_VBO_BYTES as i32,
+                    glow::DYNAMIC_DRAW,
+                );
+                gl.enable_vertex_attrib_array(0);
+                gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, c_stride, 0);
+                gl.enable_vertex_attrib_array(1);
+                gl.vertex_attrib_pointer_f32(1, 4, glow::FLOAT, false, c_stride, 12);
+                color_vaos_vec.push(vao);
+                color_vbos_vec.push(vbo);
+            }
+            let color_vaos: [glow::VertexArray; COLOR_RING_SLOTS] =
+                color_vaos_vec.try_into().expect("fixed ring size");
+            let color_vbos: [glow::Buffer; COLOR_RING_SLOTS] =
+                color_vbos_vec.try_into().expect("fixed ring size");
 
             let hand_program = link_program(gl, HAND_VERT, HAND_FRAG)?;
             gl.use_program(Some(hand_program));
@@ -142,28 +167,47 @@ impl EntityRenderer {
             let u_hand_tint = gl
                 .get_uniform_location(hand_program, "u_tint")
                 .ok_or("missing u_tint")?;
-            let hand_vao = gl.create_vertex_array()?;
-            let hand_vbo = gl.create_buffer()?;
-            gl.bind_vertex_array(Some(hand_vao));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(hand_vbo));
             let h_stride = size_of::<HandCubeVertex>() as i32;
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, h_stride, 0);
-            gl.enable_vertex_attrib_array(1);
-            gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, h_stride, 12);
-            gl.enable_vertex_attrib_array(2);
-            gl.vertex_attrib_pointer_f32(2, 1, glow::FLOAT, false, h_stride, 20);
-            gl.enable_vertex_attrib_array(3);
-            gl.vertex_attrib_pointer_f32(3, 1, glow::FLOAT, false, h_stride, 24);
+            let mut hand_vaos_vec = Vec::with_capacity(HAND_RING_SLOTS);
+            let mut hand_vbos_vec = Vec::with_capacity(HAND_RING_SLOTS);
+            for _ in 0..HAND_RING_SLOTS {
+                let vao = gl.create_vertex_array()?;
+                let vbo = gl.create_buffer()?;
+                gl.bind_vertex_array(Some(vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+                gl.buffer_data_size(
+                    glow::ARRAY_BUFFER,
+                    INITIAL_HAND_VBO_BYTES as i32,
+                    glow::DYNAMIC_DRAW,
+                );
+                gl.enable_vertex_attrib_array(0);
+                gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, h_stride, 0);
+                gl.enable_vertex_attrib_array(1);
+                gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, h_stride, 12);
+                gl.enable_vertex_attrib_array(2);
+                gl.vertex_attrib_pointer_f32(2, 1, glow::FLOAT, false, h_stride, 20);
+                gl.enable_vertex_attrib_array(3);
+                gl.vertex_attrib_pointer_f32(3, 1, glow::FLOAT, false, h_stride, 24);
+                hand_vaos_vec.push(vao);
+                hand_vbos_vec.push(vbo);
+            }
+            let hand_vaos: [glow::VertexArray; HAND_RING_SLOTS] =
+                hand_vaos_vec.try_into().expect("fixed ring size");
+            let hand_vbos: [glow::Buffer; HAND_RING_SLOTS] =
+                hand_vbos_vec.try_into().expect("fixed ring size");
 
             Ok(Self {
                 color_program,
-                color_vao,
-                color_vbo,
+                color_vaos,
+                color_vbos,
+                color_caps: [INITIAL_COLOR_VBO_BYTES; COLOR_RING_SLOTS],
+                color_ring: 0,
                 u_color_vp,
                 hand_program,
-                hand_vao,
-                hand_vbo,
+                hand_vaos,
+                hand_vbos,
+                hand_caps: [INITIAL_HAND_VBO_BYTES; HAND_RING_SLOTS],
+                hand_ring: 0,
                 u_hand_mvp,
                 u_hand_tint,
                 lines: Vec::with_capacity(64),
@@ -271,11 +315,29 @@ impl EntityRenderer {
             );
         }
 
-        // SAFETY: active GLES 3.0 context with owned buffers/program.
+        if self.tris.is_empty() && self.lines.is_empty() {
+            return;
+        }
+        let tri_count = self.tris.len() as i32;
+        let line_first = tri_count;
+        let line_count = self.lines.len() as i32;
+        // Pack triangles and lines consecutively into one ring-VBO upload per frame.
+        self.tris.extend_from_slice(&self.lines);
+        let slot = self.color_ring;
+        self.color_ring = (self.color_ring + 1) % COLOR_RING_SLOTS;
+        let bytes: &[u8] = bytemuck::cast_slice(&self.tris);
+
+        // SAFETY: active GLES 3.0 context with owned ring buffers/program.
         unsafe {
             gl.use_program(Some(self.color_program));
-            gl.bind_vertex_array(Some(self.color_vao));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.color_vbo));
+            gl.bind_vertex_array(Some(self.color_vaos[slot]));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.color_vbos[slot]));
+            if bytes.len() > self.color_caps[slot] {
+                let new_cap = bytes.len().next_power_of_two().max(INITIAL_COLOR_VBO_BYTES);
+                gl.buffer_data_size(glow::ARRAY_BUFFER, new_cap as i32, glow::DYNAMIC_DRAW);
+                self.color_caps[slot] = new_cap;
+            }
+            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes);
             gl.uniform_matrix_4_f32_slice(
                 Some(&self.u_color_vp),
                 false,
@@ -285,25 +347,15 @@ impl EntityRenderer {
             gl.enable(glow::BLEND);
             gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
 
-            if !self.tris.is_empty() {
+            if tri_count > 0 {
                 gl.disable(glow::CULL_FACE);
                 gl.depth_mask(true);
-                gl.buffer_data_u8_slice(
-                    glow::ARRAY_BUFFER,
-                    bytemuck::cast_slice(&self.tris),
-                    glow::STREAM_DRAW,
-                );
-                gl.draw_arrays(glow::TRIANGLES, 0, self.tris.len() as i32);
+                gl.draw_arrays(glow::TRIANGLES, 0, tri_count);
             }
-            if !self.lines.is_empty() {
+            if line_count > 0 {
                 gl.depth_mask(false);
                 gl.line_width(2.0);
-                gl.buffer_data_u8_slice(
-                    glow::ARRAY_BUFFER,
-                    bytemuck::cast_slice(&self.lines),
-                    glow::STREAM_DRAW,
-                );
-                gl.draw_arrays(glow::LINES, 0, self.lines.len() as i32);
+                gl.draw_arrays(glow::LINES, line_first, line_count);
                 gl.depth_mask(true);
             }
             gl.disable(glow::BLEND);
@@ -350,6 +402,9 @@ impl EntityRenderer {
         {
             self.hand_verts.clear();
             push_textured_cube(&mut self.hand_verts, 0.22, face_layers);
+            let slot = self.hand_ring;
+            self.hand_ring = (self.hand_ring + 1) % HAND_RING_SLOTS;
+            let bytes: &[u8] = bytemuck::cast_slice(&self.hand_verts);
             // SAFETY: active GLES 3.0 context; depth cleared so held block never clips terrain.
             unsafe {
                 gl.clear(glow::DEPTH_BUFFER_BIT);
@@ -359,16 +414,17 @@ impl EntityRenderer {
                 gl.cull_face(glow::BACK);
                 gl.disable(glow::BLEND);
                 gl.use_program(Some(self.hand_program));
-                gl.bind_vertex_array(Some(self.hand_vao));
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.hand_vbo));
+                gl.bind_vertex_array(Some(self.hand_vaos[slot]));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.hand_vbos[slot]));
+                if bytes.len() > self.hand_caps[slot] {
+                    let new_cap = bytes.len().next_power_of_two().max(INITIAL_HAND_VBO_BYTES);
+                    gl.buffer_data_size(glow::ARRAY_BUFFER, new_cap as i32, glow::DYNAMIC_DRAW);
+                    self.hand_caps[slot] = new_cap;
+                }
+                gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes);
                 gl.uniform_matrix_4_f32_slice(Some(&self.u_hand_mvp), false, &mvp.to_cols_array());
                 gl.uniform_3_f32(Some(&self.u_hand_tint), 1.0, 1.0, 1.0);
                 textures.bind_shard(gl, 0, shard);
-                gl.buffer_data_u8_slice(
-                    glow::ARRAY_BUFFER,
-                    bytemuck::cast_slice(&self.hand_verts),
-                    glow::STREAM_DRAW,
-                );
                 gl.draw_arrays(glow::TRIANGLES, 0, self.hand_verts.len() as i32);
             }
             return;
@@ -409,6 +465,9 @@ impl EntityRenderer {
                 color,
             );
         }
+        let slot = self.color_ring;
+        self.color_ring = (self.color_ring + 1) % COLOR_RING_SLOTS;
+        let bytes: &[u8] = bytemuck::cast_slice(&self.tris);
         // SAFETY: active GLES 3.0 context.
         unsafe {
             gl.clear(glow::DEPTH_BUFFER_BIT);
@@ -417,14 +476,15 @@ impl EntityRenderer {
             gl.disable(glow::CULL_FACE);
             gl.disable(glow::BLEND);
             gl.use_program(Some(self.color_program));
-            gl.bind_vertex_array(Some(self.color_vao));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.color_vbo));
+            gl.bind_vertex_array(Some(self.color_vaos[slot]));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.color_vbos[slot]));
+            if bytes.len() > self.color_caps[slot] {
+                let new_cap = bytes.len().next_power_of_two().max(INITIAL_COLOR_VBO_BYTES);
+                gl.buffer_data_size(glow::ARRAY_BUFFER, new_cap as i32, glow::DYNAMIC_DRAW);
+                self.color_caps[slot] = new_cap;
+            }
+            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes);
             gl.uniform_matrix_4_f32_slice(Some(&self.u_color_vp), false, &mvp.to_cols_array());
-            gl.buffer_data_u8_slice(
-                glow::ARRAY_BUFFER,
-                bytemuck::cast_slice(&self.tris),
-                glow::STREAM_DRAW,
-            );
             gl.draw_arrays(glow::TRIANGLES, 0, self.tris.len() as i32);
         }
     }
@@ -432,11 +492,19 @@ impl EntityRenderer {
     pub fn destroy(&self, gl: &glow::Context) {
         // SAFETY: deletes owned GL handles once at shutdown.
         unsafe {
-            gl.delete_buffer(self.hand_vbo);
-            gl.delete_vertex_array(self.hand_vao);
+            for vbo in self.hand_vbos {
+                gl.delete_buffer(vbo);
+            }
+            for vao in self.hand_vaos {
+                gl.delete_vertex_array(vao);
+            }
             gl.delete_program(self.hand_program);
-            gl.delete_buffer(self.color_vbo);
-            gl.delete_vertex_array(self.color_vao);
+            for vbo in self.color_vbos {
+                gl.delete_buffer(vbo);
+            }
+            for vao in self.color_vaos {
+                gl.delete_vertex_array(vao);
+            }
             gl.delete_program(self.color_program);
         }
     }

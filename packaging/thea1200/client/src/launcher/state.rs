@@ -38,7 +38,7 @@ pub(super) struct LauncherState {
 }
 
 impl LauncherState {
-    pub(super) fn new(worlds_root: PathBuf) -> Self {
+    pub(super) fn new(worlds_root: PathBuf, initial_notice: Option<String>) -> Self {
         let worlds = scan_worlds(&worlds_root);
         Self {
             screen: Screen::Home,
@@ -49,7 +49,7 @@ impl LauncherState {
             selected_world: 0,
             worlds_page: 0,
             confirm_focus: 0,
-            status_notice: None,
+            status_notice: initial_notice,
         }
     }
 
@@ -117,6 +117,7 @@ impl LauncherState {
     }
 
     fn activate_home(&mut self, idx: usize) -> StepAction {
+        self.status_notice = None;
         match idx {
             0 => {
                 if let Some(entry) = self.worlds.first().cloned() {
@@ -235,6 +236,7 @@ impl LauncherState {
     }
 
     fn activate_worlds_index(&mut self, focus: usize, start: usize, len: usize) -> StepAction {
+        self.status_notice = None;
         if focus < len {
             let entry = self.worlds[start + focus].clone();
             let _ = touch_world(&entry);
@@ -323,7 +325,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().join("worlds");
         let _ = create_world(&root, LocalGameMode::Creative, false).expect("create");
-        let mut state = LauncherState::new(root.clone());
+        let mut state = LauncherState::new(root.clone(), None);
         assert_eq!(state.screen, Screen::Home);
 
         let _ = state.handle_events(&[MenuEvent::Down, MenuEvent::Confirm], [1280, 720]);

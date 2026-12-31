@@ -2,6 +2,7 @@
 
 use crate::cli::LocalGameMode;
 use anyhow::{Context, Result};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -65,7 +66,11 @@ fn read_world_entry(dir: &Path, folder_name: &str) -> WorldEntry {
     } else {
         folder_name.replace(['-', '_'], " ")
     };
-    let mut mode = LocalGameMode::Creative;
+    let mut mode = if folder_name.to_ascii_lowercase().starts_with("survival") {
+        LocalGameMode::Survival
+    } else {
+        LocalGameMode::Creative
+    };
     let mut flat = false;
     let mut last_played = 0u64;
 
@@ -112,8 +117,17 @@ fn write_world_meta(entry: &WorldEntry) -> Result<()> {
         entry.flat,
         entry.last_played
     );
-    std::fs::write(entry.dir.join(META_FILENAME), body)
+    let meta_path = entry.dir.join(META_FILENAME);
+    let mut file = std::fs::File::create(&meta_path)
+        .with_context(|| format!("create world metadata in {}", entry.dir.display()))?;
+    file.write_all(body.as_bytes())
         .with_context(|| format!("write world metadata in {}", entry.dir.display()))?;
+    // Flush metadata immediately so async-mounted USB sticks never leave 0-byte descriptors.
+    file.sync_all()
+        .with_context(|| format!("sync world metadata in {}", entry.dir.display()))?;
+    if let Ok(dir) = std::fs::File::open(&entry.dir) {
+        let _ = dir.sync_all();
+    }
     Ok(())
 }
 
@@ -191,5 +205,18 @@ mod tests {
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].name, "Survival World 1");
         assert_eq!(remaining[0].mode, LocalGameMode::Survival);
+    }
+
+    #[test]
+    fn recovers_mode_from_folder_name_when_metadata_is_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("worlds");
+        let survival_dir = root.join("survival-1");
+        std::fs::create_dir_all(&survival_dir).expect("mkdir");
+        std::fs::write(survival_dir.join(META_FILENAME), "").expect("empty meta");
+
+        let scanned = scan_worlds(&root);
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].mode, LocalGameMode::Survival);
     }
 }

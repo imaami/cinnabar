@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-const MAX_MESH_JOBS_PER_POLL: usize = 4;
+const MAX_MESH_JOBS_PER_POLL: usize = 16;
 const MAX_FRAME_TICKS: usize = 4;
 
 /// Configuration required to connect to a live Bedrock server or owned local world.
@@ -56,7 +56,7 @@ pub fn run_local_world(
     assets_dir: Option<PathBuf>,
     smoke: bool,
 ) -> Result<()> {
-    let server = OwnedLocalServer::spawn(opts)?;
+    let server = OwnedLocalServer::spawn(opts, render_distance)?;
     let address = server.address().to_owned();
     println!(
         "local world ready: dir={} addr={} mode={}",
@@ -121,9 +121,17 @@ pub fn run_live(
             geometry: None,
         },
         login_settings: LoginSettings {
-            server_address: config.server_address.clone(),
-            resource_pack_cache_dir: core.pack_cache().map(Path::to_path_buf),
+            // Unix local-server sockets have no host:port; use ":0" (matching vanilla LAN logins)
+            // so gophertunnel's ClientData validation passes with zero DNS or loopback lookup.
+            server_address: if config.server_address.starts_with("unix:") {
+                String::from(":0")
+            } else {
+                config.server_address.clone()
+            },
+            memory_tier: protocol::login_memory_tier(crate::gles::total_memory_bytes()),
+            view_distance_chunks: config.render_distance,
             device_view_distance_chunks: config.render_distance,
+            resource_pack_cache_dir: core.pack_cache().map(Path::to_path_buf),
             ..Default::default()
         },
     };
@@ -420,6 +428,12 @@ pub fn run_live(
                 }
                 let _ = active.stream.take_committed_particles();
                 let _ = active.stream.take_committed_camera();
+                let _ = active.stream.take_actor_status_notices();
+                let _ = active.stream.take_actor_clip_effects();
+                let _ = active.stream.take_equipment_notices();
+                let _ = active.stream.take_local_server_swings();
+                let _ = active.stream.take_disabled_mods();
+                while active.stream.pop_primitive_shapes().is_some() {}
 
                 active.flush_sub_chunk_requests(&network)?;
                 active.upload_pending_meshes(gl, renderer, textures)?;

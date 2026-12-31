@@ -9,12 +9,15 @@ import (
 )
 
 func TestHillsGeneratorPopulatesTerrainTreesAndSpawn(t *testing.T) {
-	cfg, err := parseSettings([]string{"-dir", t.TempDir(), "-addr", "127.0.0.1:0", "-generator", "hills", "-starter-kit"}, io.Discard)
+	cfg, err := parseSettings([]string{"-dir", t.TempDir(), "-addr", "127.0.0.1:0", "-generator", "hills", "-starter-kit", "-max-chunk-radius", "5"}, io.Discard)
 	if err != nil {
 		t.Fatalf("parse hills settings: %v", err)
 	}
-	if cfg.generator != "hills" || !cfg.starterKit {
+	if cfg.generator != "hills" || !cfg.starterKit || cfg.maxChunkRadius != 5 {
 		t.Fatalf("unexpected settings: %+v", cfg)
+	}
+	if uc := cfg.userConfig(); uc.Players.MaximumChunkRadius != 5 {
+		t.Fatalf("MaximumChunkRadius = %d, want 5", uc.Players.MaximumChunkRadius)
 	}
 	gen := newHillsGenerator()
 	spawn := gen.DefaultSpawn(world.Overworld)

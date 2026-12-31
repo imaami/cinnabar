@@ -35,6 +35,7 @@ pub fn run_launcher(
     pipeline: &TerrainPipeline,
     assets_dir: Option<&Path>,
     server_override: Option<&Path>,
+    initial_notice: Option<String>,
 ) -> Result<LauncherChoice> {
     let atmosphere = assets_dir
         .and_then(|dir| std::fs::read(dir.join(assets::carriers::ATMOSPHERE.output)).ok())
@@ -44,7 +45,7 @@ pub fn run_launcher(
     let mut audio = SoundMixer::load(assets_dir);
     let mut input = InputHost::default();
     let mut events = Vec::new();
-    let mut launcher = LauncherState::new(default_worlds_root());
+    let mut launcher = LauncherState::new(default_worlds_root(), initial_notice);
 
     window.set_relative_mouse(false);
     let started = Instant::now();
@@ -59,6 +60,18 @@ pub fn run_launcher(
             StepAction::ClickSound => audio.play(SoundEffect::UiClick, 0.8),
             StepAction::Launch(entry) => {
                 audio.play(SoundEffect::UiClick, 0.9);
+                let detail = format!("LOADING {}", entry.name.to_ascii_uppercase());
+                pipeline.clear_frame(gl, window.size, [0.10, 0.14, 0.18]);
+                ui.begin(gl, window.size);
+                crate::hud::draw_loading_screen(
+                    gl,
+                    &mut ui,
+                    window.size,
+                    "STARTING WORLD...",
+                    &detail,
+                );
+                ui.end(gl);
+                window.swap();
                 break LauncherChoice::Play(LocalWorldOptions {
                     world_dir: Some(entry.dir),
                     server: server_override.map(Path::to_path_buf),

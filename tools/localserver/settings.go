@@ -54,6 +54,7 @@ type settings struct {
 	generator                               string
 	starterKit                              bool
 	chunkWorkers                            int
+	maxChunkRadius                          int
 	// timeOfDay is the time of day every world opens at with its daylight cycle stopped, which
 	// parseTimeOfDay reads; empty keeps the stored time and cycle.
 	timeOfDay string
@@ -82,7 +83,7 @@ func parseSettings(args []string, stderr io.Writer) (settings, error) {
 	flags.IntVar(&s.terrainFixtureRadius, "terrain-fixture-radius", terrainDefaultRadius, "synthetic pregeneration radius in chunks")
 	flags.BoolVar(&s.primitiveShapes, "primitive-shapes", false, "emit a debug-shape gallery; /shapes, /shapes update, /shapes clear")
 	flags.StringVar(&s.dir, "dir", "", "world data directory")
-	flags.StringVar(&s.addr, "addr", "", "loopback TCP signaling address")
+	flags.StringVar(&s.addr, "addr", "", "loopback TCP signaling address or unix:<path>")
 	flags.StringVar(&s.name, "name", "World", "world display name")
 	flags.StringVar(&s.gameMode, "game-mode", "survival", "survival, creative or adventure")
 	flags.StringVar(&s.diff, "difficulty", "normal", "peaceful, easy, normal or hard")
@@ -90,6 +91,7 @@ func parseSettings(args []string, stderr io.Writer) (settings, error) {
 	flags.BoolVar(&s.starterKit, "starter-kit", false, "populate an empty hotbar with starter building blocks on join")
 	flags.StringVar(&s.timeOfDay, "time", "", "freeze every world at this time of day: ticks or "+strings.Join(timeNames(), ", "))
 	flags.IntVar(&s.chunkWorkers, "chunk-workers", defaultChunkWorkers, "background chunk generation workers per dimension (1..16)")
+	flags.IntVar(&s.maxChunkRadius, "max-chunk-radius", 255, "maximum view radius granted to players (2..255)")
 	flags.BoolVar(&s.cameraTest, "camera-test", false, "enable /cameratest tutorial, firstperson, spline, inline, aim and clear fixtures")
 	flags.BoolVar(&s.containerTitleTest, "container-title-test", false, "enable /containertitle filtered and raw actor-backed chest menu fixtures")
 	flags.BoolVar(&s.totemTest, "totem-test", false, "enable /totemtest offhand, main, remote, empty, idle and staleecho fixtures")
@@ -123,11 +125,22 @@ func parseSettings(args []string, stderr io.Writer) (settings, error) {
 	if s.chunkWorkers < 1 || s.chunkWorkers > 16 {
 		return settings{}, errors.New("chunk workers must be 1..16")
 	}
+	if s.maxChunkRadius < 2 || s.maxChunkRadius > 255 {
+		return settings{}, errors.New("max chunk radius must be 2..255")
+	}
 	if s.generator != "flat" && s.generator != "hills" {
 		return settings{}, fmt.Errorf("unsupported generator %q: expected flat or hills", s.generator)
 	}
 	if s.dir == "" || (s.addr == "" && !s.terrainFixtureGenerate) {
 		return settings{}, errors.New("-dir and -addr are required; generation needs only -dir")
+	}
+	if sockPath, ok := strings.CutPrefix(s.addr, unixTargetPrefix); ok {
+		if strings.TrimSpace(sockPath) == "" {
+			return settings{}, errors.New("-addr unix:<path> requires a socket path")
+		}
+		if s.parityCapture != "" {
+			return settings{}, errors.New("-parity-capture cannot be combined with a unix: listener")
+		}
 	}
 	if s.terrainFixtureRadius < terrainMinRadius || s.terrainFixtureRadius > terrainMaxRadius {
 		return settings{}, fmt.Errorf("terrain fixture radius must be %d..%d", terrainMinRadius, terrainMaxRadius)
@@ -232,7 +245,7 @@ func (s settings) userConfig() server.UserConfig {
 	uc.Players.SaveData = true
 	uc.Players.Folder = filepath.Join(s.dir, "players")
 	uc.Players.MaxCount = maxPlayers
-	uc.Players.MaximumChunkRadius = 255
+	uc.Players.MaximumChunkRadius = s.maxChunkRadius
 	uc.Resources.Folder = s.resourcesDir()
 	if s.opaqueOverdraw || s.blockGallery || s.fogReset {
 		uc.World.SaveData = false

@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -126,6 +127,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (runErr error
 			err = errors.Join(err, exps.closeSupervisors())
 		}
 		return fmt.Errorf("configure server: %w", err)
+	}
+	if sockPath, ok := strings.CutPrefix(cfg.addr, unixTargetPrefix); ok {
+		conf.Listeners = []func(server.Config) (server.Listener, error){
+			unixServerListener(sockPath),
+		}
 	}
 	if tap != nil {
 		conf.Listeners[0] = tap.listener(uc)

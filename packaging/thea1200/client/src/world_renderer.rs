@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use world::{SUB_CHUNK_SIDE, SubChunkKey};
 
 /// Memory ceiling for uploaded terrain VBOs on low-RAM consoles (471 MiB total, 0 swap).
-pub const LOW_MEMORY_VBO_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+pub const LOW_MEMORY_VBO_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 /// Higher cap on desktop hosts during local development.
 pub const DESKTOP_VBO_BUDGET_BYTES: usize = 192 * 1024 * 1024;
 
@@ -248,9 +248,6 @@ impl WorldRenderer {
                 }
             }
         }
-        // Depth is transient. Let tile GPUs discard it before presenting color.
-        // SAFETY: SDL uses the default GLES 3.0 framebuffer, and no later pass reads depth.
-        unsafe { gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::DEPTH]) };
         draw_calls
     }
 

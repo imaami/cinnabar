@@ -11,8 +11,9 @@ use std::sync::Arc;
 
 const MAX_ACTIVE_VOICES: usize = 8;
 const MAX_CACHED_CLIPS: usize = 32;
-/// Target queued duration in stereo frames (~50 ms at 44.1 kHz).
-const TARGET_QUEUE_FRAMES: usize = (AUDIO_SAMPLE_RATE as usize) / 20;
+/// Target queued duration in stereo frames (~100 ms at 44.1 kHz) so brief ARM chunk uploads
+/// never trigger ALSA underruns.
+const TARGET_QUEUE_FRAMES: usize = (AUDIO_SAMPLE_RATE as usize) / 10;
 const CHUNK_FRAMES: usize = 512;
 
 /// High-level sound effect triggers for local interactions and server cues.

@@ -295,7 +295,8 @@ func runWithResourcePackCacheFactory(
 		})
 	}
 	logger.Info("core starting", "endpoint", opts.socketDir, "upstream", redact.Private(opts.upstream))
-	if opts.catalogFile == "" {
+	offlineUnixLocal := opts.authCache == "" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(opts.upstream)), "unix:")
+	if opts.catalogFile == "" && !offlineUnixLocal {
 		defer startVerifierPreload(ctx, logger)()
 	}
 	var statusStore *control.Store

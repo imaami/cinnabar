@@ -140,36 +140,41 @@ fn run(args: ClientArgs) -> Result<()> {
                 args.mode,
             )
         }
-        RunTarget::Launcher { server: server_bin } => loop {
-            match launcher::run_launcher(
-                &mut window,
-                &gl,
-                &pipeline,
-                assets_dir.as_deref(),
-                server_bin.as_deref(),
-            )? {
-                LauncherChoice::Quit => break Ok(()),
-                LauncherChoice::Play(opts) => {
-                    if let Err(err) = run_local_world(
-                        &mut window,
-                        &gl,
-                        &pipeline,
-                        &textures,
-                        &mut renderer,
-                        Arc::clone(&runtime_assets),
-                        &opts,
-                        args.core.as_deref(),
-                        args.display_name.clone(),
-                        args.render_distance,
-                        assets_dir.clone(),
-                        false,
-                    ) {
-                        eprintln!("session ended with error: {err:#}");
+        RunTarget::Launcher { server: server_bin } => {
+            let mut launcher_notice: Option<String> = None;
+            loop {
+                match launcher::run_launcher(
+                    &mut window,
+                    &gl,
+                    &pipeline,
+                    assets_dir.as_deref(),
+                    server_bin.as_deref(),
+                    launcher_notice.take(),
+                )? {
+                    LauncherChoice::Quit => break Ok(()),
+                    LauncherChoice::Play(opts) => {
+                        if let Err(err) = run_local_world(
+                            &mut window,
+                            &gl,
+                            &pipeline,
+                            &textures,
+                            &mut renderer,
+                            Arc::clone(&runtime_assets),
+                            &opts,
+                            args.core.as_deref(),
+                            args.display_name.clone(),
+                            args.render_distance,
+                            assets_dir.clone(),
+                            false,
+                        ) {
+                            eprintln!("session ended with error: {err:#}");
+                            launcher_notice = Some(format!("WORLD FAILED: {err:#}"));
+                        }
+                        renderer.clear(&gl);
                     }
-                    renderer.clear(&gl);
                 }
             }
-        },
+        }
         RunTarget::LocalWorld(ref opts) => run_local_world(
             &mut window,
             &gl,

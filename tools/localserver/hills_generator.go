@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	hillsSeed uint64 = 0x5448454131323030 // "THEA1200"
-	hillsSea         = 62
+	hillsSeed     uint64 = 0x5448454131323030 // "THEA1200"
+	hillsSea             = 62
+	hillsCaveMinY        = 6
+	hillsCaveMaxY        = 320
 )
 
 // hillsGenerator creates a natural playable overworld with wooded hills, flower meadows,
@@ -30,11 +32,29 @@ type hillsGenerator struct {
 	cherryLog, cherryLeaves                                uint32
 	shortGrass, sugarCane                                  uint32
 	flowers                                                []uint32
+	plainsSection                                          [4][4][4]uint32
+	caveSinY11                                             [hillsCaveMaxY + 1]float64
+	caveSinY8                                              [hillsCaveMaxY + 1]float64
 }
 
 func newHillsGenerator() hillsGenerator {
 	br := world.DefaultBlockRegistry
 	br.Finalize()
+	plainsBiome := uint32(biome.Plains{}.EncodeBiome())
+	var plainsSection [4][4][4]uint32
+	for x := range plainsSection {
+		for y := range plainsSection[x] {
+			for z := range plainsSection[x][y] {
+				plainsSection[x][y][z] = plainsBiome
+			}
+		}
+	}
+	var caveSinY11, caveSinY8 [hillsCaveMaxY + 1]float64
+	for y := 0; y <= hillsCaveMaxY; y++ {
+		yf := float64(y)
+		caveSinY11[y] = math.Sin(yf / 11)
+		caveSinY8[y] = math.Sin(yf / 8)
+	}
 	return hillsGenerator{
 		stone:        br.BlockRuntimeID(block.Stone{}),
 		dirt:         br.BlockRuntimeID(block.Dirt{}),
@@ -64,6 +84,9 @@ func newHillsGenerator() hillsGenerator {
 			br.BlockRuntimeID(block.Flower{Type: block.OxeyeDaisy()}),
 			br.BlockRuntimeID(block.Flower{Type: block.AzureBluet()}),
 		},
+		plainsSection: plainsSection,
+		caveSinY11:    caveSinY11,
+		caveSinY8:     caveSinY8,
 	}
 }
 
@@ -102,16 +125,6 @@ func hillsHeight(x, z int) int {
 	return int(math.Round(h))
 }
 
-func hillsCave(x, y, z, top int) bool {
-	if y < 6 || y > top-4 {
-		return false
-	}
-	xf, yf, zf := float64(x), float64(y), float64(z)
-	a := math.Sin(xf/19) + math.Sin(zf/23) + math.Sin(yf/11)
-	b := math.Cos(xf/31-zf/29) + math.Sin(yf/8)
-	return math.Abs(a) < 0.24 && math.Abs(b) < 0.44
-}
-
 func (g hillsGenerator) undergroundBlock(wx, y, wz int) uint32 {
 	h := hillsHash(wx, y, wz)
 	switch {
@@ -132,14 +145,31 @@ func (g hillsGenerator) undergroundBlock(wx, y, wz int) uint32 {
 
 func (g hillsGenerator) GenerateChunk(pos world.ChunkPos, c *chunk.Chunk) {
 	minY, maxY := c.Range().Min(), c.Range().Max()
-	plainsBiome := uint32(biome.Plains{}.EncodeBiome())
 	ox, oz := int(pos[0])*16, int(pos[1])*16
 
+	// Fill every 16-block biome section with a 0-bit uniform Plains palette (zero index words).
+	for y := minY; y <= maxY; y += 16 {
+		c.SetBiomeSection(int16(y), g.plainsSection)
+	}
+
+	var sinX19 [16]float64
+	var sinZ23 [16]float64
+	for i := 0; i < 16; i++ {
+		sinX19[i] = math.Sin(float64(ox+i) / 19)
+		sinZ23[i] = math.Sin(float64(oz+i) / 23)
+	}
+
 	for x := 0; x < 16; x++ {
+		wx := ox + x
+		wxf := float64(wx)
+		sx19 := sinX19[x]
 		for z := 0; z < 16; z++ {
-			wx, wz := ox+x, oz+z
+			wz := oz + z
 			top := hillsHeight(wx, wz)
 			capY := min(max(top, hillsSea), maxY)
+			caveXZ := sx19 + sinZ23[z]
+			caveCosXZ := math.Cos(wxf/31 - float64(wz)/29)
+			caveHi := min(top-4, hillsCaveMaxY)
 			for y := minY; y <= capY; y++ {
 				var id uint32
 				switch {
@@ -147,7 +177,9 @@ func (g hillsGenerator) GenerateChunk(pos world.ChunkPos, c *chunk.Chunk) {
 					id = g.bedrock
 				case y > top:
 					id = g.water
-				case hillsCave(wx, y, wz, top):
+				case y >= hillsCaveMinY && y <= caveHi &&
+					math.Abs(caveXZ+g.caveSinY11[y]) < 0.24 &&
+					math.Abs(caveCosXZ+g.caveSinY8[y]) < 0.44:
 					continue
 				case y == top && top < hillsSea-2:
 					if hillsHash(wx, y, wz)%5 == 0 {
@@ -185,9 +217,6 @@ func (g hillsGenerator) GenerateChunk(pos world.ChunkPos, c *chunk.Chunk) {
 					c.SetBlock(uint8(x), int16(top+1), uint8(z), 0, g.sugarCane)
 					c.SetBlock(uint8(x), int16(top+2), uint8(z), 0, g.sugarCane)
 				}
-			}
-			for y := minY; y <= maxY; y++ {
-				c.SetBiome(uint8(x), int16(y), uint8(z), plainsBiome)
 			}
 		}
 	}

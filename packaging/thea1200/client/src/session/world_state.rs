@@ -29,9 +29,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const MAX_MESH_UPLOADS_PER_FRAME: usize = 8;
-const SUB_CHUNK_REQUEST_BUDGET: usize = 8;
-const SUB_CHUNK_PACKETS_PER_FRAME: usize = 4;
+const MAX_MESH_UPLOADS_PER_FRAME: usize = 16;
+const SUB_CHUNK_REQUEST_BUDGET: usize = 32;
+const SUB_CHUNK_PACKETS_PER_FRAME: usize = 8;
 
 /// Bootstrap inputs forwarded from `NetworkControlEvent::Bootstrap`.
 pub struct BootstrapParams {

@@ -141,6 +141,9 @@ pub fn sky_colors(world_time_ticks: i64, underwater: bool) -> ([f32; 3], [f32; 3
     (zenith, horizon)
 }
 
+const SKY_RING_SLOTS: usize = 3;
+const INITIAL_SKY_VBO_BYTES: usize = 64 * 1024;
+
 /// GLES 3.0 sky, sun, moon, stars, and drifting cloud renderer.
 pub struct SkyRenderer {
     sky_program: glow::Program,
@@ -153,8 +156,10 @@ pub struct SkyRenderer {
     u_star_alpha: glow::UniformLocation,
 
     quad_program: glow::Program,
-    quad_vao: glow::VertexArray,
-    quad_vbo: glow::Buffer,
+    quad_vaos: [glow::VertexArray; SKY_RING_SLOTS],
+    quad_vbos: [glow::Buffer; SKY_RING_SLOTS],
+    quad_caps: [usize; SKY_RING_SLOTS],
+    ring_idx: usize,
     u_quad_vp: glow::UniformLocation,
     u_quad_use_tex: glow::UniformLocation,
     u_quad_fog_start: glow::UniformLocation,
@@ -214,17 +219,32 @@ impl SkyRenderer {
                 .get_uniform_location(quad_program, "u_fog_color")
                 .ok_or("missing u_fog_color")?;
 
-            let quad_vao = gl.create_vertex_array()?;
-            let quad_vbo = gl.create_buffer()?;
-            gl.bind_vertex_array(Some(quad_vao));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(quad_vbo));
             let stride = size_of::<SkyQuadVertex>() as i32;
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
-            gl.enable_vertex_attrib_array(1);
-            gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, stride, 12);
-            gl.enable_vertex_attrib_array(2);
-            gl.vertex_attrib_pointer_f32(2, 4, glow::FLOAT, false, stride, 20);
+            let mut quad_vaos_vec = Vec::with_capacity(SKY_RING_SLOTS);
+            let mut quad_vbos_vec = Vec::with_capacity(SKY_RING_SLOTS);
+            for _ in 0..SKY_RING_SLOTS {
+                let vao = gl.create_vertex_array()?;
+                let vbo = gl.create_buffer()?;
+                gl.bind_vertex_array(Some(vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+                gl.buffer_data_size(
+                    glow::ARRAY_BUFFER,
+                    INITIAL_SKY_VBO_BYTES as i32,
+                    glow::DYNAMIC_DRAW,
+                );
+                gl.enable_vertex_attrib_array(0);
+                gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
+                gl.enable_vertex_attrib_array(1);
+                gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, stride, 12);
+                gl.enable_vertex_attrib_array(2);
+                gl.vertex_attrib_pointer_f32(2, 4, glow::FLOAT, false, stride, 20);
+                quad_vaos_vec.push(vao);
+                quad_vbos_vec.push(vbo);
+            }
+            let quad_vaos: [glow::VertexArray; SKY_RING_SLOTS] =
+                quad_vaos_vec.try_into().expect("fixed ring size");
+            let quad_vbos: [glow::Buffer; SKY_RING_SLOTS] =
+                quad_vbos_vec.try_into().expect("fixed ring size");
 
             let sun_tex = upload_sun_texture(gl, atmosphere)?;
             let moon_tex = upload_moon_texture(gl, atmosphere)?;
@@ -240,8 +260,10 @@ impl SkyRenderer {
                 u_sunrise,
                 u_star_alpha,
                 quad_program,
-                quad_vao,
-                quad_vbo,
+                quad_vaos,
+                quad_vbos,
+                quad_caps: [INITIAL_SKY_VBO_BYTES; SKY_RING_SLOTS],
+                ring_idx: 0,
                 u_quad_vp,
                 u_quad_use_tex,
                 u_quad_fog_start,
@@ -305,10 +327,68 @@ impl SkyRenderer {
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
 
             if !underwater {
-                // 2. Sun & Moon billboards (additive blend like vanilla Minecraft).
+                // Build sun, moon, and drifting clouds into one ring-VBO upload per frame.
+                self.scratch.clear();
+                let sun_first = 0i32;
+                push_billboard(
+                    &mut self.scratch,
+                    sun_dir * 100.0,
+                    24.0,
+                    [0.0, 0.0, 1.0, 1.0],
+                    [1.0, 1.0, 1.0, 1.0],
+                );
+                let sun_count = self.scratch.len() as i32 - sun_first;
+
+                let phase = ((world_time_ticks.div_euclid(i64::from(world::TICKS_PER_DAY)) % 8 + 8)
+                    % 8) as u32;
+                let col = (phase % 4) as f32 * 0.25;
+                let row = (phase / 4) as f32 * 0.5;
+                let moon_first = self.scratch.len() as i32;
+                push_billboard(
+                    &mut self.scratch,
+                    -sun_dir * 100.0,
+                    18.0,
+                    [col, row, col + 0.25, row + 0.5],
+                    [0.95, 0.96, 1.0, 0.95],
+                );
+                let moon_count = self.scratch.len() as i32 - moon_first;
+
+                let cloud_first = self.scratch.len() as i32;
+                let day = celestial::day_plateau(angle);
+                let cloud_rgb = [0.18 + 0.80 * day, 0.20 + 0.78 * day, 0.25 + 0.74 * day];
+                let cloud_y = 128.0 - camera_pos.y;
+                if cloud_y.abs() < 160.0 {
+                    let cell_size = 12.0f32;
+                    let drift = (elapsed_seconds * 0.5).rem_euclid(cell_size * 32.0);
+                    let snap_x = ((camera_pos.x + drift) / cell_size).floor() * cell_size;
+                    let snap_z = (camera_pos.z / cell_size).floor() * cell_size;
+                    let origin_x = snap_x - camera_pos.x - drift;
+                    let origin_z = snap_z - camera_pos.z;
+
+                    for &[gx, gz] in &self.cloud_cells {
+                        let cx = origin_x + gx as f32 * cell_size;
+                        let cz = origin_z + gz as f32 * cell_size;
+                        if cx * cx + cz * cz > 210.0 * 210.0 {
+                            continue;
+                        }
+                        let col = [cloud_rgb[0], cloud_rgb[1], cloud_rgb[2], 0.78];
+                        push_horizontal_quad(&mut self.scratch, [cx, cloud_y, cz], cell_size, col);
+                    }
+                }
+                let cloud_count = self.scratch.len() as i32 - cloud_first;
+
+                let slot = self.ring_idx;
+                self.ring_idx = (self.ring_idx + 1) % SKY_RING_SLOTS;
+                let bytes: &[u8] = bytemuck::cast_slice(&self.scratch);
                 gl.use_program(Some(self.quad_program));
-                gl.bind_vertex_array(Some(self.quad_vao));
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.quad_vbo));
+                gl.bind_vertex_array(Some(self.quad_vaos[slot]));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.quad_vbos[slot]));
+                if bytes.len() > self.quad_caps[slot] {
+                    let new_cap = bytes.len().next_power_of_two().max(INITIAL_SKY_VBO_BYTES);
+                    gl.buffer_data_size(glow::ARRAY_BUFFER, new_cap as i32, glow::DYNAMIC_DRAW);
+                    self.quad_caps[slot] = new_cap;
+                }
+                gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes);
                 gl.uniform_matrix_4_f32_slice(
                     Some(&self.u_quad_vp),
                     false,
@@ -326,79 +406,20 @@ impl SkyRenderer {
                 gl.enable(glow::BLEND);
                 gl.blend_func(glow::SRC_ALPHA, glow::ONE);
 
-                // Sun
+                // Sun & Moon billboards (additive blend like vanilla Minecraft).
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.sun_tex));
-                self.scratch.clear();
-                push_billboard(
-                    &mut self.scratch,
-                    sun_dir * 100.0,
-                    24.0,
-                    [0.0, 0.0, 1.0, 1.0],
-                    [1.0, 1.0, 1.0, 1.0],
-                );
-                gl.buffer_data_u8_slice(
-                    glow::ARRAY_BUFFER,
-                    bytemuck::cast_slice(&self.scratch),
-                    glow::STREAM_DRAW,
-                );
-                gl.draw_arrays(glow::TRIANGLES, 0, self.scratch.len() as i32);
+                gl.draw_arrays(glow::TRIANGLES, sun_first, sun_count);
 
-                // Moon (opposite the sun; 4x2 phase grid)
-                let phase = ((world_time_ticks.div_euclid(i64::from(world::TICKS_PER_DAY)) % 8 + 8)
-                    % 8) as u32;
-                let col = (phase % 4) as f32 * 0.25;
-                let row = (phase / 4) as f32 * 0.5;
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.moon_tex));
-                self.scratch.clear();
-                push_billboard(
-                    &mut self.scratch,
-                    -sun_dir * 100.0,
-                    18.0,
-                    [col, row, col + 0.25, row + 0.5],
-                    [0.95, 0.96, 1.0, 0.95],
-                );
-                gl.buffer_data_u8_slice(
-                    glow::ARRAY_BUFFER,
-                    bytemuck::cast_slice(&self.scratch),
-                    glow::STREAM_DRAW,
-                );
-                gl.draw_arrays(glow::TRIANGLES, 0, self.scratch.len() as i32);
+                gl.draw_arrays(glow::TRIANGLES, moon_first, moon_count);
 
-                // 3. Classic drifting Minecraft clouds at y = 128.
-                let day = celestial::day_plateau(angle);
-                let cloud_rgb = [0.18 + 0.80 * day, 0.20 + 0.78 * day, 0.25 + 0.74 * day];
-                let cloud_y = 128.0 - camera_pos.y;
-                if cloud_y.abs() < 160.0 {
-                    let cell_size = 12.0f32;
-                    let drift = (elapsed_seconds * 0.5).rem_euclid(cell_size * 32.0);
-                    let snap_x = ((camera_pos.x + drift) / cell_size).floor() * cell_size;
-                    let snap_z = (camera_pos.z / cell_size).floor() * cell_size;
-                    let origin_x = snap_x - camera_pos.x - drift;
-                    let origin_z = snap_z - camera_pos.z;
-
-                    self.scratch.clear();
-                    for &[gx, gz] in &self.cloud_cells {
-                        let cx = origin_x + gx as f32 * cell_size;
-                        let cz = origin_z + gz as f32 * cell_size;
-                        if cx * cx + cz * cz > 210.0 * 210.0 {
-                            continue;
-                        }
-                        let col = [cloud_rgb[0], cloud_rgb[1], cloud_rgb[2], 0.78];
-                        push_horizontal_quad(&mut self.scratch, [cx, cloud_y, cz], cell_size, col);
-                    }
-                    if !self.scratch.is_empty() {
-                        gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-                        gl.uniform_1_f32(Some(&self.u_quad_use_tex), 0.0);
-                        gl.uniform_1_f32(Some(&self.u_quad_fog_start), 90.0);
-                        gl.uniform_1_f32(Some(&self.u_quad_fog_end), 200.0);
-                        gl.buffer_data_u8_slice(
-                            glow::ARRAY_BUFFER,
-                            bytemuck::cast_slice(&self.scratch),
-                            glow::STREAM_DRAW,
-                        );
-                        gl.draw_arrays(glow::TRIANGLES, 0, self.scratch.len() as i32);
-                    }
+                if cloud_count > 0 {
+                    gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                    gl.uniform_1_f32(Some(&self.u_quad_use_tex), 0.0);
+                    gl.uniform_1_f32(Some(&self.u_quad_fog_start), 90.0);
+                    gl.uniform_1_f32(Some(&self.u_quad_fog_end), 200.0);
+                    gl.draw_arrays(glow::TRIANGLES, cloud_first, cloud_count);
                 }
             }
 
@@ -413,8 +434,12 @@ impl SkyRenderer {
         unsafe {
             gl.delete_texture(self.sun_tex);
             gl.delete_texture(self.moon_tex);
-            gl.delete_buffer(self.quad_vbo);
-            gl.delete_vertex_array(self.quad_vao);
+            for vbo in self.quad_vbos {
+                gl.delete_buffer(vbo);
+            }
+            for vao in self.quad_vaos {
+                gl.delete_vertex_array(vao);
+            }
             gl.delete_vertex_array(self.sky_vao);
             gl.delete_program(self.quad_program);
             gl.delete_program(self.sky_program);

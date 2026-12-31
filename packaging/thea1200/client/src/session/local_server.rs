@@ -1,12 +1,14 @@
 //! Lifecycle management for the sibling `bedrock-local-server` Dragonfly process.
 //!
-//! Hosts a persistent single-player Minecraft world on loopback `127.0.0.1` so THEA1200 can play
-//! offline with zero Wi-Fi or external server required.
+//! Hosts a persistent single-player Minecraft world over a private Unix domain socket (on Unix,
+//! working even when `lo`/`127.0.0.1` is down on offline consoles) or loopback `127.0.0.1`
+//! (on non-Unix hosts), with zero Wi-Fi or external server required.
 
 use crate::cli::{LocalGameMode, LocalWorldOptions};
 use crate::gles::total_memory_bytes;
 use anyhow::{Context, Result, bail, ensure};
 use std::io::{BufRead, BufReader, Write};
+#[cfg(not(unix))]
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -18,25 +20,40 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_GRACE: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const LOW_MEMORY_THRESHOLD_BYTES: u64 = 1_536 * 1024 * 1024;
-const LOW_MEMORY_SERVER_MEMLIMIT: &str = "80MiB";
+const LOW_MEMORY_SERVER_MEMLIMIT: &str = "48MiB";
 
-/// A running local `bedrock-local-server` instance bound to a loopback port.
+/// A running local `bedrock-local-server` instance bound to a private local transport endpoint.
 pub struct OwnedLocalServer {
     child: Child,
     address: String,
     world_dir: PathBuf,
+    // Dropped after `Drop::drop` stops `child` so the private `/tmp` socket directory cleans up last.
+    #[cfg(unix)]
+    _socket_dir: tempfile::TempDir,
 }
 
 impl OwnedLocalServer {
     /// Launches `bedrock-local-server` for `options` and waits until it prints `"ready"`.
-    pub fn spawn(options: &LocalWorldOptions) -> Result<Self> {
+    pub fn spawn(options: &LocalWorldOptions, max_chunk_radius: u8) -> Result<Self> {
         let executable = resolve_server_executable(options.server.as_deref())?;
         let world_dir = resolve_world_dir(options.world_dir.as_deref())?;
         std::fs::create_dir_all(&world_dir)
             .with_context(|| format!("create world directory {}", world_dir.display()))?;
 
-        let port = pick_loopback_port()?;
-        let address = format!("127.0.0.1:{port}");
+        #[cfg(unix)]
+        let (address, socket_dir) = {
+            let dir = tempfile::Builder::new()
+                .prefix("cinnabar-local-")
+                .tempdir()
+                .context("create temporary socket directory for local server")?;
+            let addr = format!("unix:{}", dir.path().join("server.sock").display());
+            (addr, dir)
+        };
+        #[cfg(not(unix))]
+        let address = {
+            let port = pick_loopback_port()?;
+            format!("127.0.0.1:{port}")
+        };
         let low_mem = {
             let mem = total_memory_bytes();
             mem > 0 && mem < LOW_MEMORY_THRESHOLD_BYTES
@@ -57,6 +74,7 @@ impl OwnedLocalServer {
             ])
             .args(["-generator", if options.flat { "flat" } else { "hills" }])
             .arg("-starter-kit")
+            .args(["-max-chunk-radius", &max_chunk_radius.max(2).to_string()])
             .args(["-chunk-workers", if low_mem { "1" } else { "2" }])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
@@ -118,6 +136,8 @@ impl OwnedLocalServer {
             child,
             address,
             world_dir,
+            #[cfg(unix)]
+            _socket_dir: socket_dir,
         })
     }
 
@@ -160,6 +180,7 @@ impl Drop for OwnedLocalServer {
     }
 }
 
+#[cfg(not(unix))]
 fn pick_loopback_port() -> Result<u16> {
     let listener =
         TcpListener::bind("127.0.0.1:0").context("reserve loopback port for local server")?;

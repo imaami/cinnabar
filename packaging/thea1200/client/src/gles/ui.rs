@@ -48,6 +48,8 @@ void main() {
 "#;
 
 const MAX_CACHED_ICONS: usize = 128;
+const UI_RING_SLOTS: usize = 3;
+const INITIAL_UI_VBO_BYTES: usize = 32 * 1024;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -57,16 +59,31 @@ struct UiVertex {
     color: [f32; 4],
 }
 
-/// Immediate-mode 2D GLES 3.0 renderer for HUD sprites, pixel text, item icons, and menus.
+#[derive(Clone, Copy)]
+struct UiDrawCmd {
+    texture: Option<glow::Texture>,
+    invert: bool,
+    first: i32,
+    count: i32,
+}
+
+/// Batched 2D GLES 3.0 renderer for HUD sprites, pixel text, item icons, and menus.
+///
+/// Accumulates every 2D draw between [`Self::begin`] and [`Self::end`] into one vertex buffer
+/// upload into a triple-buffered ring VBO (`glBufferSubData`), avoiding per-draw `glBufferData`
+/// buffer-orphan stalls on Mali-T720 and software GLES drivers.
 pub struct Ui2dRenderer {
     program: glow::Program,
-    vao: glow::VertexArray,
-    vbo: glow::Buffer,
+    vaos: [glow::VertexArray; UI_RING_SLOTS],
+    vbos: [glow::Buffer; UI_RING_SLOTS],
+    vbo_caps: [usize; UI_RING_SLOTS],
+    ring_idx: usize,
     u_viewport: glow::UniformLocation,
     u_use_tex: glow::UniformLocation,
     font_tex: glow::Texture,
     icon_cache: HashMap<(String, u32), Option<glow::Texture>>,
-    scratch: Vec<UiVertex>,
+    batch_verts: Vec<UiVertex>,
+    draws: Vec<UiDrawCmd>,
     viewport: [f32; 2],
 }
 
@@ -84,28 +101,45 @@ impl Ui2dRenderer {
                 .get_uniform_location(program, "u_use_tex")
                 .ok_or("missing u_use_tex")?;
 
-            let vao = gl.create_vertex_array()?;
-            let vbo = gl.create_buffer()?;
-            gl.bind_vertex_array(Some(vao));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
             let stride = size_of::<UiVertex>() as i32;
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, stride, 0);
-            gl.enable_vertex_attrib_array(1);
-            gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, stride, 8);
-            gl.enable_vertex_attrib_array(2);
-            gl.vertex_attrib_pointer_f32(2, 4, glow::FLOAT, false, stride, 16);
+            let mut vaos_vec = Vec::with_capacity(UI_RING_SLOTS);
+            let mut vbos_vec = Vec::with_capacity(UI_RING_SLOTS);
+            for _ in 0..UI_RING_SLOTS {
+                let vao = gl.create_vertex_array()?;
+                let vbo = gl.create_buffer()?;
+                gl.bind_vertex_array(Some(vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+                gl.buffer_data_size(
+                    glow::ARRAY_BUFFER,
+                    INITIAL_UI_VBO_BYTES as i32,
+                    glow::DYNAMIC_DRAW,
+                );
+                gl.enable_vertex_attrib_array(0);
+                gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, stride, 0);
+                gl.enable_vertex_attrib_array(1);
+                gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, stride, 8);
+                gl.enable_vertex_attrib_array(2);
+                gl.vertex_attrib_pointer_f32(2, 4, glow::FLOAT, false, stride, 16);
+                vaos_vec.push(vao);
+                vbos_vec.push(vbo);
+            }
+            let vaos: [glow::VertexArray; UI_RING_SLOTS] =
+                vaos_vec.try_into().expect("fixed ring size");
+            let vbos: [glow::Buffer; UI_RING_SLOTS] = vbos_vec.try_into().expect("fixed ring size");
 
             let font_tex = upload_font_atlas(gl)?;
             Ok(Self {
                 program,
-                vao,
-                vbo,
+                vaos,
+                vbos,
+                vbo_caps: [INITIAL_UI_VBO_BYTES; UI_RING_SLOTS],
+                ring_idx: 0,
                 u_viewport,
                 u_use_tex,
                 font_tex,
                 icon_cache: HashMap::new(),
-                scratch: Vec::with_capacity(1024),
+                batch_verts: Vec::with_capacity(2048),
+                draws: Vec::with_capacity(64),
                 viewport: [1280.0, 720.0],
             })
         }
@@ -123,27 +157,19 @@ impl Ui2dRenderer {
         unsafe { upload_rgba(gl, width, height, rgba) }
     }
 
-    /// Begins a 2D overlay pass in top-left physical pixel coordinates.
-    pub fn begin(&mut self, gl: &glow::Context, viewport: [i32; 2]) {
+    /// Begins a batched 2D overlay pass in top-left physical pixel coordinates.
+    pub fn begin(&mut self, _gl: &glow::Context, viewport: [i32; 2]) {
         self.viewport = [viewport[0].max(1) as f32, viewport[1].max(1) as f32];
-        // SAFETY: active GLES 3.0 context with owned program/VAO/VBO.
-        unsafe {
-            gl.disable(glow::DEPTH_TEST);
-            gl.depth_mask(false);
-            gl.disable(glow::CULL_FACE);
-            gl.enable(glow::BLEND);
-            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-            gl.use_program(Some(self.program));
-            gl.bind_vertex_array(Some(self.vao));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
-            gl.uniform_2_f32(Some(&self.u_viewport), self.viewport[0], self.viewport[1]);
-        }
+        self.batch_verts.clear();
+        self.draws.clear();
     }
 
-    /// Restores 3D depth/blend defaults after UI rendering.
-    pub fn end(&self, gl: &glow::Context) {
-        // SAFETY: active GLES 3.0 context.
+    /// Submits all batched 2D draws in one GPU buffer upload and restores 3D depth/blend defaults.
+    pub fn end(&mut self, gl: &glow::Context) {
+        self.flush_batch(gl);
+        // SAFETY: active GLES 3.0 context; depth is transient once the final 2D overlay finishes.
         unsafe {
+            gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::DEPTH]);
             gl.disable(glow::BLEND);
             gl.depth_mask(true);
             gl.enable(glow::DEPTH_TEST);
@@ -151,69 +177,74 @@ impl Ui2dRenderer {
     }
 
     /// Draws a solid colored rectangle `[x, y, w, h]`.
-    pub fn rect(&mut self, gl: &glow::Context, rect: [f32; 4], color: [f32; 4]) {
-        self.scratch.clear();
-        push_quad(&mut self.scratch, rect, [0.0, 0.0, 1.0, 1.0], color);
-        self.flush(gl, None, false);
+    pub fn rect(&mut self, _gl: &glow::Context, rect: [f32; 4], color: [f32; 4]) {
+        let start = self.batch_verts.len();
+        push_quad(&mut self.batch_verts, rect, [0.0, 0.0, 1.0, 1.0], color);
+        self.record_draw(None, false, start);
     }
 
     /// Draws a 1px/Npx outline box around `[x, y, w, h]`.
     pub fn rect_outline(
         &mut self,
-        gl: &glow::Context,
+        _gl: &glow::Context,
         rect: [f32; 4],
         thickness: f32,
         color: [f32; 4],
     ) {
         let [x, y, w, h] = rect;
         let t = thickness.max(1.0);
-        self.scratch.clear();
-        push_quad(&mut self.scratch, [x, y, w, t], [0.0, 0.0, 1.0, 1.0], color);
+        let start = self.batch_verts.len();
         push_quad(
-            &mut self.scratch,
+            &mut self.batch_verts,
+            [x, y, w, t],
+            [0.0, 0.0, 1.0, 1.0],
+            color,
+        );
+        push_quad(
+            &mut self.batch_verts,
             [x, y + h - t, w, t],
             [0.0, 0.0, 1.0, 1.0],
             color,
         );
         push_quad(
-            &mut self.scratch,
+            &mut self.batch_verts,
             [x, y + t, t, (h - 2.0 * t).max(0.0)],
             [0.0, 0.0, 1.0, 1.0],
             color,
         );
         push_quad(
-            &mut self.scratch,
+            &mut self.batch_verts,
             [x + w - t, y + t, t, (h - 2.0 * t).max(0.0)],
             [0.0, 0.0, 1.0, 1.0],
             color,
         );
-        self.flush(gl, None, false);
+        self.record_draw(None, false, start);
     }
 
     /// Draws a textured quad `[x, y, w, h]` with optional inverted blend (for crosshair).
     pub fn sprite(
         &mut self,
-        gl: &glow::Context,
+        _gl: &glow::Context,
         tex: glow::Texture,
         rect: [f32; 4],
         uv: [f32; 4],
         color: [f32; 4],
         invert: bool,
     ) {
-        self.scratch.clear();
-        push_quad(&mut self.scratch, rect, uv, color);
-        self.flush(gl, Some(tex), invert);
+        let start = self.batch_verts.len();
+        push_quad(&mut self.batch_verts, rect, uv, color);
+        self.record_draw(Some(tex), invert, start);
     }
 
     /// Draws an inverted solid-color rectangle (for fallback crosshair).
-    pub fn rect_inverted(&mut self, gl: &glow::Context, rect: [f32; 4], color: [f32; 4]) {
-        self.scratch.clear();
-        push_quad(&mut self.scratch, rect, [0.0, 0.0, 1.0, 1.0], color);
-        self.flush(gl, None, true);
+    pub fn rect_inverted(&mut self, _gl: &glow::Context, rect: [f32; 4], color: [f32; 4]) {
+        let start = self.batch_verts.len();
+        push_quad(&mut self.batch_verts, rect, [0.0, 0.0, 1.0, 1.0], color);
+        self.record_draw(None, true, start);
     }
 
     /// Draws a crisp software arrow mouse cursor (needed on `malifb` which has no OS pointer).
-    pub fn cursor(&mut self, gl: &glow::Context, pos: [f32; 2]) {
+    pub fn cursor(&mut self, _gl: &glow::Context, pos: [f32; 2]) {
         let [x, y] = pos;
         let black = [0.05, 0.05, 0.06, 0.96];
         let white = [0.98, 0.98, 0.98, 0.98];
@@ -224,17 +255,17 @@ impl Ui2dRenderer {
                 out.push(UiVertex { pos: b, uv, color });
                 out.push(UiVertex { pos: c, uv, color });
             };
-        self.scratch.clear();
+        let start = self.batch_verts.len();
         // Outer dark border arrow
         push_tri(
-            &mut self.scratch,
+            &mut self.batch_verts,
             [x - 1.0, y - 2.0],
             [x - 1.0, y + 23.0],
             [x + 17.0, y + 15.0],
             black,
         );
         push_tri(
-            &mut self.scratch,
+            &mut self.batch_verts,
             [x + 4.0, y + 14.0],
             [x + 10.0, y + 24.0],
             [x + 13.0, y + 22.0],
@@ -242,20 +273,20 @@ impl Ui2dRenderer {
         );
         // Inner white arrow body
         push_tri(
-            &mut self.scratch,
+            &mut self.batch_verts,
             [x + 1.0, y + 1.0],
             [x + 1.0, y + 19.0],
             [x + 14.0, y + 14.0],
             white,
         );
         push_tri(
-            &mut self.scratch,
+            &mut self.batch_verts,
             [x + 5.0, y + 14.0],
             [x + 10.0, y + 22.0],
             [x + 12.0, y + 21.0],
             white,
         );
-        self.flush(gl, None, false);
+        self.record_draw(None, false, start);
     }
 
     /// Measures ASCII string width in pixels at integer scale `scale`.
@@ -266,7 +297,7 @@ impl Ui2dRenderer {
     /// Draws pixel-crisp ASCII text with a 1-unit dark Minecraft drop shadow.
     pub fn text(
         &mut self,
-        gl: &glow::Context,
+        _gl: &glow::Context,
         text: &str,
         x: f32,
         y: f32,
@@ -276,16 +307,23 @@ impl Ui2dRenderer {
         if text.is_empty() {
             return;
         }
-        self.scratch.clear();
+        let start = self.batch_verts.len();
         let shadow = [
             color[0] * 0.22,
             color[1] * 0.22,
             color[2] * 0.22,
             color[3] * 0.9,
         ];
-        push_text_quads(&mut self.scratch, text, x + scale, y + scale, scale, shadow);
-        push_text_quads(&mut self.scratch, text, x, y, scale, color);
-        self.flush(gl, Some(self.font_tex), false);
+        push_text_quads(
+            &mut self.batch_verts,
+            text,
+            x + scale,
+            y + scale,
+            scale,
+            shadow,
+        );
+        push_text_quads(&mut self.batch_verts, text, x, y, scale, color);
+        self.record_draw(Some(self.font_tex), false, start);
     }
 
     /// Draws centered pixel text horizontally around `center_x`.
@@ -324,6 +362,8 @@ impl Ui2dRenderer {
         let key = (identifier.to_owned(), metadata);
         if !self.icon_cache.contains_key(&key) {
             if self.icon_cache.len() >= MAX_CACHED_ICONS {
+                // Flush queued draws before deleting any cached icon textures they may reference.
+                self.flush_batch(gl);
                 // SAFETY: frees cached icons when cache reaches cap.
                 unsafe {
                     for tex in self.icon_cache.drain().filter_map(|(_, t)| t) {
@@ -359,31 +399,80 @@ impl Ui2dRenderer {
         false
     }
 
-    fn flush(&self, gl: &glow::Context, texture: Option<glow::Texture>, invert: bool) {
-        if self.scratch.is_empty() {
+    fn record_draw(&mut self, texture: Option<glow::Texture>, invert: bool, start: usize) {
+        let added = self.batch_verts.len().saturating_sub(start);
+        if added == 0 {
             return;
         }
-        // SAFETY: active GLES 3.0 context with owned VBO and bound texture.
-        unsafe {
-            if invert {
-                gl.blend_func(glow::ONE_MINUS_DST_COLOR, glow::ONE_MINUS_SRC_COLOR);
-            } else {
-                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-            }
-            if let Some(tex) = texture {
-                gl.active_texture(glow::TEXTURE0);
-                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-                gl.uniform_1_f32(Some(&self.u_use_tex), 1.0);
-            } else {
-                gl.uniform_1_f32(Some(&self.u_use_tex), 0.0);
-            }
-            gl.buffer_data_u8_slice(
-                glow::ARRAY_BUFFER,
-                bytemuck::cast_slice(&self.scratch),
-                glow::STREAM_DRAW,
-            );
-            gl.draw_arrays(glow::TRIANGLES, 0, self.scratch.len() as i32);
+        if let Some(last) = self.draws.last_mut()
+            && last.texture == texture
+            && last.invert == invert
+            && last.first + last.count == start as i32
+        {
+            last.count += added as i32;
+            return;
         }
+        self.draws.push(UiDrawCmd {
+            texture,
+            invert,
+            first: start as i32,
+            count: added as i32,
+        });
+    }
+
+    fn flush_batch(&mut self, gl: &glow::Context) {
+        if self.batch_verts.is_empty() || self.draws.is_empty() {
+            self.batch_verts.clear();
+            self.draws.clear();
+            return;
+        }
+        let slot = self.ring_idx;
+        self.ring_idx = (self.ring_idx + 1) % UI_RING_SLOTS;
+        let bytes: &[u8] = bytemuck::cast_slice(&self.batch_verts);
+
+        // SAFETY: active GLES 3.0 context with owned program, VAOs, VBOs, and live textures.
+        unsafe {
+            gl.disable(glow::DEPTH_TEST);
+            gl.depth_mask(false);
+            gl.disable(glow::CULL_FACE);
+            gl.enable(glow::BLEND);
+            gl.use_program(Some(self.program));
+            gl.uniform_2_f32(Some(&self.u_viewport), self.viewport[0], self.viewport[1]);
+            gl.bind_vertex_array(Some(self.vaos[slot]));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbos[slot]));
+            if bytes.len() > self.vbo_caps[slot] {
+                let new_cap = bytes.len().next_power_of_two().max(INITIAL_UI_VBO_BYTES);
+                gl.buffer_data_size(glow::ARRAY_BUFFER, new_cap as i32, glow::DYNAMIC_DRAW);
+                self.vbo_caps[slot] = new_cap;
+            }
+            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes);
+
+            let mut active_invert: Option<bool> = None;
+            let mut active_tex: Option<Option<glow::Texture>> = None;
+            for cmd in &self.draws {
+                if active_invert != Some(cmd.invert) {
+                    if cmd.invert {
+                        gl.blend_func(glow::ONE_MINUS_DST_COLOR, glow::ONE_MINUS_SRC_COLOR);
+                    } else {
+                        gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                    }
+                    active_invert = Some(cmd.invert);
+                }
+                if active_tex != Some(cmd.texture) {
+                    if let Some(tex) = cmd.texture {
+                        gl.active_texture(glow::TEXTURE0);
+                        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                        gl.uniform_1_f32(Some(&self.u_use_tex), 1.0);
+                    } else {
+                        gl.uniform_1_f32(Some(&self.u_use_tex), 0.0);
+                    }
+                    active_tex = Some(cmd.texture);
+                }
+                gl.draw_arrays(glow::TRIANGLES, cmd.first, cmd.count);
+            }
+        }
+        self.batch_verts.clear();
+        self.draws.clear();
     }
 
     pub fn destroy(&mut self, gl: &glow::Context) {
@@ -393,8 +482,12 @@ impl Ui2dRenderer {
                 gl.delete_texture(tex);
             }
             gl.delete_texture(self.font_tex);
-            gl.delete_buffer(self.vbo);
-            gl.delete_vertex_array(self.vao);
+            for vbo in self.vbos {
+                gl.delete_buffer(vbo);
+            }
+            for vao in self.vaos {
+                gl.delete_vertex_array(vao);
+            }
             gl.delete_program(self.program);
         }
     }

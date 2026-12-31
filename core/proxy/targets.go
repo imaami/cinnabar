@@ -42,6 +42,7 @@ const (
 	worldInviteTargetPrefix = bridgecontract.WorldInviteTargetPrefix
 	realmTargetPrefix       = bridgecontract.RealmTargetPrefix
 	realmCodePrefix         = bridgecontract.RealmCodePrefix
+	unixTargetPrefix        = "unix:"
 )
 
 // remoteServerNetwork is the network for a server named by host:port rather than found on the
@@ -252,6 +253,12 @@ func resolveUpstreamTarget(ctx context.Context, address string, account *authcac
 		return withRelay(resolveRawNetherNetTarget(resolveContext, address, account, logger, trust, relay))
 	case account != nil && isRawNetherNetAddress(address):
 		return nil, fmt.Errorf("NetherNet target %q needs its signaling: use %s%s/<id>", address, NetherNetTargetPrefix, NetherNetSignalingJSONRPC)
+	case strings.HasPrefix(lower, unixTargetPrefix):
+		path := strings.TrimSpace(address[len(unixTargetPrefix):])
+		if path == "" {
+			return nil, errors.New("unix upstream target is empty")
+		}
+		return withRelay(&resolvedUpstreamTarget{address: path, network: unixLocalNetwork{}, keylessFallback: account != nil}, nil)
 	case isLoopbackServer(address):
 		return withRelay(&resolvedUpstreamTarget{address: address, network: loopbackServerNetwork(logger, trust), keylessFallback: account != nil}, nil)
 	default:
