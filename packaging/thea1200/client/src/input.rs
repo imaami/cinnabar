@@ -1,0 +1,417 @@
+//! Translates SDL2 keyboard, mouse and controller events into Cinnabar's `semantic-input` router.
+
+use crate::sdl::SdlEvent;
+use semantic_input::{
+    Action, ActionSnapshot, ButtonEdges, ControllerFrame, DeviceFrame, InputContext, InputMode,
+    KeyboardMouseFrame, ModifierChord, SemanticInputRouter,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+const USB_HID_MIN: u16 = 0x04;
+const USB_HID_MAX: u16 = 0xe7;
+const SCANCODE_LCTRL: u16 = 0xe0;
+const SCANCODE_LSHIFT: u16 = 0xe1;
+const SCANCODE_LALT: u16 = 0xe2;
+const SCANCODE_LGUI: u16 = 0xe3;
+const SCANCODE_RCTRL: u16 = 0xe4;
+const SCANCODE_RSHIFT: u16 = 0xe5;
+const SCANCODE_RALT: u16 = 0xe6;
+const SCANCODE_RGUI: u16 = 0xe7;
+
+/// Mouse look sensitivity in degrees per mouse pixel at default settings.
+const MOUSE_DEGREES_PER_PIXEL: f32 = 0.15;
+/// Controller right-stick look speed in degrees per second at full deflection.
+const GAMEPAD_LOOK_DEGREES_PER_SECOND: f32 = 160.0;
+
+#[derive(Default)]
+struct ControllerState {
+    axes: [f32; 8],
+    buttons: BTreeSet<u8>,
+    pressed: Vec<u8>,
+    released: Vec<u8>,
+    activity: u64,
+}
+
+/// Bridges SDL2 raw device state into Cinnabar's device-independent `SemanticInputRouter`.
+pub struct InputHost {
+    router: SemanticInputRouter,
+    keys: BTreeSet<u16>,
+    key_pressed: Vec<u16>,
+    key_released: Vec<u16>,
+    mouse_buttons: BTreeSet<u8>,
+    mouse_pressed: Vec<u8>,
+    mouse_released: Vec<u8>,
+    mouse_motion: [f32; 2],
+    km_activity: u64,
+    activity_counter: u64,
+    controllers: BTreeMap<i32, ControllerState>,
+    disconnected: Vec<u32>,
+    focus_lost: bool,
+    pub quit_requested: bool,
+    pub toggle_capture_requested: bool,
+}
+
+impl Default for InputHost {
+    fn default() -> Self {
+        let mut router = SemanticInputRouter::default();
+        router.set_context(InputContext::Gameplay);
+        Self {
+            router,
+            keys: BTreeSet::new(),
+            key_pressed: Vec::new(),
+            key_released: Vec::new(),
+            mouse_buttons: BTreeSet::new(),
+            mouse_pressed: Vec::new(),
+            mouse_released: Vec::new(),
+            mouse_motion: [0.0; 2],
+            // Start keyboard/mouse at stamp 1 so frame 1 always exceeds router watermark 0,
+            // while any subsequent controller event receives stamp >= 2 and wins mode selection.
+            km_activity: 1,
+            activity_counter: 1,
+            controllers: BTreeMap::new(),
+            disconnected: Vec::new(),
+            focus_lost: false,
+            quit_requested: false,
+            toggle_capture_requested: false,
+        }
+    }
+}
+
+impl InputHost {
+    /// Applies raw SDL2 events accumulated since the previous frame.
+    pub fn ingest(&mut self, events: &[SdlEvent], mouse_captured: bool) {
+        self.toggle_capture_requested = false;
+        for &event in events {
+            match event {
+                SdlEvent::Quit => self.quit_requested = true,
+                SdlEvent::FocusLost => {
+                    self.focus_lost = true;
+                    self.keys.clear();
+                    self.mouse_buttons.clear();
+                }
+                SdlEvent::Key {
+                    scancode,
+                    pressed,
+                    repeat,
+                } => {
+                    if scancode == 0x29 && pressed && !repeat {
+                        // Escape: release mouse capture if held, or quit if already uncaptured.
+                        if mouse_captured {
+                            self.toggle_capture_requested = true;
+                        } else {
+                            self.quit_requested = true;
+                        }
+                    }
+                    if !(USB_HID_MIN..=USB_HID_MAX).contains(&scancode) {
+                        continue;
+                    }
+                    self.km_activity = self.next_activity();
+                    if pressed {
+                        if self.keys.insert(scancode) {
+                            self.key_pressed.push(scancode);
+                        }
+                    } else if self.keys.remove(&scancode) {
+                        self.key_released.push(scancode);
+                    }
+                }
+                SdlEvent::MouseMotion { dx, dy } => {
+                    if mouse_captured {
+                        self.km_activity = self.next_activity();
+                        self.mouse_motion[0] += dx;
+                        self.mouse_motion[1] += dy;
+                    }
+                }
+                SdlEvent::MouseButton { button, pressed } => {
+                    if !mouse_captured && pressed {
+                        self.toggle_capture_requested = true;
+                        continue;
+                    }
+                    if let Some(mapped) = map_sdl_mouse_button(button) {
+                        self.km_activity = self.next_activity();
+                        if pressed {
+                            if self.mouse_buttons.insert(mapped) {
+                                self.mouse_pressed.push(mapped);
+                            }
+                        } else if self.mouse_buttons.remove(&mapped) {
+                            self.mouse_released.push(mapped);
+                        }
+                    }
+                }
+                SdlEvent::ControllerAdded { instance_id } => {
+                    let activity = self.next_activity();
+                    let state = self.controllers.entry(instance_id).or_default();
+                    if state.activity == 0 {
+                        state.activity = activity;
+                    }
+                }
+                SdlEvent::ControllerRemoved { instance_id } => {
+                    self.controllers.remove(&instance_id);
+                    if let Ok(id) = u32::try_from(instance_id) {
+                        self.disconnected.push(id);
+                    }
+                }
+                SdlEvent::ControllerAxis {
+                    instance_id,
+                    axis,
+                    value,
+                } => {
+                    if let Some((slot, sign)) = map_sdl_controller_axis(axis) {
+                        let activity = self.next_activity();
+                        let state = self.controllers.entry(instance_id).or_default();
+                        state.axes[slot] = (value * sign).clamp(-1.0, 1.0);
+                        state.activity = activity;
+                    }
+                }
+                SdlEvent::ControllerButton {
+                    instance_id,
+                    button,
+                    pressed,
+                } => {
+                    if let Some(mapped) = map_sdl_controller_button(button) {
+                        let activity = self.next_activity();
+                        let state = self.controllers.entry(instance_id).or_default();
+                        state.activity = activity;
+                        if pressed {
+                            if state.buttons.insert(mapped) {
+                                state.pressed.push(mapped);
+                            }
+                        } else if state.buttons.remove(&mapped) {
+                            state.released.push(mapped);
+                        }
+                    }
+                }
+                SdlEvent::Resized(_) => {}
+            }
+        }
+    }
+
+    /// Produces the finalized semantic action snapshot and `[delta_yaw, delta_pitch]` in degrees.
+    pub fn sample(&mut self, dt_seconds: f32) -> (ActionSnapshot, [f32; 2]) {
+        let mouse_motion = std::mem::take(&mut self.mouse_motion);
+        let frame = DeviceFrame {
+            detected_mode: None,
+            desktop_events: None,
+            keyboard_mouse: Some(KeyboardMouseFrame {
+                activity_sequence: self.km_activity,
+                keys: self.keys.iter().copied().collect(),
+                mouse_buttons: self.mouse_buttons.iter().copied().collect(),
+                key_edges: ButtonEdges {
+                    pressed: std::mem::take(&mut self.key_pressed),
+                    released: std::mem::take(&mut self.key_released),
+                },
+                mouse_edges: ButtonEdges {
+                    pressed: std::mem::take(&mut self.mouse_pressed),
+                    released: std::mem::take(&mut self.mouse_released),
+                },
+                mouse_motion,
+                modifiers: self.modifiers(),
+            }),
+            controllers: self
+                .controllers
+                .iter_mut()
+                .filter_map(|(&id, state)| {
+                    let device_id = u32::try_from(id).ok()?;
+                    Some(ControllerFrame {
+                        device_id,
+                        activity_sequence: state.activity,
+                        axes: state.axes,
+                        buttons: state.buttons.iter().copied().collect(),
+                        button_edges: ButtonEdges {
+                            pressed: std::mem::take(&mut state.pressed),
+                            released: std::mem::take(&mut state.released),
+                        },
+                    })
+                })
+                .collect(),
+            touches: Vec::new(),
+            touch_presses: Vec::new(),
+            disconnected_controllers: std::mem::take(&mut self.disconnected),
+            window_focus_lost: std::mem::take(&mut self.focus_lost),
+        };
+        let snapshot = match self
+            .router
+            .route(frame)
+            .and_then(|()| self.router.finalize())
+        {
+            Ok(snapshot) => snapshot,
+            Err(_) => {
+                self.router.route(DeviceFrame::default()).ok();
+                self.router
+                    .finalize()
+                    .expect("empty DeviceFrame always finalizes")
+            }
+        };
+        // Mouse delta arrives directly in pixels; controller right stick integrates over dt.
+        let mut delta_yaw = mouse_motion[0] * MOUSE_DEGREES_PER_PIXEL;
+        let mut delta_pitch = mouse_motion[1] * MOUSE_DEGREES_PER_PIXEL;
+        for state in self.controllers.values() {
+            let [rx, ry] = semantic_input::radial_deadzone(
+                [state.axes[2], state.axes[3]],
+                semantic_input::DEFAULT_GAMEPAD_DEADZONE,
+            );
+            delta_yaw += rx * GAMEPAD_LOOK_DEGREES_PER_SECOND * dt_seconds;
+            delta_pitch -= ry * GAMEPAD_LOOK_DEGREES_PER_SECOND * dt_seconds;
+        }
+        (snapshot, [delta_yaw, delta_pitch])
+    }
+
+    /// Returns whether the player pressed the Back or Menu controller button to quit offline mode.
+    pub fn controller_quit_pressed(snapshot: &ActionSnapshot) -> bool {
+        snapshot.phases[Action::Menu as usize].pressed && snapshot.input_mode == InputMode::GamePad
+    }
+
+    fn next_activity(&mut self) -> u64 {
+        self.activity_counter = self.activity_counter.saturating_add(1);
+        self.activity_counter
+    }
+
+    fn modifiers(&self) -> ModifierChord {
+        ModifierChord {
+            shift: self.keys.contains(&SCANCODE_LSHIFT) || self.keys.contains(&SCANCODE_RSHIFT),
+            control: self.keys.contains(&SCANCODE_LCTRL) || self.keys.contains(&SCANCODE_RCTRL),
+            alt: self.keys.contains(&SCANCODE_LALT) || self.keys.contains(&SCANCODE_RALT),
+            super_key: self.keys.contains(&SCANCODE_LGUI) || self.keys.contains(&SCANCODE_RGUI),
+        }
+    }
+}
+
+/// Maps SDL2 mouse button numbers (1=left, 2=middle, 3=right) to Cinnabar's 1=primary, 2=secondary, 3=middle.
+pub fn map_sdl_mouse_button(button: u8) -> Option<u8> {
+    match button {
+        1 => Some(1),
+        3 => Some(2),
+        2 => Some(3),
+        4..=8 => Some(button),
+        _ => None,
+    }
+}
+
+/// Maps SDL2 GameController axes to Cinnabar's portable controller axes (`+Y` up/forward).
+pub fn map_sdl_controller_axis(axis: u8) -> Option<(usize, f32)> {
+    match axis {
+        0 => Some((0, 1.0)),  // Left X
+        1 => Some((1, -1.0)), // Left Y (+forward)
+        2 => Some((2, 1.0)),  // Right X
+        3 => Some((3, -1.0)), // Right Y (+up)
+        4 => Some((4, 1.0)),  // Left trigger
+        5 => Some((5, 1.0)),  // Right trigger
+        _ => None,
+    }
+}
+
+/// Maps SDL2 `SDL_GameControllerButton` enum values to Cinnabar's controller button indices.
+pub fn map_sdl_controller_button(button: u8) -> Option<u8> {
+    match button {
+        0 => Some(0),   // A
+        1 => Some(1),   // B
+        2 => Some(2),   // X
+        3 => Some(3),   // Y
+        4 => Some(6),   // Back
+        6 => Some(7),   // Start
+        7 => Some(8),   // Left stick
+        8 => Some(9),   // Right stick
+        9 => Some(4),   // Left shoulder
+        10 => Some(5),  // Right shoulder
+        11 => Some(11), // D-pad up
+        12 => Some(12), // D-pad down
+        13 => Some(13), // D-pad left
+        14 => Some(14), // D-pad right
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wasd_and_mouse_motion_route_through_semantic_input() {
+        let mut host = InputHost::default();
+        host.ingest(
+            &[
+                SdlEvent::Key {
+                    scancode: 0x1a, // W
+                    pressed: true,
+                    repeat: false,
+                },
+                SdlEvent::Key {
+                    scancode: 0x2c, // Space
+                    pressed: true,
+                    repeat: false,
+                },
+                SdlEvent::MouseMotion { dx: 10.0, dy: -4.0 },
+            ],
+            true,
+        );
+        let (snapshot, look) = host.sample(0.02);
+        assert!(snapshot.movement[1] > 0.5);
+        assert!(snapshot.phases[Action::Jump as usize].pressed);
+        assert!((look[0] - 1.5).abs() < 1e-5);
+        assert!((look[1] + 0.6).abs() < 1e-5);
+    }
+
+    #[test]
+    fn sdl_controller_sticks_and_buttons_map_to_cinnabar_actions() {
+        let mut host = InputHost::default();
+        host.ingest(
+            &[
+                SdlEvent::ControllerAdded { instance_id: 0 },
+                SdlEvent::ControllerAxis {
+                    instance_id: 0,
+                    axis: 1, // SDL Left Y: -1 is push forward
+                    value: -1.0,
+                },
+                SdlEvent::ControllerButton {
+                    instance_id: 0,
+                    button: 0, // A -> Jump
+                    pressed: true,
+                },
+            ],
+            false,
+        );
+        let (snapshot, _) = host.sample(0.02);
+        assert!(snapshot.movement[1] > 0.5);
+        assert!(snapshot.phases[Action::Jump as usize].pressed);
+    }
+
+    #[test]
+    fn hotplugged_controller_after_keyboard_activity_keeps_monotonic_stamps() {
+        let mut host = InputHost::default();
+        host.ingest(
+            &[SdlEvent::Key {
+                scancode: 0x1a,
+                pressed: true,
+                repeat: false,
+            }],
+            true,
+        );
+        let (first, _) = host.sample(0.02);
+        assert!(first.movement[1] > 0.5);
+
+        host.ingest(
+            &[
+                SdlEvent::Key {
+                    scancode: 0x1a,
+                    pressed: false,
+                    repeat: false,
+                },
+                SdlEvent::ControllerAdded { instance_id: 2 },
+            ],
+            true,
+        );
+        let _ = host.sample(0.02);
+
+        // Once neutral after hotplug, stick motion takes over cleanly.
+        host.ingest(
+            &[SdlEvent::ControllerAxis {
+                instance_id: 2,
+                axis: 1,
+                value: -1.0,
+            }],
+            true,
+        );
+        let (third, _) = host.sample(0.02);
+        assert_eq!(third.input_mode, InputMode::GamePad);
+        assert!(third.movement[1] > 0.5);
+    }
+}

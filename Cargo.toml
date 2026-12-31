@@ -3,6 +3,7 @@ members = [
     "app",
     "packaging/android/client",
     "packaging/ios/client",
+    "packaging/thea1200/client",
     "crates/acceptance",
     "crates/actor-animation",
     "crates/cpu-cores",

@@ -1,0 +1,390 @@
+//! OpenGL ES 3.0 terrain shader pipeline (zero SSBOs, zero base-vertex, zero texture views).
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+use glow::HasContext as _;
+use std::mem::offset_of;
+
+/// Maximum quads drawn in one 16-bit indexed batch (keeps 0xffff unused for primitive restart).
+pub const BATCH_QUADS: usize = u16::MAX as usize / 4;
+
+/// Vertex flag: texture alpha masks the tint instead of controlling output alpha (grass sides).
+pub const VERTEX_FLAG_OVERLAY_MASK: u8 = 1 << 0;
+/// Vertex flag: alpha-test discard below 0.5 (leaves, grass, flowers, models).
+pub const VERTEX_FLAG_ALPHA_CUTOUT: u8 = 1 << 1;
+/// Vertex flag bit shift for 3-bit greedy source sub-grid exponent (`0..=7`).
+pub const VERTEX_FLAG_GRID_SHIFT: u8 = 2;
+
+/// Compact 24-byte terrain vertex in sub-chunk fixed-point coordinates (1/256 block).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct TerrainVertex {
+    /// Sub-chunk local position in 1/256 block units (`-128..+127.996` blocks).
+    pub position: [i16; 3],
+    /// Local texture array layer inside the bound shard.
+    pub layer: u16,
+    /// Texture coordinates (tiles/blocks for greedy quads, `[0..1]` for models and liquids).
+    pub uv: [f32; 2],
+    /// Gamma-space biome tint RGB and vertex alpha.
+    pub tint: [u8; 4],
+    /// `[block_light (0..15), sky_light (0..15), ao_face (0..255), flags]`.
+    pub light_shade: [u8; 4],
+}
+
+const _: () = assert!(size_of::<TerrainVertex>() == 24);
+
+/// Render pass order for sub-chunk draw spans.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum RenderPass {
+    Solid = 0,
+    Cutout = 1,
+    CutoutTwoSided = 2,
+    Blend = 3,
+}
+
+const VERT_SRC: &str = r#"#version 300 es
+precision highp float;
+
+uniform mat4 u_view_proj;
+uniform vec3 u_chunk_offset;
+uniform vec2 u_fog_range;
+
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in float a_layer;
+layout(location = 2) in vec2 a_uv;
+layout(location = 3) in vec4 a_tint;
+layout(location = 4) in vec4 a_light_shade;
+
+out vec2 v_uv;
+flat out float v_layer;
+out vec4 v_tint;
+out vec2 v_light_uv;
+out float v_ao_face;
+flat out float v_flags;
+out float v_fog;
+
+void main() {
+    vec3 rel = a_pos * (1.0 / 256.0) + u_chunk_offset;
+    gl_Position = u_view_proj * vec4(rel, 1.0);
+    v_uv = a_uv;
+    v_layer = a_layer;
+    v_tint = a_tint;
+    v_light_uv = (a_light_shade.xy + vec2(0.5)) / 16.0;
+    v_ao_face = a_light_shade.z / 255.0;
+    v_flags = a_light_shade.w;
+    float dist = length(rel);
+    v_fog = clamp((dist - u_fog_range.x) / max(u_fog_range.y - u_fog_range.x, 0.001), 0.0, 1.0);
+}
+"#;
+
+const FRAG_SRC: &str = r#"#version 300 es
+precision highp float;
+precision highp sampler2DArray;
+
+uniform sampler2DArray u_textures;
+uniform sampler2D u_lightmap;
+uniform vec3 u_fog_color;
+
+in vec2 v_uv;
+flat in float v_layer;
+in vec4 v_tint;
+in vec2 v_light_uv;
+in float v_ao_face;
+flat in float v_flags;
+in float v_fog;
+
+out vec4 o_color;
+
+void main() {
+    int flags = int(v_flags + 0.5);
+    int grid = (flags >> 2) & 7;
+    vec2 uv = (grid != 0) ? (fract(v_uv) * exp2(-float(grid))) : v_uv;
+    vec4 tex = texture(u_textures, vec3(uv, v_layer));
+    if ((flags & 2) != 0 && tex.a < 0.5) {
+        discard;
+    }
+    bool overlay = (flags & 1) != 0;
+    vec3 tint = overlay ? mix(vec3(1.0), v_tint.rgb, tex.a) : v_tint.rgb;
+    float alpha = overlay ? 1.0 : (tex.a * v_tint.a);
+    vec3 light = texture(u_lightmap, v_light_uv).rgb;
+    vec3 lit = tex.rgb * tint * v_ao_face * light;
+    o_color = vec4(mix(lit, u_fog_color, v_fog), alpha);
+}
+"#;
+
+/// Builds the static 16-bit quad index buffer shared by every terrain draw call.
+pub fn quad_indices(quad_count: usize) -> Vec<u16> {
+    (0..quad_count.min(BATCH_QUADS))
+        .flat_map(|i| {
+            let b = (i * 4) as u16;
+            [b, b + 1, b + 2, b, b + 2, b + 3]
+        })
+        .collect()
+}
+
+/// Shared OpenGL ES 3.0 terrain shader program, VAO, and static 16-bit index buffer.
+pub struct TerrainPipeline {
+    program: glow::Program,
+    vao: glow::VertexArray,
+    indices: glow::Buffer,
+    u_view_proj: glow::UniformLocation,
+    u_chunk_offset: glow::UniformLocation,
+    u_fog_range: glow::UniformLocation,
+    u_fog_color: glow::UniformLocation,
+}
+
+impl TerrainPipeline {
+    /// Compiles the GLES 3.0 terrain shaders and allocates the shared quad index buffer.
+    pub fn new(gl: &glow::Context) -> Result<Self, String> {
+        // SAFETY: current GLES 3.0 context on the owning main thread.
+        unsafe {
+            let program = gl.create_program()?;
+            for (kind, src) in [
+                (glow::VERTEX_SHADER, VERT_SRC),
+                (glow::FRAGMENT_SHADER, FRAG_SRC),
+            ] {
+                let shader = gl.create_shader(kind)?;
+                gl.shader_source(shader, src);
+                gl.compile_shader(shader);
+                if !gl.get_shader_compile_status(shader) {
+                    let log = gl.get_shader_info_log(shader);
+                    gl.delete_shader(shader);
+                    gl.delete_program(program);
+                    return Err(format!("terrain shader compile failed: {log}"));
+                }
+                gl.attach_shader(program, shader);
+                gl.delete_shader(shader);
+            }
+            gl.link_program(program);
+            if !gl.get_program_link_status(program) {
+                let log = gl.get_program_info_log(program);
+                gl.delete_program(program);
+                return Err(format!("terrain shader link failed: {log}"));
+            }
+            gl.use_program(Some(program));
+            let u_view_proj = gl
+                .get_uniform_location(program, "u_view_proj")
+                .ok_or("missing u_view_proj")?;
+            let u_chunk_offset = gl
+                .get_uniform_location(program, "u_chunk_offset")
+                .ok_or("missing u_chunk_offset")?;
+            let u_fog_range = gl
+                .get_uniform_location(program, "u_fog_range")
+                .ok_or("missing u_fog_range")?;
+            let u_fog_color = gl
+                .get_uniform_location(program, "u_fog_color")
+                .ok_or("missing u_fog_color")?;
+            gl.uniform_1_i32(gl.get_uniform_location(program, "u_textures").as_ref(), 0);
+            gl.uniform_1_i32(gl.get_uniform_location(program, "u_lightmap").as_ref(), 1);
+
+            let vao = gl.create_vertex_array()?;
+            gl.bind_vertex_array(Some(vao));
+            let indices = gl.create_buffer()?;
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
+            let index_data = quad_indices(BATCH_QUADS);
+            gl.buffer_data_u8_slice(
+                glow::ELEMENT_ARRAY_BUFFER,
+                bytemuck::cast_slice(&index_data),
+                glow::STATIC_DRAW,
+            );
+            for loc in 0..5 {
+                gl.enable_vertex_attrib_array(loc);
+            }
+            let err = gl.get_error();
+            if err != glow::NO_ERROR {
+                return Err(format!("terrain pipeline init error: 0x{err:x}"));
+            }
+            Ok(Self {
+                program,
+                vao,
+                indices,
+                u_view_proj,
+                u_chunk_offset,
+                u_fog_range,
+                u_fog_color,
+            })
+        }
+    }
+
+    /// Binds shared terrain pipeline state and per-frame camera/fog uniforms.
+    pub fn begin_frame(
+        &self,
+        gl: &glow::Context,
+        view_proj: Mat4,
+        fog_range: [f32; 2],
+        fog_color: [f32; 3],
+    ) {
+        // SAFETY: `self.program` and `self.vao` are live on the current GLES context.
+        unsafe {
+            gl.use_program(Some(self.program));
+            gl.bind_vertex_array(Some(self.vao));
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.indices));
+            gl.uniform_matrix_4_f32_slice(
+                Some(&self.u_view_proj),
+                false,
+                &view_proj.to_cols_array(),
+            );
+            gl.uniform_2_f32(Some(&self.u_fog_range), fog_range[0], fog_range[1]);
+            gl.uniform_3_f32(
+                Some(&self.u_fog_color),
+                fog_color[0],
+                fog_color[1],
+                fog_color[2],
+            );
+        }
+    }
+
+    /// Configures depth/cull/blend state for one terrain pass.
+    pub fn begin_pass(&self, gl: &glow::Context, pass: RenderPass) {
+        // SAFETY: valid GLES 3.0 state toggles on the active context.
+        unsafe {
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_func(glow::LEQUAL);
+            match pass {
+                RenderPass::Solid | RenderPass::Cutout => {
+                    gl.enable(glow::CULL_FACE);
+                    gl.cull_face(glow::BACK);
+                    gl.disable(glow::BLEND);
+                    gl.depth_mask(true);
+                }
+                RenderPass::CutoutTwoSided => {
+                    gl.disable(glow::CULL_FACE);
+                    gl.disable(glow::BLEND);
+                    gl.depth_mask(true);
+                }
+                RenderPass::Blend => {
+                    gl.disable(glow::CULL_FACE);
+                    gl.enable(glow::BLEND);
+                    gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                    gl.depth_mask(false);
+                }
+            }
+        }
+    }
+
+    /// Sets the camera-relative sub-chunk origin before drawing spans from its VBO.
+    pub fn set_chunk_offset(&self, gl: &glow::Context, offset: Vec3) {
+        // SAFETY: `self.program` is bound by `begin_frame`.
+        unsafe {
+            gl.uniform_3_f32(Some(&self.u_chunk_offset), offset.x, offset.y, offset.z);
+        }
+    }
+
+    /// Draws `quad_count` quads starting at `first_quad` from `vbo`, rebasing vertex attribute
+    /// pointers per `BATCH_QUADS` slice so no `BASE_VERTEX` extension is needed.
+    pub fn draw_span(
+        &self,
+        gl: &glow::Context,
+        vbo: glow::Buffer,
+        first_quad: u32,
+        quad_count: u32,
+    ) {
+        if quad_count == 0 {
+            return;
+        }
+        let stride = size_of::<TerrainVertex>() as i32;
+        // SAFETY: caller ensures `vbo` holds at least `(first_quad + quad_count) * 4` vertices.
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+            let mut offset_quads = first_quad as usize;
+            let end_quads = offset_quads + quad_count as usize;
+            while offset_quads < end_quads {
+                let batch = (end_quads - offset_quads).min(BATCH_QUADS);
+                let base = (offset_quads * 4) as i32 * stride;
+                gl.vertex_attrib_pointer_f32(
+                    0,
+                    3,
+                    glow::SHORT,
+                    false,
+                    stride,
+                    base + offset_of!(TerrainVertex, position) as i32,
+                );
+                gl.vertex_attrib_pointer_f32(
+                    1,
+                    1,
+                    glow::UNSIGNED_SHORT,
+                    false,
+                    stride,
+                    base + offset_of!(TerrainVertex, layer) as i32,
+                );
+                gl.vertex_attrib_pointer_f32(
+                    2,
+                    2,
+                    glow::FLOAT,
+                    false,
+                    stride,
+                    base + offset_of!(TerrainVertex, uv) as i32,
+                );
+                gl.vertex_attrib_pointer_f32(
+                    3,
+                    4,
+                    glow::UNSIGNED_BYTE,
+                    true,
+                    stride,
+                    base + offset_of!(TerrainVertex, tint) as i32,
+                );
+                gl.vertex_attrib_pointer_f32(
+                    4,
+                    4,
+                    glow::UNSIGNED_BYTE,
+                    false,
+                    stride,
+                    base + offset_of!(TerrainVertex, light_shade) as i32,
+                );
+                gl.draw_elements(glow::TRIANGLES, (batch * 6) as i32, glow::UNSIGNED_SHORT, 0);
+                offset_quads += batch;
+            }
+        }
+    }
+
+    /// Reads the center RGBA pixel to verify non-clear rendering in `--smoke` mode.
+    pub fn verify_center_pixel(
+        &self,
+        gl: &glow::Context,
+        [w, h]: [i32; 2],
+    ) -> Result<[u8; 4], String> {
+        let mut pixel = [0u8; 4];
+        // SAFETY: reads 1 RGBA8 pixel within the active drawable bounds.
+        unsafe {
+            gl.read_pixels(
+                w / 2,
+                h / 2,
+                1,
+                1,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut pixel)),
+            );
+            let err = gl.get_error();
+            if err != glow::NO_ERROR {
+                return Err(format!("GLES error during center readback: 0x{err:x}"));
+            }
+        }
+        Ok(pixel)
+    }
+
+    pub fn destroy(self, gl: &glow::Context) {
+        // SAFETY: releases pipeline objects once while context is live.
+        unsafe {
+            gl.delete_buffer(self.indices);
+            gl.delete_vertex_array(self.vao);
+            gl.use_program(None);
+            gl.delete_program(self.program);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_index_buffer_respects_batch_limit_without_primitive_restart() {
+        assert!(quad_indices(0).is_empty());
+        assert_eq!(quad_indices(1), [0, 1, 2, 0, 2, 3]);
+        let full = quad_indices(BATCH_QUADS + 5);
+        assert_eq!(full.len(), BATCH_QUADS * 6);
+        assert_eq!(full.into_iter().max(), Some((BATCH_QUADS * 4 - 1) as u16));
+    }
+}

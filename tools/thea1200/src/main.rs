@@ -123,6 +123,14 @@ fn identify(gl: &glow::Context) -> Result<bool, String> {
         ] {
             println!("{name}={}", extensions.contains(name));
         }
+        if (version.major, version.minor) >= (3, 0) {
+            println!(
+                "max_texture_size={} max_array_texture_layers={} max_texture_image_units={}",
+                gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE),
+                gl.get_parameter_i32(glow::MAX_ARRAY_TEXTURE_LAYERS),
+                gl.get_parameter_i32(glow::MAX_TEXTURE_IMAGE_UNITS),
+            );
+        }
         if (version.major, version.minor) >= (3, 1) {
             println!(
                 "vertex_storage_blocks={} fragment_storage_blocks={}",
