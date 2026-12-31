@@ -36,24 +36,74 @@ fn cube_expansion_preserves_outward_winding_and_lighting() {
             &biome,
             &tints,
         );
-        assert_eq!(expanded.vertices.len(), 4);
+        let Vertices::Cubes(vertices) = &expanded.vertices else {
+            panic!("integral cube corners should stay compact");
+        };
+        assert_eq!(vertices.len(), 4);
+        assert_eq!(expanded.upload_data().1.len(), 64);
         assert_eq!(expanded.spans.len(), 1);
-        let p: [Vec3; 4] = std::array::from_fn(|i| {
-            Vec3::from_array(expanded.vertices[i].position.map(|c| f32::from(c) / 256.0))
-        });
+        let p: [Vec3; 4] =
+            std::array::from_fn(|i| Vec3::from_array(vertices[i].position.map(f32::from)));
         let cross = (p[1] - p[0]).cross(p[2] - p[0]);
         assert!(
             (cross - expected_normal * 6.0).length() < 1e-3,
             "face {face:?}: got {cross:?}, expected {:?}",
             expected_normal * 6.0
         );
-        assert_eq!(
-            expanded.vertices[0].light_shade[0],
-            meshing::FULL_BRIGHT_BLOCK_LIGHT
-        );
-        assert_eq!(
-            expanded.vertices[0].light_shade[1],
-            meshing::FULL_BRIGHT_SKY_LIGHT
-        );
+        assert_eq!(vertices[0].light_shade[0], meshing::FULL_BRIGHT_BLOCK_LIGHT);
+        assert_eq!(vertices[0].light_shade[1], meshing::FULL_BRIGHT_SKY_LIGHT);
     }
+}
+
+#[test]
+fn cube_corners_retain_tile_boundaries_when_mixed_with_models() {
+    let v = CubeVertex {
+        position: [16, 0, 15],
+        padding: 0,
+        layer: 513,
+        uv: [16, 3],
+        tint: [7, 91, 214, 47],
+        light_shade: [9, 15, 128, 1],
+    };
+    let mixed = TerrainVertex::from(v);
+    assert_eq!(mixed.position, [4096, 0, 3840]);
+    assert_eq!(mixed.uv, [16., 3.]);
+    assert_eq!(
+        (mixed.layer, mixed.tint, mixed.light_shade),
+        (v.layer, v.tint, v.light_shade)
+    );
+}
+
+#[test]
+fn single_bucket_retains_its_allocation_and_mixed_passes_stay_ordered() {
+    let cube = CubeVertex::default();
+    let mut builder = SpanBuilder::default();
+    builder.push_quad(RenderPass::Solid, 1, [cube; 4]);
+    let ptr = builder.buckets[&(RenderPass::Solid, 1)].as_ptr();
+    let (vertices, _) = builder.finish();
+    assert_eq!(vertices.as_ptr(), ptr);
+
+    let mut builder = SpanBuilder::default();
+    builder.push_quad(RenderPass::Blend, 2, [cube; 4]);
+    builder.push_quad(RenderPass::Solid, 1, [cube; 4]);
+    builder.push_quad(RenderPass::Solid, 1, [cube; 4]);
+    let (vertices, spans) = builder.finish();
+    assert_eq!(vertices.len(), 12);
+    assert_eq!(
+        spans,
+        [
+            DrawSpan {
+                pass: RenderPass::Solid,
+                shard: 1,
+                first_quad: 0,
+                quad_count: 2
+            },
+            DrawSpan {
+                pass: RenderPass::Blend,
+                shard: 2,
+                first_quad: 2,
+                quad_count: 1
+            },
+        ]
+    );
 }

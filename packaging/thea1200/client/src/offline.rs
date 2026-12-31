@@ -204,7 +204,7 @@ pub fn populate_world(
         let key = SubChunkKey::new(0, cx, 0, cz);
         let expanded = expand_chunk_mesh(key, &mesh, assets, &textures.plan, &biome, &tints);
         renderer
-            .upsert(gl, key, &expanded, Vec3::ZERO)
+            .upsert(gl, key, expanded, Vec3::ZERO)
             .map_err(anyhow::Error::msg)?;
     }
     Ok((quads, started.elapsed()))

@@ -21,7 +21,8 @@ confirmed:
 `meshing`, `client-world`, `gameplay`, `sim`, `player-state`, `inventory`, `assets`,
 `render-model`, `semantic-input`, `protocol`, `bridge`) and the pure-Go ARM32 `bedrock-core`
 binary, paired with a native GLES 3.0 terrain renderer that expands packed chunks into compact
-24-byte VBO vertices and shards `GL_TEXTURE_2D_ARRAY` pages to fit `GL_MAX_ARRAY_TEXTURE_LAYERS`.
+16-byte vertices for cube-only sub-chunks. Sub-chunks with models or liquids keep their 24-byte
+vertices for fractional positions and UVs. Texture array pages split at `GL_MAX_ARRAY_TEXTURE_LAYERS`.
 
 ## Run locally on desktop Linux
 

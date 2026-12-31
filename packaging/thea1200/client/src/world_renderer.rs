@@ -1,6 +1,6 @@
 //! Resident sub-chunk VBO cache, frustum culling, VRAM budgeting and multi-pass GLES 3.0 drawing.
 
-use crate::gles::terrain::{RenderPass, TerrainPipeline};
+use crate::gles::terrain::{RenderPass, TerrainPipeline, VertexFormat};
 use crate::gles::textures::GpuTerrainTextures;
 use crate::mesh_expand::{DrawSpan, ExpandedSubChunk};
 use glam::{Mat4, Vec3, Vec4};
@@ -15,6 +15,7 @@ pub const DESKTOP_VBO_BUDGET_BYTES: usize = 192 * 1024 * 1024;
 
 struct GpuSubChunk {
     vbo: glow::Buffer,
+    format: VertexFormat,
     spans: Vec<DrawSpan>,
     bytes: usize,
     world_origin: Vec3,
@@ -94,24 +95,33 @@ impl WorldRenderer {
         &mut self,
         gl: &glow::Context,
         key: SubChunkKey,
-        expanded: &ExpandedSubChunk,
+        expanded: ExpandedSubChunk,
         camera_pos: Vec3,
     ) -> Result<(), String> {
+        let (format, data) = expanded.upload_data();
+        let bytes = data.len();
+        if bytes > self.vbo_budget_bytes {
+            return Err(format!(
+                "sub-chunk {key:?} needs {bytes} bytes, over the VBO budget"
+            ));
+        }
         self.remove(gl, key);
-        if expanded.is_empty() {
+        if data.is_empty() {
             return Ok(());
         }
-        let bytes = expanded.byte_len();
         self.evict_to_fit(gl, bytes, camera_pos);
-        // SAFETY: `TerrainVertex` is `Pod` and the GLES context is current.
+        // SAFETY: the upload slice is derived from a Pod vertex vector and GLES is current.
         let vbo = unsafe {
             let buf = gl.create_buffer()?;
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buf));
-            gl.buffer_data_u8_slice(
-                glow::ARRAY_BUFFER,
-                bytemuck::cast_slice(&expanded.vertices),
-                glow::STATIC_DRAW,
-            );
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, data, glow::STATIC_DRAW);
+            let error = gl.get_error();
+            if error != glow::NO_ERROR {
+                gl.delete_buffer(buf);
+                return Err(format!(
+                    "GLES VBO upload for {key:?} ({bytes} bytes): 0x{error:x}"
+                ));
+            }
             buf
         };
         let side = SUB_CHUNK_SIDE as f32;
@@ -124,7 +134,8 @@ impl WorldRenderer {
             key,
             GpuSubChunk {
                 vbo,
-                spans: expanded.spans.clone(),
+                format,
+                spans: expanded.spans,
                 bytes,
                 world_origin,
                 center: world_origin + Vec3::splat(side * 0.5),
@@ -194,48 +205,52 @@ impl WorldRenderer {
             RenderPass::Solid,
             RenderPass::Cutout,
             RenderPass::CutoutTwoSided,
+            RenderPass::Blend,
         ] {
-            pipeline.begin_pass(gl, pass);
-            for &(chunk, _) in &visible {
+            let mut active = false;
+            for i in 0..visible.len() {
+                // Transparent surfaces composite from back to front.
+                let index = if pass == RenderPass::Blend {
+                    visible.len() - 1 - i
+                } else {
+                    i
+                };
+                let (chunk, _) = visible[index];
                 let mut offset_set = false;
                 for span in &chunk.spans {
                     if span.pass != pass {
                         continue;
                     }
+                    if !active {
+                        pipeline.begin_pass(gl, pass);
+                        active = true;
+                    }
                     if !offset_set {
-                        pipeline.set_chunk_offset(gl, chunk.world_origin - camera_pos);
+                        pipeline.set_chunk_offset(
+                            gl,
+                            chunk.world_origin - camera_pos,
+                            chunk.format,
+                        );
                         offset_set = true;
                     }
                     if bound_shard != Some(span.shard) {
                         textures.bind_shard(gl, 0, span.shard);
                         bound_shard = Some(span.shard);
                     }
-                    pipeline.draw_span(gl, chunk.vbo, span.first_quad, span.quad_count);
+                    pipeline.draw_span(
+                        gl,
+                        chunk.vbo,
+                        chunk.format,
+                        span.first_quad,
+                        span.quad_count,
+                    );
                     draw_calls += 1;
                 }
             }
         }
-
-        // Transparent pass draws back-to-front so water and glass composite in order.
-        pipeline.begin_pass(gl, RenderPass::Blend);
-        for &(chunk, _) in visible.iter().rev() {
-            let mut offset_set = false;
-            for span in &chunk.spans {
-                if span.pass != RenderPass::Blend {
-                    continue;
-                }
-                if !offset_set {
-                    pipeline.set_chunk_offset(gl, chunk.world_origin - camera_pos);
-                    offset_set = true;
-                }
-                if bound_shard != Some(span.shard) {
-                    textures.bind_shard(gl, 0, span.shard);
-                    bound_shard = Some(span.shard);
-                }
-                pipeline.draw_span(gl, chunk.vbo, span.first_quad, span.quad_count);
-                draw_calls += 1;
-            }
-        }
+        // Depth is transient. Let tile GPUs discard it before presenting color.
+        // SAFETY: SDL uses the default GLES 3.0 framebuffer, and no later pass reads depth.
+        unsafe { gl.invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::DEPTH]) };
         draw_calls
     }
 

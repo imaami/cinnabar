@@ -15,9 +15,27 @@ pub const VERTEX_FLAG_ALPHA_CUTOUT: u8 = 1 << 1;
 /// Vertex flag bit shift for 3-bit greedy source sub-grid exponent (`0..=7`).
 pub const VERTEX_FLAG_GRID_SHIFT: u8 = 2;
 
-/// Compact 24-byte terrain vertex in sub-chunk fixed-point coordinates (1/256 block).
+/// Greedy cube corners and tile repeats are integral, including the far edge at 16.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct CubeVertex {
+    pub position: [u8; 3],
+    pub padding: u8,
+    pub uv: [u8; 2],
+    pub layer: u16,
+    pub tint: [u8; 4],
+    pub light_shade: [u8; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VertexFormat {
+    Cubes,
+    Detailed,
+}
+
+/// Mixed terrain vertex in sub-chunk fixed-point coordinates (1/256 block).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct TerrainVertex {
     /// Sub-chunk local position in 1/256 block units (`-128..+127.996` blocks).
     pub position: [i16; 3],
@@ -31,7 +49,23 @@ pub struct TerrainVertex {
     pub light_shade: [u8; 4],
 }
 
-const _: () = assert!(size_of::<TerrainVertex>() == 24);
+const _: () = {
+    assert!(size_of::<CubeVertex>() == 16);
+    assert!(size_of::<TerrainVertex>() == 24);
+    assert!(offset_of!(CubeVertex, layer) == offset_of!(TerrainVertex, layer));
+};
+
+impl From<CubeVertex> for TerrainVertex {
+    fn from(v: CubeVertex) -> Self {
+        Self {
+            position: v.position.map(|p| i16::from(p) * 256),
+            layer: v.layer,
+            uv: v.uv.map(f32::from),
+            tint: v.tint,
+            light_shade: v.light_shade,
+        }
+    }
+}
 
 /// Render pass order for sub-chunk draw spans.
 #[repr(u8)]
@@ -47,7 +81,7 @@ const VERT_SRC: &str = r#"#version 300 es
 precision highp float;
 
 uniform mat4 u_view_proj;
-uniform vec3 u_chunk_offset;
+uniform vec4 u_chunk_offset;
 uniform vec2 u_fog_range;
 
 layout(location = 0) in vec3 a_pos;
@@ -65,7 +99,7 @@ flat out float v_flags;
 out float v_fog;
 
 void main() {
-    vec3 rel = a_pos * (1.0 / 256.0) + u_chunk_offset;
+    vec3 rel = a_pos * u_chunk_offset.w + u_chunk_offset.xyz;
     gl_Position = u_view_proj * vec4(rel, 1.0);
     v_uv = a_uv;
     v_layer = a_layer;
@@ -276,10 +310,20 @@ impl TerrainPipeline {
     }
 
     /// Sets the camera-relative sub-chunk origin before drawing spans from its VBO.
-    pub fn set_chunk_offset(&self, gl: &glow::Context, offset: Vec3) {
+    pub fn set_chunk_offset(&self, gl: &glow::Context, offset: Vec3, format: VertexFormat) {
+        let scale = match format {
+            VertexFormat::Cubes => 1.0,
+            VertexFormat::Detailed => 1.0 / 256.0,
+        };
         // SAFETY: `self.program` is bound by `begin_frame`.
         unsafe {
-            gl.uniform_3_f32(Some(&self.u_chunk_offset), offset.x, offset.y, offset.z);
+            gl.uniform_4_f32(
+                Some(&self.u_chunk_offset),
+                offset.x,
+                offset.y,
+                offset.z,
+                scale,
+            );
         }
     }
 
@@ -289,13 +333,31 @@ impl TerrainPipeline {
         &self,
         gl: &glow::Context,
         vbo: glow::Buffer,
+        format: VertexFormat,
         first_quad: u32,
         quad_count: u32,
     ) {
         if quad_count == 0 {
             return;
         }
-        let stride = size_of::<TerrainVertex>() as i32;
+        let (stride, position_type, uv_type, uv, tint, light) = match format {
+            VertexFormat::Cubes => (
+                size_of::<CubeVertex>() as i32,
+                glow::UNSIGNED_BYTE,
+                glow::UNSIGNED_BYTE,
+                offset_of!(CubeVertex, uv),
+                offset_of!(CubeVertex, tint),
+                offset_of!(CubeVertex, light_shade),
+            ),
+            VertexFormat::Detailed => (
+                size_of::<TerrainVertex>() as i32,
+                glow::SHORT,
+                glow::FLOAT,
+                offset_of!(TerrainVertex, uv),
+                offset_of!(TerrainVertex, tint),
+                offset_of!(TerrainVertex, light_shade),
+            ),
+        };
         // SAFETY: caller ensures `vbo` holds at least `(first_quad + quad_count) * 4` vertices.
         unsafe {
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
@@ -304,14 +366,7 @@ impl TerrainPipeline {
             while offset_quads < end_quads {
                 let batch = (end_quads - offset_quads).min(BATCH_QUADS);
                 let base = (offset_quads * 4) as i32 * stride;
-                gl.vertex_attrib_pointer_f32(
-                    0,
-                    3,
-                    glow::SHORT,
-                    false,
-                    stride,
-                    base + offset_of!(TerrainVertex, position) as i32,
-                );
+                gl.vertex_attrib_pointer_f32(0, 3, position_type, false, stride, base);
                 gl.vertex_attrib_pointer_f32(
                     1,
                     1,
@@ -320,21 +375,14 @@ impl TerrainPipeline {
                     stride,
                     base + offset_of!(TerrainVertex, layer) as i32,
                 );
-                gl.vertex_attrib_pointer_f32(
-                    2,
-                    2,
-                    glow::FLOAT,
-                    false,
-                    stride,
-                    base + offset_of!(TerrainVertex, uv) as i32,
-                );
+                gl.vertex_attrib_pointer_f32(2, 2, uv_type, false, stride, base + uv as i32);
                 gl.vertex_attrib_pointer_f32(
                     3,
                     4,
                     glow::UNSIGNED_BYTE,
                     true,
                     stride,
-                    base + offset_of!(TerrainVertex, tint) as i32,
+                    base + tint as i32,
                 );
                 gl.vertex_attrib_pointer_f32(
                     4,
@@ -342,7 +390,7 @@ impl TerrainPipeline {
                     glow::UNSIGNED_BYTE,
                     false,
                     stride,
-                    base + offset_of!(TerrainVertex, light_shade) as i32,
+                    base + light as i32,
                 );
                 gl.draw_elements(glow::TRIANGLES, (batch * 6) as i32, glow::UNSIGNED_SHORT, 0);
                 offset_quads += batch;

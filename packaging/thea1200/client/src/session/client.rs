@@ -408,7 +408,7 @@ impl ActiveWorld {
                     let expanded =
                         expand_chunk_mesh(key, &mesh, &assets, &textures.plan, &biome, &tints);
                     renderer
-                        .upsert(gl, key, &expanded, camera)
+                        .upsert(gl, key, expanded, camera)
                         .map_err(anyhow::Error::msg)?;
                     self.stream.acknowledge_mesh_upload(
                         key,

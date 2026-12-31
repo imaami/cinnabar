@@ -11,7 +11,7 @@ mod shading;
 #[cfg(test)]
 mod tests;
 
-use crate::gles::terrain::{RenderPass, TerrainVertex};
+use crate::gles::terrain::{CubeVertex, RenderPass, TerrainVertex, VertexFormat};
 use crate::gles::textures::TextureAtlasPlan;
 use assets::{ResolvedBiomeTints, RuntimeAssets};
 use meshing::{ChunkMesh, PackedBiomeRecord};
@@ -27,48 +27,55 @@ pub struct DrawSpan {
     pub quad_count: u32,
 }
 
-/// CPU-expanded sub-chunk geometry ready for one GLES VBO upload.
-#[derive(Clone, Debug, Default)]
+/// A sub-chunk uses one vertex format throughout, including across pass boundaries.
+enum Vertices {
+    Cubes(Vec<CubeVertex>),
+    Detailed(Vec<TerrainVertex>),
+}
+
 pub struct ExpandedSubChunk {
-    pub vertices: Vec<TerrainVertex>,
+    vertices: Vertices,
     pub spans: Vec<DrawSpan>,
 }
 
 impl ExpandedSubChunk {
-    pub fn is_empty(&self) -> bool {
-        self.vertices.is_empty()
-    }
-
-    pub fn byte_len(&self) -> usize {
-        size_of_val(self.vertices.as_slice())
+    pub fn upload_data(&self) -> (VertexFormat, &[u8]) {
+        match &self.vertices {
+            Vertices::Cubes(v) => (VertexFormat::Cubes, bytemuck::cast_slice(v)),
+            Vertices::Detailed(v) => (VertexFormat::Detailed, bytemuck::cast_slice(v)),
+        }
     }
 }
 
-/// Groups quads by `(RenderPass, texture_shard)` so each sub-chunk uploads into a single VBO.
+/// Groups quads by pass and shard for one sub-chunk VBO upload.
 #[derive(Default)]
-pub(crate) struct SpanBuilder {
-    buckets: BTreeMap<(RenderPass, u16), Vec<TerrainVertex>>,
+pub(crate) struct SpanBuilder<V = TerrainVertex> {
+    buckets: BTreeMap<(RenderPass, u16), Vec<V>>,
 }
 
-impl SpanBuilder {
-    pub(crate) fn push_quad(&mut self, pass: RenderPass, shard: u16, quad: [TerrainVertex; 4]) {
+impl<V: Copy> SpanBuilder<V> {
+    pub(crate) fn push_quad(&mut self, pass: RenderPass, shard: u16, quad: [V; 4]) {
         self.buckets
             .entry((pass, shard))
             .or_default()
             .extend_from_slice(&quad);
     }
 
-    pub(crate) fn finish(self) -> ExpandedSubChunk {
+    fn finish(self) -> (Vec<V>, Vec<DrawSpan>) {
+        // Reuse the first bucket directly. A single-pass, single-shard mesh
+        // needs no second vertex allocation or bulk copy.
         let total_vertices: usize = self.buckets.values().map(Vec::len).sum();
-        let mut vertices = Vec::with_capacity(total_vertices);
+        let mut vertices = Vec::new();
         let mut spans = Vec::with_capacity(self.buckets.len());
         for ((pass, shard), bucket) in self.buckets {
-            if bucket.is_empty() {
-                continue;
-            }
             let first_quad = (vertices.len() / 4) as u32;
             let quad_count = (bucket.len() / 4) as u32;
-            vertices.extend_from_slice(&bucket);
+            if vertices.is_empty() {
+                vertices = bucket;
+                vertices.reserve_exact(total_vertices - vertices.len());
+            } else {
+                vertices.extend_from_slice(&bucket);
+            }
             spans.push(DrawSpan {
                 pass,
                 shard,
@@ -76,7 +83,7 @@ impl SpanBuilder {
                 quad_count,
             });
         }
-        ExpandedSubChunk { vertices, spans }
+        (vertices, spans)
     }
 }
 
@@ -94,7 +101,28 @@ pub fn expand_chunk_mesh(
         key.y.wrapping_mul(world::SUB_CHUNK_SIDE as i32),
         key.z.wrapping_mul(world::SUB_CHUNK_SIDE as i32),
     ];
-    let mut builder = SpanBuilder::default();
+    if mesh.model_draw_refs().is_empty()
+        && mesh.transparent_model_draw_refs().is_empty()
+        && mesh.liquid_quads().is_empty()
+    {
+        let mut builder = SpanBuilder::<CubeVertex>::default();
+        cubes::expand_cubes(
+            chunk_origin,
+            mesh,
+            assets,
+            atlas,
+            biome,
+            tints,
+            &mut builder,
+        );
+        let (vertices, spans) = builder.finish();
+        return ExpandedSubChunk {
+            vertices: Vertices::Cubes(vertices),
+            spans,
+        };
+    }
+
+    let mut builder = SpanBuilder::<TerrainVertex>::default();
     cubes::expand_cubes(
         chunk_origin,
         mesh,
@@ -122,7 +150,11 @@ pub fn expand_chunk_mesh(
         tints,
         &mut builder,
     );
-    builder.finish()
+    let (vertices, spans) = builder.finish();
+    ExpandedSubChunk {
+        vertices: Vertices::Detailed(vertices),
+        spans,
+    }
 }
 
 /// Converts a block-space float coordinate inside a sub-chunk into 1/256 fixed-point `i16`.

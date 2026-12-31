@@ -1,10 +1,10 @@
 //! CPU expansion of packed greedy cube quads matching `crates/render/src/chunk.wesl`.
 
+use super::SpanBuilder;
 use super::shading::{
     material_pass, material_texture, pack_light_shade, sample_biome_tint, vertex_flags,
 };
-use super::{SpanBuilder, pack_pos};
-use crate::gles::terrain::TerrainVertex;
+use crate::gles::terrain::CubeVertex;
 use crate::gles::textures::TextureAtlasPlan;
 use assets::{
     MATERIAL_FLAG_ISOTROPIC, ResolvedBiomeTints, RuntimeAssets, material_position_random,
@@ -14,14 +14,14 @@ use glam::Vec3;
 use meshing::{ChunkMesh, Face, PackedBiomeRecord, PackedQuadLighting};
 
 /// Expands all cube quads in `mesh` into vertex-buffer quads grouped by pass and texture shard.
-pub(super) fn expand_cubes(
+pub(super) fn expand_cubes<V: Copy + From<CubeVertex>>(
     chunk_origin: [i32; 3],
     mesh: &ChunkMesh,
     assets: &RuntimeAssets,
     atlas: &TextureAtlasPlan,
     biome: &PackedBiomeRecord,
     tints: &ResolvedBiomeTints,
-    out: &mut SpanBuilder,
+    out: &mut SpanBuilder<V>,
 ) {
     let quads = mesh.cube_quads();
     let lighting = mesh.cube_lighting();
@@ -29,8 +29,8 @@ pub(super) fn expand_cubes(
     for (index, quad) in quads.iter().enumerate() {
         let origin = quad.origin();
         let face = quad.face();
-        let width = f32::from(quad.width());
-        let height = f32::from(quad.height());
+        let width = quad.width();
+        let height = quad.height();
         let world_pos = [
             chunk_origin[0].wrapping_add(i32::from(origin[0])),
             chunk_origin[1].wrapping_add(i32::from(origin[1])),
@@ -59,23 +59,16 @@ pub(super) fn expand_cubes(
             .unwrap_or_else(PackedQuadLighting::default)
             .samples();
         let normal = face_normal(face);
-        let origin_f = Vec3::new(
-            f32::from(origin[0]),
-            f32::from(origin[1]),
-            f32::from(origin[2]),
-        );
-
         let vertices = std::array::from_fn(|corner| {
-            let local = quad_corner(face, corner as u32, origin_f, width, height);
-            let corner_pos = quad_position(face, local - origin_f);
-            let uv = greedy_uv(face, corner_pos, width, height, uv_flags);
-            TerrainVertex {
-                position: [pack_pos(local.x), pack_pos(local.y), pack_pos(local.z)],
+            let (position, tile) = quad_corner(face, corner, origin, width, height);
+            V::from(CubeVertex {
+                position,
+                padding: 0,
                 layer: resolved.local_layer,
-                uv,
+                uv: greedy_uv(face, tile, width, height, uv_flags),
                 tint,
                 light_shade: pack_light_shade(light_samples[corner], normal, material, vflags),
-            }
+            })
         });
         out.push_quad(pass, resolved.shard, vertices);
     }
@@ -92,33 +85,34 @@ fn face_normal(face: Face) -> Vec3 {
     }
 }
 
-fn quad_corner(face: Face, corner: u32, origin: Vec3, width: f32, height: f32) -> Vec3 {
-    let f = face as u32;
-    let reversed = f == 1 || f == 3 || f == 4;
+/// Return block coordinates and the unrotated tile corner in the face plane.
+fn quad_corner(
+    face: Face,
+    corner: usize,
+    [x, y, z]: [u8; 3],
+    width: u8,
+    height: u8,
+) -> ([u8; 3], [u8; 2]) {
+    let reversed = matches!(face, Face::PositiveX | Face::PositiveY | Face::NegativeZ);
     let u = if corner == 2 || corner == if reversed { 3 } else { 1 } {
         width
     } else {
-        0.0
+        0
     };
     let v = if corner == 2 || corner == if reversed { 1 } else { 3 } {
         height
     } else {
-        0.0
+        0
     };
-    let plane = (f & 1) as f32;
-    match f / 2 {
-        0 => origin + Vec3::new(plane, v, u),
-        1 => origin + Vec3::new(u, plane, v),
-        _ => origin + Vec3::new(u, v, plane),
-    }
-}
-
-fn quad_position(face: Face, offset: Vec3) -> [f32; 2] {
-    match (face as u32) / 2 {
-        0 => [offset.z, offset.y],
-        1 => [offset.x, offset.z],
-        _ => [offset.x, offset.y],
-    }
+    let position = match face {
+        Face::NegativeX => [x, y + v, z + u],
+        Face::PositiveX => [x + 1, y + v, z + u],
+        Face::NegativeY => [x + u, y, z + v],
+        Face::PositiveY => [x + u, y + 1, z + v],
+        Face::NegativeZ => [x + u, y + v, z],
+        Face::PositiveZ => [x + u, y + v, z + 1],
+    };
+    (position, [u, v])
 }
 
 fn material_uv_flags(flags: u32, position: [i32; 3]) -> u32 {
@@ -134,7 +128,7 @@ fn material_uv_flags(flags: u32, position: [i32; 3]) -> u32 {
     flags | packed
 }
 
-fn greedy_uv(face: Face, position: [f32; 2], width: f32, height: f32, flags: u32) -> [f32; 2] {
+fn greedy_uv(face: Face, position: [u8; 2], width: u8, height: u8, flags: u32) -> [u8; 2] {
     let mut uv = match face {
         Face::PositiveX | Face::NegativeZ => [width - position[0], height - position[1]],
         Face::PositiveY => position,
