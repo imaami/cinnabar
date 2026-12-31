@@ -223,6 +223,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (runErr error
 		}
 	}
 	cfg.configureTerrainFixture(&conf)
+	cfg.configureHillsGenerator(&conf)
 	cfg.configureOpaqueOverdraw(&conf)
 	if err := cfg.configureBlockGallery(&conf); err != nil {
 		if exps != nil {
@@ -318,6 +319,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (runErr error
 				handler.host = host
 			}
 			p.Handle(handler)
+			if cfg.starterKit {
+				giveStarterKit(p)
+			}
 			if host != nil {
 				host.PlayerJoined(p)
 			}

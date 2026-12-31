@@ -36,6 +36,8 @@ func registerChatCommands() {
 	cmd.Register(cmd.New("fixture_effect", "Gives you a lasting effect by ID: seconds (0 is infinite) and amplifier", nil, effectFixture{}))
 	cmd.Register(cmd.New("weather", "Sets the weather: clear, rain or thunder", nil, weatherSet{}))
 	cmd.Register(cmd.New("time", "Sets and freezes the time of day, or resumes the daylight cycle", nil, timeSetNamed{}, timeSetTicks{}, timeCycle{}))
+	cmd.Register(cmd.New("gamemode", "Switches your game mode between creative, survival and adventure", []string{"gm"}, gameModeCmd{}))
+	cmd.Register(cmd.New("setslot", "Places an item directly into hotbar slot 0..8", nil, setSlotCmd{}))
 }
 
 // weatherKind is the /weather argument.

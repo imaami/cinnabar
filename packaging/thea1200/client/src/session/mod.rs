@@ -2,6 +2,11 @@
 
 pub mod client;
 pub mod core_process;
+pub mod interact;
+mod interact_blocks;
+pub mod items;
+pub mod local_server;
+mod world_state;
 
 use glam::{Mat4, Vec3};
 

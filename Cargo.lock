@@ -2526,6 +2526,7 @@ dependencies = [
  "pack-runtime",
  "player-state",
  "protocol",
+ "protocol-ids",
  "render-api",
  "render-model",
  "resource-pack",

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Cross-compile and stage the THEA1200 ARM32 installable bundle (cinnabar-thea1200 + bedrock-core).
+# Cross-compile and stage the THEA1200 ARM32 installable bundle
+# (cinnabar-thea1200 + bedrock-core + bedrock-local-server).
 set -euo pipefail
 
 repo_root="$(CDPATH='' cd -P -- "$(dirname -- "$0")/../.." && pwd)"
@@ -44,6 +45,14 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
     "$GO_BIN" build -trimpath -ldflags "-s -w ${core_ldflags}" \
     -o "$OUT_DIR/bedrock-core" ./core/cmd/bedrock-core
 
+echo "Building static ARM32 bedrock-local-server (GOARCH=arm GOARM=7)..."
+(
+    cd "$repo_root/tools/localserver"
+    GOWORK=off CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
+        "$GO_BIN" build -trimpath -ldflags "-s -w" \
+        -o "$OUT_DIR/bedrock-local-server" .
+)
+
 export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-symbols}"
 
 if [[ "$ZIGBUILD" == "1" ]]; then
@@ -64,7 +73,7 @@ if [[ -z "$MAX_GLIBC" && "$ZIGBUILD" == "1" ]]; then
     MAX_GLIBC="$GLIBC_VERSION"
 fi
 if command -v readelf >/dev/null 2>&1; then
-    for bin in "$OUT_DIR/cinnabar-thea1200" "$OUT_DIR/bedrock-core"; do
+    for bin in "$OUT_DIR/cinnabar-thea1200" "$OUT_DIR/bedrock-core" "$OUT_DIR/bedrock-local-server"; do
         hdr="$(readelf -h "$bin")"
         if ! grep -q 'Class:[[:space:]]*ELF32' <<<"$hdr" || ! grep -q 'Machine:[[:space:]]*ARM' <<<"$hdr"; then
             echo "error: $bin is not an ELF32 ARM executable" >&2
@@ -92,8 +101,17 @@ fi
 stage_shared_resources "$OUT_DIR"
 
 # Opt-in only for local USB testing; CI/distributable artifacts never bundle Mojang game carriers.
-if [[ "$INCLUDE_LOCAL_CARRIERS" == "1" && -f "$repo_root/.local/assets/compiled/vanilla-v2259.mcbea" ]]; then
-    install -m 0644 "$repo_root/.local/assets/compiled/vanilla-v2259.mcbea" "$OUT_DIR/assets/vanilla-v2259.mcbea"
+if [[ "$INCLUDE_LOCAL_CARRIERS" == "1" ]]; then
+    for carrier in \
+        vanilla-v2259.mcbea \
+        vanilla-v1.mcbehud \
+        vanilla-v1.mcbeico \
+        vanilla-v1.mcbeatm \
+        vanilla-v1.mcbesnd; do
+        if [[ -f "$repo_root/.local/assets/compiled/$carrier" ]]; then
+            install -m 0644 "$repo_root/.local/assets/compiled/$carrier" "$OUT_DIR/assets/$carrier"
+        fi
+    done
 fi
 
 cat >"$OUT_DIR/run.sh" <<'EOF'
@@ -102,10 +120,9 @@ CDPATH='' cd -P -- "$(dirname -- "$0")" || exit 1
 if [ -z "${SDL_VIDEODRIVER:-}" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
     export SDL_VIDEODRIVER=malifb
 fi
-export GOMEMLIMIT="${GOMEMLIMIT:-96MiB}"
 exec ./cinnabar-thea1200 "$@"
 EOF
-chmod +x "$OUT_DIR/run.sh" "$OUT_DIR/cinnabar-thea1200" "$OUT_DIR/bedrock-core"
+chmod +x "$OUT_DIR/run.sh" "$OUT_DIR/cinnabar-thea1200" "$OUT_DIR/bedrock-core" "$OUT_DIR/bedrock-local-server"
 
 install -m 0755 packaging/thea1200/bench.sh "$OUT_DIR/bench.sh"
 cat >"$OUT_DIR/README.txt" <<EOF
@@ -115,19 +132,26 @@ Version: ${VERSION} (${COMMIT_SHORT})
 Extract cinnabar-thea1200/ beside Pandory/ on the USB drive. From the
 standalone Pandory Linux terminal outside XFCE, cd into that directory.
 
-  sh bench.sh                          Check and time radii 2, 3 and 5
-  sh run.sh --offline --smoke          Check two frames and exit
-  sh run.sh --offline                  Explore terrain with WASD or a gamepad
-  sh run.sh --address 192.0.2.1:19132  Replace the example with your server
+  sh run.sh                             Play a saved local Creative hills world (no Wi-Fi needed)
+  sh run.sh --game-mode survival        Play a saved local Survival world
+  sh run.sh --world ./worlds/myworld    Use a named world save directory
+  sh run.sh --address 192.0.2.1:19132   Join a Bedrock server on your LAN/network
+  sh run.sh --offline                   Explore synthetic terrain without starting a server
+  sh bench.sh                           Check and time terrain radii 2, 3 and 5
 
-The benchmark writes CINNABAR-0.txt or the next unused number. It checks
-the actual terrain renderer with synthetic data. GPU identity, memory,
-frame time and swap time are recorded. The smoke check runs before timing.
+Controls (keyboard + mouse, or USB gamepad):
+  WASD / Left Stick         Move        Space / A (double-tap)  Jump / Fly
+  Mouse / Right Stick       Look        Left Click / RT         Break / Attack
+  Right Click / LT          Place/Use   1-9 / Wheel / LB-RB     Hotbar slot
+  E / Select / Y            Block Menu  Esc / Start             Game Menu (Mode/Time/Quit)
+  Q                         Drop item   F3                      FPS / coordinates overlay
 
-The live client is experimental. It lacks actors, HUD, interaction and
-audio. This build ships no Mojang game assets. To use full vanilla
-textures, run 'make assets' on a desktop checkout and copy the resulting
-.local/assets/compiled/vanilla-v2259.mcbea to assets/ beside run.sh.
+This bundle ships no Mojang game assets. For full vanilla textures,
+sky, item icons, HUD sprites and audio, run 'make assets' on a desktop
+checkout and copy these files from .local/assets/compiled/ into assets/
+beside run.sh:
+  vanilla-v2259.mcbea   vanilla-v1.mcbehud   vanilla-v1.mcbeico
+  vanilla-v1.mcbeatm    vanilla-v1.mcbesnd
 EOF
 
 mkdir -p -- "$DEST_DIR"

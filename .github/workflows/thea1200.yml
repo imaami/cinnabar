@@ -11,6 +11,7 @@ on:
     paths:
       - packaging/thea1200/**
       - tools/thea1200/**
+      - tools/localserver/**
       - .github/workflows/thea1200.yml
   workflow_dispatch:
     inputs:
@@ -66,9 +67,10 @@ jobs:
           "$RUNNER_TEMP/zigbuild/bin/cargo-zigbuild" --version
           "$RUNNER_TEMP/zigbuild/bin/python-zig" version
 
-      - name: Run THEA1200 unit and runner tests
+      - name: Run THEA1200 unit, localserver, and runner tests
         run: |
           cargo test --locked -p cinnabar-thea1200 -p thea1200
+          (cd tools/localserver && GOWORK=off go vet ./... && GOWORK=off go test -run 'TestHillsGenerator|TestTerrainFixture' .)
           sh tools/thea1200/tests/runner.sh
 
       - name: Build and pack the ARM32 USB bundle
@@ -76,14 +78,22 @@ jobs:
           THEA1200_ARCHIVE_DIR="$RUNNER_TEMP/dist" \
             bash packaging/thea1200/build-armhf.sh
 
-      - name: Check consecutive GLES frames and packaged ARM core startup
+      - name: Check GLES frames, local-world join, and packaged ARM binaries
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             qemu-user xvfb xauth libsdl2-2.0-0 libegl1 libgles2 libgl1-mesa-dri
           cargo build --locked -p cinnabar-thea1200
+          go build -o "$RUNNER_TEMP/bedrock-core-host" ./core/cmd/bedrock-core
+          (cd tools/localserver && GOWORK=off go build -o "$RUNNER_TEMP/bedrock-local-server-host" .)
           LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=x11 SDL_VIDEODRIVER=x11 xvfb-run -a \
             target/debug/cinnabar-thea1200 --offline --smoke
+          LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=x11 SDL_VIDEODRIVER=x11 xvfb-run -a \
+            timeout 60 target/debug/cinnabar-thea1200 \
+            --world "$RUNNER_TEMP/smoke-world" \
+            --core "$RUNNER_TEMP/bedrock-core-host" \
+            --server "$RUNNER_TEMP/bedrock-local-server-host" \
+            --smoke
           export THEA1200_TEST_CORE="$RUNNER_TEMP/run-arm-core"
           printf '#!/bin/sh\nexec qemu-arm "%s" "$@"\n' \
             "$PWD/.local/dist/thea1200-armhf/bedrock-core" > "$THEA1200_TEST_CORE"

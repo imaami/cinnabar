@@ -5,9 +5,12 @@
     reason = "CLI entry prints help, GPU/RAM diagnostics and fatal startup errors on the console"
 )]
 
+mod audio;
 mod cli;
 mod gles;
+mod hud;
 mod input;
+mod menu;
 mod mesh_expand;
 mod offline;
 mod sdl;
@@ -22,6 +25,7 @@ use gles::textures::GpuTerrainTextures;
 use render_model::LightmapInputs;
 use session::client::{LiveSessionConfig, run_live};
 use session::core_process::{CoreConnection, OwnedCore};
+use session::local_server::OwnedLocalServer;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -63,11 +67,12 @@ fn run(args: ClientArgs) -> Result<()> {
     let gl = window.gl();
     let gpu = gles::probe_gpu(&gl).map_err(|e| anyhow::anyhow!("GLES probe failed: {e}"))?;
     println!(
-        "video={} drawable={}x{} swap_interval={} vendor={} renderer={} version={}",
+        "video={} drawable={}x{} swap_interval={} audio={} vendor={} renderer={} version={}",
         window.driver,
         window.size[0],
         window.size[1],
         window.swap_interval,
+        window.has_audio(),
         gpu.vendor,
         gpu.renderer,
         gpu.version
@@ -132,6 +137,34 @@ fn run(args: ClientArgs) -> Result<()> {
                 args.mode,
             )
         }
+        RunTarget::LocalWorld(opts) => {
+            let server = OwnedLocalServer::spawn(&opts)?;
+            let address = server.address().to_owned();
+            println!(
+                "local world ready: dir={} addr={} mode={}",
+                server.world_dir().display(),
+                address,
+                opts.game_mode.as_flag()
+            );
+            let core = OwnedCore::spawn_for_address(args.core.as_deref(), &address, None)?;
+            run_live(
+                &mut window,
+                &gl,
+                &pipeline,
+                &textures,
+                &mut renderer,
+                runtime_assets,
+                CoreConnection::Owned(core),
+                LiveSessionConfig {
+                    display_name: args.display_name,
+                    server_address: address,
+                    render_distance: args.render_distance,
+                    assets_dir,
+                    smoke: args.mode == RunMode::Smoke,
+                    local_server: Some(server),
+                },
+            )
+        }
         RunTarget::Address(address) => {
             let core = OwnedCore::spawn_for_address(
                 args.core.as_deref(),
@@ -152,6 +185,7 @@ fn run(args: ClientArgs) -> Result<()> {
                     render_distance: args.render_distance,
                     assets_dir,
                     smoke: args.mode == RunMode::Smoke,
+                    local_server: None,
                 },
             )
         }
@@ -165,10 +199,11 @@ fn run(args: ClientArgs) -> Result<()> {
             CoreConnection::External(dir),
             LiveSessionConfig {
                 display_name: args.display_name,
-                server_address: String::new(),
+                server_address: String::from("127.0.0.1:19132"),
                 render_distance: args.render_distance,
                 assets_dir,
                 smoke: args.mode == RunMode::Smoke,
+                local_server: None,
             },
         ),
     };
@@ -179,72 +214,45 @@ fn run(args: ClientArgs) -> Result<()> {
     outcome
 }
 
-/// Loads compiled world assets if explicitly supplied or present on disk; falls back to an
-/// original procedural palette in `--offline` mode or diagnostic assets when carriers are absent.
+/// Loads compiled world assets (`vanilla-v2259.mcbea`) when present, or diagnostic assets otherwise.
 fn load_world_assets(args: &ClientArgs) -> Result<(Arc<RuntimeAssets>, Option<PathBuf>)> {
     if let Some(path) = &args.assets {
-        let loaded = load_verified_world_carrier(path)?;
-        return Ok((loaded, path.parent().map(Path::to_path_buf)));
+        let assets = decode_world_carrier(path)?;
+        return Ok((Arc::new(assets), path.parent().map(Path::to_path_buf)));
     }
     if args.target == RunTarget::Offline {
         return Ok((Arc::new(offline::offline_assets()?), None));
     }
-    let default_path = find_default_world_carrier();
-    if let Some(path) = default_path {
-        let loaded = load_verified_world_carrier(&path)?;
-        return Ok((loaded, path.parent().map(Path::to_path_buf)));
-    }
-    println!(
-        "notice: compiled world carrier `{}` not found; using diagnostic textures (run `make assets` to build carriers)",
-        assets::carriers::WORLD.output
-    );
-    Ok((Arc::new(RuntimeAssets::registry_only()), None))
-}
 
-fn find_default_world_carrier() -> Option<PathBuf> {
-    if let Some(env_path) = std::env::var_os(assets::carriers::startup::ASSET_PATH_ENVIRONMENT) {
-        let candidate = PathBuf::from(env_path);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
+    let filename = assets::carriers::WORLD.output;
+    let mut dir_candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
     {
-        for rel in [
-            Path::new("assets").join(assets::carriers::WORLD.output),
-            PathBuf::from(assets::carriers::WORLD.output),
-        ] {
-            let candidate = parent.join(rel);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
+        dir_candidates.push(parent.join("assets"));
+        dir_candidates.push(parent.to_path_buf());
+    }
+    dir_candidates.push(PathBuf::from(assets::carriers::COMPILED_DIR));
+    dir_candidates.push(PathBuf::from("assets"));
+
+    for dir in &dir_candidates {
+        let carrier = dir.join(filename);
+        if carrier.is_file() {
+            println!("loading compiled world assets from {}", carrier.display());
+            let assets = decode_world_carrier(&carrier)?;
+            return Ok((Arc::new(assets), Some(dir.clone())));
         }
     }
-    let checkout =
-        PathBuf::from(assets::carriers::COMPILED_DIR).join(assets::carriers::WORLD.output);
-    checkout.is_file().then_some(checkout)
+    let fallback_dir = dir_candidates.into_iter().find(|d| d.is_dir());
+    println!(
+        "note: `{filename}` not found; using diagnostic textures (run `make assets` on a PC and copy compiled carriers into `assets/` for full Minecraft artwork)"
+    );
+    Ok((Arc::new(RuntimeAssets::diagnostic()), fallback_dir))
 }
 
-fn load_verified_world_carrier(path: &Path) -> Result<Arc<RuntimeAssets>> {
-    let bytes = std::fs::read(path).with_context(|| {
-        format!(
-            "read world carrier {} (run `make assets` to rebuild)",
-            path.display()
-        )
-    })?;
-    let runtime = RuntimeAssets::decode(&bytes).with_context(|| {
-        format!(
-            "decode world carrier {} (run `make assets` to rebuild)",
-            path.display()
-        )
-    })?;
-    let expected = assets::pinned_world_provenance();
-    if runtime.provenance().block_registry_sha256 != expected.block_registry_sha256 {
-        anyhow::bail!(
-            "world carrier {} does not match pinned block registry; run `make assets` to rebuild",
-            path.display()
-        );
-    }
-    Ok(Arc::new(runtime))
+fn decode_world_carrier(path: &Path) -> Result<RuntimeAssets> {
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("read world assets carrier {}", path.display()))?;
+    RuntimeAssets::decode(&bytes)
+        .map_err(|e| anyhow::anyhow!("decode world assets {}: {e}", path.display()))
 }

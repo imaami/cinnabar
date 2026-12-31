@@ -11,13 +11,21 @@ pub const MAX_THEA1200_RENDER_DISTANCE_CHUNKS: u8 = 12;
 pub const HELP: &str = "\
 Usage: cinnabar-thea1200 [OPTIONS]
 
+Default mode launches a persistent local Minecraft world (no Wi-Fi required) using the sibling
+bedrock-local-server and bedrock-core binaries. Pass --address to join a remote/LAN server, or
+--offline to run the standalone terrain graphics test.
+
 Options:
+  --world <DIR>                 World save directory for local play (default: ./worlds/default)
+  --game-mode <MODE>            Local world mode: creative (default) or survival
+  --flat                        Use a flat generator instead of wooded hills for a new local world
+  --server <PATH>               Path to bedrock-local-server executable (default: sibling binary)
   --address <HOST[:PORT]>       Connect to a Bedrock server via bedrock-core
   --socket-dir <DIR>            Connect to an already running bedrock-core socket directory
   --core <PATH>                 Path to the bedrock-core executable (default: sibling binary)
   --auth-cache <PATH>           Path to the Xbox/Microsoft auth cache file
   --assets <PATH>               Path to compiled world assets carrier (vanilla-v2259.mcbea)
-  --name <NAME>                 Player display name for offline/unauthenticated joins
+  --name <NAME>                 Player display name for local/offline joins (default: Player)
   --render-distance <CHUNKS>    View radius in chunks (default: 5, range: 2..=12)
   --offline                     Run the offline meshed-terrain demo without a server
   --smoke                       Check two offline frames or the first live terrain draw and exit
@@ -27,8 +35,32 @@ Options:
   -h, --help                    Show this help message
 ";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalGameMode {
+    Creative,
+    Survival,
+}
+
+impl LocalGameMode {
+    pub const fn as_flag(self) -> &'static str {
+        match self {
+            Self::Creative => "creative",
+            Self::Survival => "survival",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalWorldOptions {
+    pub world_dir: Option<PathBuf>,
+    pub server: Option<PathBuf>,
+    pub game_mode: LocalGameMode,
+    pub flat: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunTarget {
+    LocalWorld(LocalWorldOptions),
     Address(String),
     SocketDir(PathBuf),
     Offline,
@@ -69,10 +101,15 @@ impl ClientArgs {
         let mut address: Option<String> = None;
         let mut socket_dir: Option<PathBuf> = None;
         let mut offline = false;
+        let mut world_dir: Option<PathBuf> = None;
+        let mut server: Option<PathBuf> = None;
+        let mut game_mode = LocalGameMode::Creative;
+        let mut flat = false;
+        let mut local_flag_set = false;
         let mut core: Option<PathBuf> = None;
         let mut auth_cache: Option<PathBuf> = None;
         let mut assets: Option<PathBuf> = None;
-        let mut display_name = String::from("THEA1200");
+        let mut display_name = String::from("Player");
         let mut render_distance = DEFAULT_RENDER_DISTANCE_CHUNKS;
         let mut smoke = false;
         let mut benchmark = false;
@@ -92,6 +129,33 @@ impl ClientArgs {
             };
             match flag {
                 "-h" | "--help" => return Ok(ParseOutcome::Help),
+                "--world" => {
+                    world_dir = Some(PathBuf::from(next_value(flag, &mut iter)?));
+                    local_flag_set = true;
+                }
+                "--server" => {
+                    server = Some(PathBuf::from(next_value(flag, &mut iter)?));
+                    local_flag_set = true;
+                }
+                "--game-mode" => {
+                    let value = next_value(flag, &mut iter)?
+                        .into_string()
+                        .map_err(|_| "--game-mode must be valid UTF-8".to_owned())?;
+                    game_mode = match value.to_ascii_lowercase().as_str() {
+                        "creative" => LocalGameMode::Creative,
+                        "survival" => LocalGameMode::Survival,
+                        other => {
+                            return Err(format!(
+                                "invalid --game-mode: {other} (expected creative or survival)"
+                            ));
+                        }
+                    };
+                    local_flag_set = true;
+                }
+                "--flat" => {
+                    flat = true;
+                    local_flag_set = true;
+                }
                 "--address" => {
                     let value = next_value(flag, &mut iter)?
                         .into_string()
@@ -169,16 +233,27 @@ impl ClientArgs {
 
         let selected = usize::from(address.is_some())
             + usize::from(socket_dir.is_some())
-            + usize::from(offline);
+            + usize::from(offline)
+            + usize::from(local_flag_set);
         if selected > 1 {
-            return Err("specify at most one of --address, --socket-dir or --offline".to_owned());
+            return Err(
+                "specify at most one of local world options, --address, --socket-dir or --offline"
+                    .to_owned(),
+            );
         }
         let target = if let Some(address) = address {
             RunTarget::Address(address)
         } else if let Some(dir) = socket_dir {
             RunTarget::SocketDir(dir)
-        } else {
+        } else if offline || benchmark {
             RunTarget::Offline
+        } else {
+            RunTarget::LocalWorld(LocalWorldOptions {
+                world_dir,
+                server,
+                game_mode,
+                flat,
+            })
         };
         let mode = if benchmark {
             if target != RunTarget::Offline || smoke {
@@ -212,11 +287,19 @@ mod tests {
     }
 
     #[test]
-    fn defaults_to_offline_at_low_memory_render_distance() {
+    fn defaults_to_local_creative_world_at_low_memory_render_distance() {
         let ParseOutcome::Run(args) = parse("").expect("empty args") else {
             panic!("expected run");
         };
-        assert_eq!(args.target, RunTarget::Offline);
+        assert_eq!(
+            args.target,
+            RunTarget::LocalWorld(LocalWorldOptions {
+                world_dir: None,
+                server: None,
+                game_mode: LocalGameMode::Creative,
+                flat: false,
+            })
+        );
         assert_eq!(args.render_distance, DEFAULT_RENDER_DISTANCE_CHUNKS);
         assert_eq!(args.size, [1280, 720]);
         assert_eq!(args.mode, RunMode::Interactive);
@@ -246,6 +329,7 @@ mod tests {
 
         assert!(parse("--address 127.0.0.1 --offline").is_err());
         assert!(parse("--socket-dir /tmp/sock --offline").is_err());
+        assert!(parse("--game-mode survival --address 127.0.0.1").is_err());
         assert!(parse("--render-distance 1").is_err());
         assert!(parse("--render-distance 32").is_err());
         assert_eq!(parse("--help"), Ok(ParseOutcome::Help));

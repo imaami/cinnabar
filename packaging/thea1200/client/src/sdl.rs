@@ -10,11 +10,16 @@ use std::ptr;
 
 type Handle = *mut c_void;
 
+const SDL_INIT_AUDIO: u32 = 0x0000_0010;
 const SDL_INIT_VIDEO: u32 = 0x0000_0020;
 const SDL_INIT_GAMECONTROLLER: u32 = 0x0000_2000;
 const SDL_WINDOW_OPENGL: u32 = 0x0000_0002;
 const SDL_WINDOW_RESIZABLE: u32 = 0x0000_0020;
 const SDL_WINDOWPOS_CENTERED: i32 = 0x2fff_0000;
+const AUDIO_S16LSB: u16 = 0x8010;
+
+/// Output sample rate used when queuing stereo PCM16 audio to SDL2.
+pub const AUDIO_SAMPLE_RATE: u32 = 44_100;
 
 const SDL_GL_DOUBLEBUFFER: i32 = 5;
 const SDL_GL_DEPTH_SIZE: i32 = 6;
@@ -30,6 +35,7 @@ const SDL_KEYUP: u32 = 0x301;
 const SDL_MOUSEMOTION: u32 = 0x400;
 const SDL_MOUSEBUTTONDOWN: u32 = 0x401;
 const SDL_MOUSEBUTTONUP: u32 = 0x402;
+const SDL_MOUSEWHEEL: u32 = 0x403;
 const SDL_CONTROLLERAXISMOTION: u32 = 0x650;
 const SDL_CONTROLLERBUTTONDOWN: u32 = 0x651;
 const SDL_CONTROLLERBUTTONUP: u32 = 0x652;
@@ -48,6 +54,7 @@ union RawSdlEvent {
     key: SdlKeyboardEvent,
     motion: SdlMouseMotionEvent,
     button: SdlMouseButtonEvent,
+    wheel: SdlMouseWheelEvent,
     controller_axis: SdlControllerAxisEvent,
     controller_button: SdlControllerButtonEvent,
     controller_device: SdlControllerDeviceEvent,
@@ -118,6 +125,32 @@ struct SdlMouseButtonEvent {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+struct SdlMouseWheelEvent {
+    kind: u32,
+    timestamp: u32,
+    window_id: u32,
+    which: u32,
+    x: i32,
+    y: i32,
+    direction: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SdlAudioSpec {
+    freq: i32,
+    format: u16,
+    channels: u8,
+    silence: u8,
+    samples: u16,
+    padding: u16,
+    size: u32,
+    callback: *const c_void,
+    userdata: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 struct SdlControllerAxisEvent {
     kind: u32,
     timestamp: u32,
@@ -176,6 +209,7 @@ macro_rules! sdl_api {
 sdl_api! {
     SDL_SetHint(*const c_char, *const c_char) -> i32;
     SDL_Init(u32) -> i32;
+    SDL_InitSubSystem(u32) -> i32;
     SDL_Quit() -> ();
     SDL_GetError() -> *const c_char;
     SDL_GetNumVideoDrivers() -> i32;
@@ -193,12 +227,18 @@ sdl_api! {
     SDL_GL_SwapWindow(Handle) -> ();
     SDL_PollEvent(*mut RawSdlEvent) -> i32;
     SDL_SetRelativeMouseMode(i32) -> i32;
+    SDL_ShowCursor(i32) -> i32;
     SDL_NumJoysticks() -> i32;
     SDL_IsGameController(i32) -> i32;
     SDL_GameControllerOpen(i32) -> Handle;
     SDL_GameControllerClose(Handle) -> ();
     SDL_GameControllerGetJoystick(Handle) -> Handle;
     SDL_JoystickInstanceID(Handle) -> i32;
+    SDL_OpenAudioDevice(*const c_char, i32, *const SdlAudioSpec, *mut SdlAudioSpec, i32) -> u32;
+    SDL_PauseAudioDevice(u32, i32) -> ();
+    SDL_QueueAudio(u32, *const c_void, u32) -> i32;
+    SDL_GetQueuedAudioSize(u32) -> u32;
+    SDL_CloseAudioDevice(u32) -> ();
 }
 
 /// Decoded SDL2 input and window lifecycle events consumed by the main loop.
@@ -212,12 +252,19 @@ pub enum SdlEvent {
         repeat: bool,
     },
     MouseMotion {
+        x: f32,
+        y: f32,
         dx: f32,
         dy: f32,
     },
     MouseButton {
         button: u8,
         pressed: bool,
+        x: f32,
+        y: f32,
+    },
+    MouseWheel {
+        dy: i32,
     },
     ControllerAdded {
         instance_id: i32,
@@ -254,6 +301,7 @@ pub struct Window {
     api: Api,
     handle: Handle,
     context: Handle,
+    audio_device: u32,
     controllers: HashMap<i32, Handle>,
     pub driver: String,
     pub size: [i32; 2],
@@ -268,6 +316,7 @@ impl Window {
             api,
             handle: ptr::null_mut(),
             context: ptr::null_mut(),
+            audio_device: 0,
             controllers: HashMap::new(),
             driver: String::new(),
             size: [0, 0],
@@ -355,8 +404,65 @@ impl Window {
             let _ = (s.SDL_GL_SetSwapInterval)(1);
             window.swap_interval = (s.SDL_GL_GetSwapInterval)();
             window.open_connected_controllers();
+            window.try_open_audio();
         }
         Ok(window)
+    }
+
+    /// Returns whether an SDL2 stereo PCM16 audio playback device was opened.
+    pub fn has_audio(&self) -> bool {
+        self.audio_device != 0
+    }
+
+    /// Bytes currently queued in SDL2's audio playback ring.
+    pub fn queued_audio_bytes(&self) -> u32 {
+        if self.audio_device == 0 {
+            return 0;
+        }
+        // SAFETY: `self.audio_device` is a live SDL2 playback device opened on this thread.
+        unsafe { (self.api.SDL_GetQueuedAudioSize)(self.audio_device) }
+    }
+
+    /// Appends interleaved stereo `i16` samples (44.1 kHz) to SDL2's audio playback queue.
+    pub fn queue_audio(&self, stereo_pcm16: &[i16]) {
+        if self.audio_device == 0 || stereo_pcm16.is_empty() {
+            return;
+        }
+        let bytes = bytemuck::cast_slice::<i16, u8>(stereo_pcm16);
+        let Ok(len) = u32::try_from(bytes.len()) else {
+            return;
+        };
+        // SAFETY: `bytes` is valid for `len` bytes during the synchronous copy inside SDL2.
+        unsafe {
+            let _ = (self.api.SDL_QueueAudio)(self.audio_device, bytes.as_ptr().cast(), len);
+        }
+    }
+
+    /// SAFETY: caller holds initialized SDL2 library on the main thread.
+    unsafe fn try_open_audio(&mut self) {
+        // SAFETY: best-effort audio initialization; failure leaves `audio_device = 0`.
+        unsafe {
+            if (self.api.SDL_InitSubSystem)(SDL_INIT_AUDIO) != 0 {
+                return;
+            }
+            let desired = SdlAudioSpec {
+                freq: AUDIO_SAMPLE_RATE as i32,
+                format: AUDIO_S16LSB,
+                channels: 2,
+                silence: 0,
+                samples: 1024,
+                padding: 0,
+                size: 0,
+                callback: ptr::null(),
+                userdata: ptr::null_mut(),
+            };
+            let mut obtained = desired;
+            let dev = (self.api.SDL_OpenAudioDevice)(ptr::null(), 0, &desired, &mut obtained, 0);
+            if dev != 0 {
+                (self.api.SDL_PauseAudioDevice)(dev, 0);
+                self.audio_device = dev;
+            }
+        }
     }
 
     /// Creates a `glow` GLES dispatch table backed by this current context.
@@ -374,6 +480,7 @@ impl Window {
         // SAFETY: SDL video subsystem is initialized on the calling main thread.
         unsafe {
             let _ = (self.api.SDL_SetRelativeMouseMode)(i32::from(enabled));
+            let _ = (self.api.SDL_ShowCursor)(i32::from(!enabled));
         }
     }
 
@@ -415,13 +522,24 @@ impl Window {
                         }
                     }
                     SDL_MOUSEMOTION => out.push(SdlEvent::MouseMotion {
+                        x: raw.motion.x as f32,
+                        y: raw.motion.y as f32,
                         dx: raw.motion.xrel as f32,
                         dy: raw.motion.yrel as f32,
                     }),
                     SDL_MOUSEBUTTONDOWN | SDL_MOUSEBUTTONUP => out.push(SdlEvent::MouseButton {
                         button: raw.button.button,
                         pressed: raw.kind == SDL_MOUSEBUTTONDOWN,
+                        x: raw.button.x as f32,
+                        y: raw.button.y as f32,
                     }),
+                    SDL_MOUSEWHEEL => {
+                        let sign = if raw.wheel.direction == 1 { -1 } else { 1 };
+                        let dy = raw.wheel.y.saturating_mul(sign);
+                        if dy != 0 {
+                            out.push(SdlEvent::MouseWheel { dy });
+                        }
+                    }
                     SDL_CONTROLLERDEVICEADDED => {
                         if let Some(instance_id) = self.open_controller(raw.controller_device.which)
                         {
@@ -504,6 +622,9 @@ impl Drop for Window {
         // SAFETY: each live handle belongs exclusively to this `Window` and is freed once.
         unsafe {
             let _ = (self.api.SDL_SetRelativeMouseMode)(0);
+            if self.audio_device != 0 {
+                (self.api.SDL_CloseAudioDevice)(self.audio_device);
+            }
             for (_, controller) in self.controllers.drain() {
                 (self.api.SDL_GameControllerClose)(controller);
             }

@@ -19,22 +19,27 @@ confirmed:
 
 `cinnabar-thea1200` reuses Cinnabar's Bevy-free domain crates (`client-session`, `chunk-pipeline`,
 `meshing`, `client-world`, `gameplay`, `sim`, `player-state`, `inventory`, `assets`,
-`render-model`, `semantic-input`, `protocol`, `bridge`) and the pure-Go ARM32 `bedrock-core`
-binary, paired with a native GLES 3.0 terrain renderer that expands packed chunks into compact
-16-byte vertices for cube-only sub-chunks. Sub-chunks with models or liquids keep their 24-byte
-vertices for fractional positions and UVs. Texture array pages split at `GL_MAX_ARRAY_TEXTURE_LAYERS`.
+`render-model`, `semantic-input`, `protocol`, `protocol-ids`, `bridge`) alongside static pure-Go
+ARM32 `bedrock-core` and `bedrock-local-server` binaries. Its native GLES 3.0 renderer draws the
+sky dome, sun/moon/stars, drifting clouds, terrain chunks (16-byte cube vertices and 24-byte
+model/liquid vertices with `GL_MAX_ARRAY_TEXTURE_LAYERS` sharding), block selection outlines,
+mining cracks, dropped items, remote actors, first-person held blocks/arm, 2D HUD, pause menu and
+paginated Creative Block Picker, with queued SDL2 stereo audio.
 
 ## Run locally on desktop Linux
 
 ```sh
+# Play a persistent local Creative hills world (requires bedrock-core & bedrock-local-server):
+cargo run --locked -p cinnabar-thea1200 -- --core ./bedrock-core --server ./bedrock-local-server
+
 # Offline check (two readbacks, with stale depth forced between frames):
 cargo run --locked -p cinnabar-thea1200 -- --offline --smoke
 
 # Interactive offline fly-around (WASD + mouse/gamepad, Escape to release/quit):
 cargo run --locked -p cinnabar-thea1200 -- --offline
 
-# Connect to a Bedrock server (requires sibling bedrock-core and compiled assets):
-cargo run --locked -p cinnabar-thea1200 -- --address 127.0.0.1:19132 --render-distance 5
+# Connect to a remote or LAN Bedrock server:
+cargo run --locked -p cinnabar-thea1200 -- --address 192.0.2.1:19132 --render-distance 5
 ```
 
 ## Build the ARM32 USB bundle
@@ -56,7 +61,8 @@ Archives use a clean staging directory. The output folder is updated in place, s
 local-only assets and diagnostic logs stay there. Distribute the generated archives.
 
 Set `THEA1200_INCLUDE_LOCAL_CARRIERS=1` for local USB builds if you have already compiled
-`.local/assets/compiled/vanilla-v2259.mcbea` with `make assets` and want it copied into `assets/`.
+`.local/assets/compiled/` with `make assets` and want the vanilla block, HUD, icon, atmosphere and
+sound carriers copied into `assets/`.
 
 ## Install and run on THEA1200
 
@@ -64,20 +70,26 @@ Extract `cinnabar-thea1200/` onto a writable USB drive beside `Pandory/`, open t
 Linux terminal (outside XFCE), and run:
 
 ```sh
-sh bench.sh
-sh run.sh --offline --smoke
-sh run.sh --offline --benchmark
-sh run.sh --offline
-sh run.sh --address 192.0.2.1:19132
+sh run.sh                             # Play a saved local Creative hills world (no Wi-Fi needed)
+sh run.sh --game-mode survival        # Play a saved local Survival world
+sh run.sh --address 192.0.2.1:19132   # Join a Bedrock server on your LAN/network
+sh run.sh --offline                   # Synthetic offline fly-around
+sh bench.sh                           # Check and time radii 2, 3 and 5
 ```
 
-`sh bench.sh` runs the offline checks at radii 2, 3 and 5 and writes `CINNABAR-0.txt` or the
-next available number. Use your own server address in the last command. The offline benchmark first verifies two
-frames. It then sweeps the camera for 150 frames through the client renderer, recording total
-frame and SDL swap durations separately. Both timings are CPU wall time and include driver
-waits. No per-frame readbacks run during timing. The offline world has a five-chunk radius
-limit and excludes networking, physics and live terrain streaming.
+Running `sh run.sh` with no arguments starts a loopback `bedrock-local-server` (`-generator hills
+-starter-kit`, saved in `./worlds/default`) and `bedrock-core` with low-memory Go caps
+(`GOMEMLIMIT=80MiB` for the server, `64MiB` for core on `< 1.5 GiB` RAM hosts). Press `E` (or
+gamepad `Select`/`Y`) for the server-driven Creative Block Picker, `Esc` (or `Start`) for the Game
+Menu (switch Creative/Survival, change time of day, Save and Quit), and `F3` for the debug overlay.
 
-`assets/block-physics-v2259.bin` is included in the bundle for exact collision geometry. To use
-full vanilla textures on live servers, copy `vanilla-v2259.mcbea` (compiled on a desktop checkout
-via `make assets`) into `assets/`.
+`assets/block-physics-v2259.bin` is included in the bundle for exact collision geometry. For full
+vanilla textures, sky, item icons, HUD sprites and sound effects, run `make assets` on a desktop
+Linux PC and copy these compiled files from `.local/assets/compiled/` into `assets/` beside
+`run.sh`:
+
+- `vanilla-v2259.mcbea` (block/terrain textures)
+- `vanilla-v1.mcbehud` (HUD hearts, hunger, armor, hotbar)
+- `vanilla-v1.mcbeico` (item & block icons)
+- `vanilla-v1.mcbeatm` (sun, moon, clouds)
+- `vanilla-v1.mcbesnd` (sound bank)

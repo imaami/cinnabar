@@ -23,6 +23,7 @@ meshing = { path = "../../../crates/meshing" }
 pack-runtime = { path = "../../../crates/pack-runtime" }
 player-state = { path = "../../../crates/player-state" }
 protocol = { path = "../../../crates/protocol" }
+protocol-ids = { path = "../../../crates/protocol-ids" }
 render-api = { path = "../../../crates/render-api" }
 render-model = { path = "../../../crates/render-model" }
 resource-pack = { path = "../../../crates/resource-pack" }

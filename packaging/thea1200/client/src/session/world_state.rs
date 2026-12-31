@@ -1,0 +1,900 @@
+//! Active Bedrock world state: ingress routing, 20 Hz vanilla simulation and interaction ticks.
+
+use crate::audio::SoundEffect;
+use crate::gles::textures::GpuTerrainTextures;
+use crate::mesh_expand::expand_chunk_mesh;
+use crate::session::interact::{InteractionCue, InteractionState, PackDestroy, TickScene};
+use crate::session::items::PlayerItems;
+use crate::world_renderer::WorldRenderer;
+use anyhow::{Context, Result, bail, ensure};
+use assets::{NetworkIdMode, RuntimeAssets};
+use chunk_pipeline::{WorldMeshChange, WorldStream};
+use client_session::{NetworkHandle, PacketSendError, WorldIngress};
+use client_world::{CommittedControlEvent, DimensionTransfer};
+use gameplay::{
+    movement::{
+        LocalMovementEffectTimeline, LocalMovementSpeedAuthority, LocalPhysicsController,
+        LocomotionState, MovementSendError, MovementTicker, PhysicsAuthorityGate, PhysicsFrameHold,
+        PhysicsFrameInput, PhysicsTickEvidenceContext, bootstrap::StartGamePhysics,
+        flush_player_auth_inputs_guarded, local_facts, send_movement_prediction_sync_for_actor,
+    },
+    respawn::RespawnLifecycle,
+};
+use glam::Vec3;
+use player_state::PlayerState;
+use protocol::{PlayerInputMode, WorldEvent};
+use semantic_input::{Action, ActionSnapshot, HOTBAR_DIGIT_ACTIONS};
+use simulation_clock::TICK_DURATION;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const MAX_MESH_UPLOADS_PER_FRAME: usize = 8;
+const SUB_CHUNK_REQUEST_BUDGET: usize = 8;
+const SUB_CHUNK_PACKETS_PER_FRAME: usize = 4;
+
+/// Bootstrap inputs forwarded from `NetworkControlEvent::Bootstrap`.
+pub struct BootstrapParams {
+    pub session_generation: simulation_clock::identity::SessionGeneration,
+    pub identity: protocol::session_wire::SessionIdentity,
+    pub world: protocol::WorldBootstrap,
+    pub player_rotation: [f32; 2],
+    pub custom_blocks: protocol::CustomBlocks,
+    pub inventory: protocol::InventoryEvent,
+    pub item_registry: Option<protocol::ItemRegistryEvent>,
+    pub player_game_mode: protocol::PlayerGameMode,
+    pub world_default_game_mode: protocol::GameModeUpdate,
+    pub player_game_mode_uses_world_default: bool,
+    pub server_authoritative_block_breaking: bool,
+    pub rewind_history_size: i32,
+    pub base_game_version: protocol::BaseGameVersion,
+    pub overworld_range: protocol::DimensionRange,
+    pub offhand_parity: bool,
+    pub initial_time: i64,
+    pub render_distance: u8,
+}
+
+/// Live in-world session state driving chunks, physics, inventory, interactions, and sky clock.
+pub struct ActiveWorld {
+    pub stream: WorldStream,
+    pub items: PlayerItems,
+    pub interactions: InteractionState,
+    pub physics_tables: gameplay::movement::PhysicsCollisionRegistries,
+    pub ticker: MovementTicker,
+    pub physics: LocalPhysicsController,
+    pub locomotion: LocomotionState,
+    pub effects: LocalMovementEffectTimeline,
+    pub speed: LocalMovementSpeedAuthority,
+    pub transfer: DimensionTransfer,
+    pub respawn: RespawnLifecycle,
+    pub respawn_request_due: bool,
+    pub identity: protocol::session_wire::SessionIdentity,
+    pub rotation: [f32; 2],
+    pub prev_eye: Vec3,
+    pub curr_eye: Vec3,
+    pub sim_time: Duration,
+    pub next_tick: Instant,
+    pub world_time_ticks: i64,
+    pub daylight_cycle: bool,
+    pub lightmap_dirty: bool,
+    pub walk_bob: f32,
+    last_step_bucket: i32,
+    last_sequence: u64,
+    chat_sequence: u64,
+}
+
+impl ActiveWorld {
+    /// Initializes an active world session from a `StartGame` bootstrap.
+    pub fn from_bootstrap(
+        params: BootstrapParams,
+        runtime_assets: Arc<RuntimeAssets>,
+        assets_dir: Option<&Path>,
+        network: &NetworkHandle<usize>,
+    ) -> Result<Self> {
+        let mode = if params.world.block_network_ids_are_hashes {
+            NetworkIdMode::Hashed
+        } else {
+            NetworkIdMode::Sequential
+        };
+        let mut physics_tables = load_physics_registries(assets_dir, mode)?;
+        let reg = physics_tables.begin_session_blocks(
+            &params.custom_blocks,
+            params.world.block_network_ids_are_hashes,
+        );
+        ensure!(reg.supported, "unsupported server block collision palette");
+
+        let mut player = PlayerState::new(params.session_generation.get());
+        player
+            .inventory
+            .ledger_mut()
+            .set_offhand_parity(params.offhand_parity);
+        player
+            .inventory
+            .publish_local_runtime_id(
+                params.session_generation.get(),
+                params.world.local_player_runtime_id,
+            )
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        ensure!(
+            player
+                .inventory
+                .publish_bootstrap_inventory(params.item_registry.clone(), params.inventory),
+            "invalid bootstrap inventory"
+        );
+        player.facts.publish_bootstrap_game_modes(
+            params.player_game_mode,
+            params
+                .world_default_game_mode
+                .hud_mode()
+                .unwrap_or(protocol::PlayerGameMode::Unknown),
+            params.player_game_mode_uses_world_default,
+        );
+        player.facts.install_block_breaking_mode(
+            params.session_generation.get(),
+            params.server_authoritative_block_breaking,
+            true,
+        );
+
+        let destroy = PackDestroy::new(&params.custom_blocks, params.item_registry.as_ref());
+        let spawn_pos = params.world.player_position;
+        let dimension = params.world.dimension;
+        let mut stream =
+            WorldStream::new_with_assets(params.world, runtime_assets, spawn_pos, None);
+        stream.set_requested_radius(i32::from(params.render_distance));
+        stream.set_start_game_overworld_range(params.overworld_range);
+        stream.set_base_game_version(params.base_game_version.version());
+        stream.set_custom_block_ids(reg.custom_ids.unwrap_or_default());
+        stream.set_sequential_id_remap(reg.remap);
+        stream.set_custom_block_identities(&params.custom_blocks);
+        stream.set_world_default_game_mode(params.world_default_game_mode);
+        stream.set_local_game_mode_follows_default(params.player_game_mode_uses_world_default);
+        if let Some(item_reg) = params.item_registry {
+            stream.seed_item_registry(item_reg);
+        }
+        player.facts.bind_local_abilities(
+            params.session_generation.get(),
+            stream.authority().biome_tint_stream_id(),
+            stream.authority().local_player_unique_id(),
+            true,
+        );
+
+        let mut ticker = MovementTicker::with_epoch_publisher(network.physics_epoch_publisher());
+        let mut physics = LocalPhysicsController::default();
+        let mut effects = LocalMovementEffectTimeline::default();
+        effects.begin_session(params.session_generation.get());
+        let mut speed = LocalMovementSpeedAuthority::default();
+        speed.begin_session(params.session_generation.get(), dimension);
+        StartGamePhysics {
+            session_generation: params.session_generation.get(),
+            position: spawn_pos,
+            rewind_history_size: params.rewind_history_size,
+            base_game_version: params.base_game_version,
+            auto_fly: false,
+            collision_registry_complete: physics_tables.is_complete(),
+        }
+        .apply(
+            PhysicsAuthorityGate::ProductionEnabled,
+            &mut ticker,
+            &mut physics,
+        )
+        .map_err(|e| anyhow::anyhow!("bootstrap physics: {e:?}"))?;
+
+        let initial_eye = physics
+            .render_eye_position()
+            .map(Vec3::from_array)
+            .unwrap_or_else(|| Vec3::from_array(spawn_pos));
+        Ok(Self {
+            stream,
+            items: PlayerItems::new(player),
+            interactions: InteractionState::new(destroy),
+            physics_tables,
+            ticker,
+            physics,
+            locomotion: LocomotionState::default(),
+            effects,
+            speed,
+            transfer: DimensionTransfer::default(),
+            respawn: RespawnLifecycle::default(),
+            respawn_request_due: false,
+            identity: params.identity,
+            rotation: params.player_rotation,
+            prev_eye: initial_eye,
+            curr_eye: initial_eye,
+            sim_time: Duration::ZERO,
+            next_tick: Instant::now(),
+            world_time_ticks: params.initial_time,
+            daylight_cycle: true,
+            lightmap_dirty: true,
+            walk_bob: 0.0,
+            last_step_bucket: 0,
+            last_sequence: 0,
+            chat_sequence: 0,
+        })
+    }
+
+    pub fn current_eye(&self) -> Vec3 {
+        self.physics
+            .render_eye_position()
+            .map(Vec3::from_array)
+            .unwrap_or(self.curr_eye)
+    }
+
+    pub fn partial_tick(&self, now: Instant) -> f32 {
+        let remaining = self.next_tick.saturating_duration_since(now);
+        1.0 - (remaining.as_secs_f32() / TICK_DURATION.as_secs_f32()).clamp(0.0, 1.0)
+    }
+
+    pub fn interpolated_eye(&self, now: Instant) -> Vec3 {
+        self.prev_eye.lerp(self.curr_eye, self.partial_tick(now))
+    }
+
+    pub fn now_millis(&self) -> u64 {
+        u64::try_from(self.sim_time.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Returns whether the camera eye sits inside a water block.
+    pub fn is_underwater(&self, eye: Vec3) -> bool {
+        matches!(
+            self.stream.camera_medium(eye.to_array()),
+            meshing::CameraMedium::Water
+        )
+    }
+
+    /// Sends a chat line or slash command (e.g. `/gamemode`, `/time`, `/setslot`) to the server.
+    pub fn send_chat(&mut self, text: &str, net: &NetworkHandle<usize>) {
+        if let Ok(packet) =
+            protocol::chat_input_packet(&self.identity.display_name, &self.identity.xuid, text)
+        {
+            self.chat_sequence = self.chat_sequence.saturating_add(1);
+            let _ = net.send_chat_packet(
+                self.items.player.inventory.session_id(),
+                self.chat_sequence,
+                None,
+                packet,
+            );
+        }
+    }
+
+    /// Applies hotbar selection keys (`1..9`), wheel ticks, and gamepad shoulder buttons.
+    pub fn handle_hotbar_input(
+        &mut self,
+        actions: &ActionSnapshot,
+        scroll_steps: i32,
+        net: &NetworkHandle<usize>,
+        now: Instant,
+    ) {
+        for (idx, &action) in HOTBAR_DIGIT_ACTIONS.iter().enumerate() {
+            if actions.phases[action as usize].pressed {
+                self.items.select_slot(idx as u8, net, now);
+                return;
+            }
+        }
+        let mut delta = 0i32;
+        if actions.phases[Action::HotbarNext as usize].pressed {
+            delta += 1;
+        }
+        if actions.phases[Action::HotbarPrevious as usize].pressed {
+            delta -= 1;
+        }
+        if scroll_steps != 0 {
+            delta -= scroll_steps.signum();
+        }
+        if delta != 0 {
+            self.items.cycle_slot(delta, net, now);
+        }
+    }
+
+    /// Drains world ingress packets in FIFO order, routing inventory & item events to `PlayerItems`.
+    pub fn drain_ingress(&mut self, network: &mut NetworkHandle<usize>) -> Result<()> {
+        self.stream.begin_frame_work();
+        self.stream.begin_ingress();
+        let available = network.world_events_mut().len();
+        for _ in 0..available {
+            if self.stream.remaining_admission_capacity() == 0 {
+                break;
+            }
+            let Ok(ingress) = network.world_events_mut().try_recv() else {
+                break;
+            };
+            let sequence = ingress.identity().1;
+            self.last_sequence = sequence;
+            match ingress {
+                WorldIngress::LevelChunk { event, payload, .. } => {
+                    self.stream
+                        .submit_level_chunk_bytes(sequence, event, payload)?;
+                    network.record_level_chunk_consumed();
+                }
+                WorldIngress::FastTransferBarrier { .. } => {
+                    self.stream.commit_barrier(sequence)?;
+                }
+                WorldIngress::Event(item) => {
+                    network.record_readiness_event_consumed(&item.event);
+                    match item.event {
+                        WorldEvent::Inventory(inv) => {
+                            self.items.ingest_inventory_event(
+                                sequence,
+                                self.stream.authority(),
+                                inv,
+                            );
+                            self.stream.commit(sequence)?;
+                        }
+                        WorldEvent::ItemActor(protocol::ItemActorEvent::Registry(registry)) => {
+                            self.items.ingest_item_registry(sequence, registry.clone());
+                            self.interactions.destroy.replace_items(&registry);
+                            self.stream.submit(
+                                sequence,
+                                WorldEvent::ItemActor(protocol::ItemActorEvent::Registry(registry)),
+                            )?;
+                        }
+                        WorldEvent::Equipment(eq) => {
+                            self.items.ingest_local_equipment(sequence, eq.clone());
+                            self.stream.submit(sequence, WorldEvent::Equipment(eq))?;
+                        }
+                        other => self.stream.submit(sequence, other)?,
+                    }
+                }
+            }
+            self.stream.dispatch_ingress_decode();
+        }
+        self.stream.finish_ingress();
+        Ok(())
+    }
+
+    pub fn apply_control(
+        &mut self,
+        control: CommittedControlEvent,
+        net: &NetworkHandle<usize>,
+        renderer: &mut WorldRenderer,
+        gl: &glow::Context,
+    ) {
+        let session = self.ticker.session_generation();
+        let actor = self.stream.authority().local_player_runtime_id();
+        if let CommittedControlEvent::DimensionChangeAck {
+            dimension_epoch, ..
+        } = control
+        {
+            self.transfer.acknowledge(dimension_epoch);
+            return;
+        }
+        let nonspatial = self.respawn.consume_nonspatial_phase(
+            session,
+            &control,
+            actor,
+            &mut self.ticker,
+            &mut self.physics,
+            None,
+        );
+        match &control {
+            CommittedControlEvent::LocalDeath { .. } => {
+                self.respawn_request_due = true;
+                self.interactions.suspend();
+            }
+            CommittedControlEvent::Respawn { .. } if !nonspatial => {
+                self.respawn_request_due = false;
+            }
+            CommittedControlEvent::ChangeDimension {
+                sequence,
+                change,
+                resolved,
+            } => {
+                renderer.clear(gl);
+                self.interactions.suspend();
+                self.transfer.begin(
+                    session,
+                    *sequence,
+                    protocol::ChangeDimensionEvent {
+                        position: resolved.position,
+                        ..*change
+                    },
+                    actor,
+                    !self.respawn.awaiting_respawn(),
+                    self.sim_time,
+                );
+            }
+            CommittedControlEvent::NetworkStackLatency { creation_time, .. } => {
+                let _ = net.send_latency_reply(*creation_time);
+            }
+            CommittedControlEvent::MovePlayer { movement, .. } => {
+                self.rotation = [movement.pitch, movement.yaw];
+            }
+            CommittedControlEvent::LocalMovementFlags {
+                flags, replacement, ..
+            } => {
+                if *replacement {
+                    self.items.player.facts.clear_actor_movement_flags(session);
+                }
+                self.items
+                    .player
+                    .facts
+                    .apply_local_movement_flags(session, *flags);
+            }
+            CommittedControlEvent::LocalMovementSpeed {
+                modifiers,
+                replacement,
+                ..
+            } => {
+                if *replacement {
+                    self.items.player.facts.clear_movement_modifiers(session);
+                }
+                self.items
+                    .player
+                    .facts
+                    .apply_movement_modifiers(session, *modifiers);
+            }
+            CommittedControlEvent::ClientInputLocks { locks, .. } => {
+                self.items.player.facts.apply_input_locks(session, *locks);
+                self.physics.revoke_input_requests(*locks);
+                self.locomotion.revoke_input_requests(*locks);
+            }
+            CommittedControlEvent::SetTime { update, .. } => {
+                self.world_time_ticks = i64::from(update.time);
+                self.lightmap_dirty = true;
+            }
+            CommittedControlEvent::WorldClocks { update, .. } => {
+                let time = match update {
+                    protocol::WorldClockUpdateEvent::Initialize(def) => def.time,
+                    protocol::WorldClockUpdateEvent::Sync(state) => state.time,
+                };
+                self.world_time_ticks = i64::from(time);
+                self.lightmap_dirty = true;
+            }
+            CommittedControlEvent::DaylightCycle { update, .. } => {
+                self.daylight_cycle = update.enabled;
+            }
+            CommittedControlEvent::TransactionRequest { .. }
+            | CommittedControlEvent::LocalMovementEffect { .. }
+            | CommittedControlEvent::LocalGameMode { .. }
+            | CommittedControlEvent::PlayerMovementCorrection { .. }
+            | CommittedControlEvent::VehicleMovementCorrection { .. }
+            | CommittedControlEvent::LocalActorMotion { .. }
+            | CommittedControlEvent::LocalActorMove { .. }
+            | CommittedControlEvent::LocalMovementBoost { .. }
+            | CommittedControlEvent::LocalHurt { .. }
+            | CommittedControlEvent::PlayerListChanged { .. }
+            | CommittedControlEvent::DimensionChangeAck { .. }
+            | CommittedControlEvent::Respawn { .. }
+            | CommittedControlEvent::WeatherCycle { .. }
+            | CommittedControlEvent::Weather { .. } => {}
+        }
+        if nonspatial {
+            return;
+        }
+        let dimension = self.stream.authority().current_dimension();
+        let transferring = self.transfer.active();
+        let palette_world = collision_world(self.stream.authority(), &self.physics_tables);
+        gameplay::committed_control::CommittedGameplayState {
+            session_generation: session,
+            movement: &mut self.ticker,
+            physics: &mut self.physics,
+            effects: &mut self.effects,
+            speed: &mut self.speed,
+            dimension,
+            dimension_transfer_active: transferring,
+        }
+        .apply(control, &palette_world, |_| {});
+        let eye = self.current_eye();
+        if eye.distance_squared(self.curr_eye) > 1.0 {
+            self.prev_eye = eye;
+            self.curr_eye = eye;
+        }
+    }
+
+    /// Runs one vanilla 20 Hz simulation + interaction tick and returns any new sound cues.
+    pub fn step_tick(
+        &mut self,
+        actions: &ActionSnapshot,
+        drop_item: Option<bool>,
+        menu_open: bool,
+        net: &NetworkHandle<usize>,
+    ) -> Result<Vec<SoundEffect>> {
+        let mut sounds = Vec::new();
+        self.sim_time += TICK_DURATION;
+        if self.daylight_cycle {
+            self.world_time_ticks = self.world_time_ticks.wrapping_add(1);
+            if self.world_time_ticks % 20 == 0 {
+                self.lightmap_dirty = true;
+            }
+        }
+        self.items.flush(net, self.now_millis())?;
+
+        let actor = self.stream.authority().local_player_runtime_id();
+        if self.respawn_request_due {
+            let packet = protocol::respawn_request_packet(actor);
+            if net.send_dimension_packet(packet).is_ok() {
+                self.respawn_request_due = false;
+            }
+        }
+        let _ = self
+            .respawn
+            .queue_completion(|packet| net.send_dimension_packet(packet));
+        let dest_ready = self.stream.dimension_loading_columns_ready();
+        if dest_ready {
+            let _ = self
+                .transfer
+                .finish_presentation(|packet| net.send_dimension_packet(packet));
+        }
+        let _ = self
+            .transfer
+            .queue_switch(self.sim_time, dest_ready, |packet| {
+                net.send_dimension_packet(packet)
+            });
+
+        let input_mode = match actions.input_mode {
+            semantic_input::InputMode::GamePad => PlayerInputMode::GamePad,
+            semantic_input::InputMode::Touch => PlayerInputMode::Touch,
+            semantic_input::InputMode::KeyboardMouse => PlayerInputMode::Mouse,
+        };
+        let withhold_input = self.respawn.input_held();
+        let hold = (withhold_input || self.transfer.active()).then(|| PhysicsFrameHold {
+            registry: self
+                .physics_tables
+                .registry(self.stream.authority().network_id_mode())
+                .identity(),
+            withhold_input,
+        });
+
+        // 1. Pre-movement interactions (drops, block placement/use, held-break completion).
+        if hold.is_none() {
+            let mut scene = TickScene {
+                stream: &mut self.stream,
+                collisions: &self.physics_tables,
+                items: &mut self.items,
+                ticker: &mut self.ticker,
+                physics: &self.physics,
+                effects: &self.effects,
+                rotation: self.rotation,
+                sequence: self.last_sequence,
+                net,
+                actions,
+                input_mode,
+                menu_open,
+                now: self.sim_time,
+            };
+            self.interactions.before_movement(&mut scene, drop_item)?;
+        } else {
+            self.interactions.suspend();
+        }
+
+        // 2. Vanilla movement & collision step.
+        let [pitch, yaw] = self.rotation;
+        let dir = sim::view_direction(pitch, yaw);
+        self.prev_eye = self.curr_eye;
+        self.locomotion.decide_frame_ticks(&self.ticker);
+        let active_input = !menu_open;
+        let input = PhysicsFrameInput {
+            now: self.sim_time,
+            delta: TICK_DURATION,
+            active: active_input,
+            input_authority_released: actions.authority_released,
+            resolved_movement: false,
+            movement_override: false,
+            movement: if active_input {
+                actions.movement
+            } else {
+                [0.0; 2]
+            },
+            raw_movement: if active_input {
+                actions.raw_movement
+            } else {
+                [0.0; 2]
+            },
+            analogue_movement: if active_input {
+                actions.analogue_movement
+            } else {
+                [0.0; 2]
+            },
+            movement_buttons: if active_input {
+                actions.movement_buttons
+            } else {
+                Default::default()
+            },
+            touch_steering: actions.touch_steering,
+            yaw,
+            pitch,
+            camera_orientation: [dir.x as f32, dir.y as f32, dir.z as f32],
+            interaction_aim: None,
+            assisted_aim: None,
+            input_mode,
+            jump: if active_input {
+                actions.phases[Action::Jump as usize]
+            } else {
+                Default::default()
+            },
+            sprint: if active_input {
+                actions.phases[Action::Sprint as usize]
+            } else {
+                Default::default()
+            },
+            sneak: if active_input {
+                actions.phases[Action::Sneak as usize]
+            } else {
+                Default::default()
+            },
+            fly_up_slow: if active_input {
+                actions.phases[Action::FlyUpSlow as usize]
+            } else {
+                Default::default()
+            },
+            keyboard_look: actions.keyboard_look(semantic_input::DEFAULT_KEYBOARD_SENSITIVITY),
+            fly_down_slow: if active_input {
+                actions.phases[Action::FlyDownSlow as usize]
+            } else {
+                Default::default()
+            },
+            toggle_sprint: false,
+            always_sprint: false,
+            toggle_sneak: false,
+            touch_auto_jump: false,
+            facts: local_facts::read(Some(&self.items.player), self.stream.authority(), false),
+            item_use_modifier: self.interactions.item_use.movement_modifier(),
+            hold,
+        };
+        let palette_world = collision_world(self.stream.authority(), &self.physics_tables);
+        ensure!(
+            self.locomotion.advance(
+                input,
+                &mut self.physics,
+                &mut self.ticker,
+                &mut self.effects,
+                &mut self.speed,
+                &palette_world,
+            ),
+            "lost local physics authority"
+        );
+        self.curr_eye = self.current_eye();
+
+        // Update gentle walking view-bob and soft footsteps.
+        let horiz = Vec3::new(
+            self.curr_eye.x - self.prev_eye.x,
+            0.0,
+            self.curr_eye.z - self.prev_eye.z,
+        )
+        .length();
+        let on_ground = self.physics.state().is_some_and(|s| s.on_ground);
+        if on_ground && horiz > 0.02 {
+            self.walk_bob += horiz * 1.4;
+            let bucket = (self.walk_bob / std::f32::consts::PI).floor() as i32;
+            if bucket != self.last_step_bucket {
+                self.last_step_bucket = bucket;
+                sounds.push(SoundEffect::Step);
+            }
+        }
+
+        // 3. Post-movement attack & mining attached to the exact stepped tick.
+        if hold.is_none() {
+            let mut scene = TickScene {
+                stream: &mut self.stream,
+                collisions: &self.physics_tables,
+                items: &mut self.items,
+                ticker: &mut self.ticker,
+                physics: &self.physics,
+                effects: &self.effects,
+                rotation: self.rotation,
+                sequence: self.last_sequence,
+                net,
+                actions,
+                input_mode,
+                menu_open,
+                now: self.sim_time,
+            };
+            self.interactions.attack(&mut scene)?;
+            self.interactions.finish(&scene);
+        }
+        for cue in self.interactions.take_cues() {
+            sounds.push(match cue {
+                InteractionCue::BlockBreak => SoundEffect::BlockBreak,
+                InteractionCue::BlockPlace => SoundEffect::BlockPlace,
+                InteractionCue::Swing => SoundEffect::Swing,
+            });
+        }
+
+        // 4. Sync prediction & flush PlayerAuthInput.
+        let using_item = self.physics.live_using_item();
+        send_movement_prediction_sync_for_actor(
+            &mut self.physics,
+            || {
+                Some((
+                    self.stream.authority().local_actor()?,
+                    self.stream.authority().local_player_unique_id(),
+                ))
+            },
+            self.items.player.facts.movement_modifiers().air_drag,
+            self.speed.reported_current(),
+            Some(using_item),
+            |packet| net.send_movement_packet(packet).is_ok(),
+        );
+        let context = PhysicsTickEvidenceContext {
+            fifo_sequence: self.stream.committed_sequence(),
+            pose_generation: self.ticker.session_generation(),
+            dimension: self.stream.authority().current_dimension(),
+            perspective: Default::default(),
+            camera_blocked: false,
+            camera_fallback: false,
+            local_avatar_visible: false,
+            look_delta: [0.0; 2],
+            outbound_authorized: true,
+            outbox_depth: self.ticker.pending_count(),
+            outbox_drops: self.ticker.dropped_tick_count(),
+            free_camera_packet_count: self.ticker.sent_free_camera_packet_count(),
+        };
+        match flush_player_auth_inputs_guarded(
+            &mut self.ticker,
+            1,
+            Some(context),
+            |identity, packet, guard, _| net.send_physics_packet(identity, packet, guard),
+        ) {
+            Ok(_) | Err(MovementSendError::Transport(PacketSendError::Full(_))) => {}
+            Err(error) => bail!("failed to send PlayerAuthInput: {error:?}"),
+        }
+        let _ = self.ticker.take_tick_evidence();
+        self.stream.advance_actor_interpolation_ticks(1);
+        Ok(sounds)
+    }
+
+    pub fn flush_sub_chunk_requests(&mut self, net: &NetworkHandle<usize>) -> Result<()> {
+        let eye = self.curr_eye;
+        let center = [
+            (eye.x.floor() as i32).div_euclid(16),
+            0,
+            (eye.z.floor() as i32).div_euclid(16),
+        ];
+        self.stream.prioritize_sub_chunk_requests(center);
+        let mut budget = SUB_CHUNK_REQUEST_BUDGET;
+        for _ in 0..SUB_CHUNK_PACKETS_PER_FRAME {
+            if budget == 0 {
+                break;
+            }
+            let Some(batch) = self.stream.prepare_sub_chunk_request(center, budget) else {
+                break;
+            };
+            let packet = protocol::request_sub_chunks(
+                batch.receipt.dimension,
+                batch.center,
+                batch.receipt.members.iter().map(|m| m.position),
+            )
+            .expect("bounded sub-chunk request members");
+            match net.send_sub_chunk_request(batch.receipt.clone(), packet) {
+                Ok(seq) => {
+                    budget = budget.saturating_sub(batch.intent_count());
+                    self.stream
+                        .record_sub_chunk_request_transport_pending(&batch, seq);
+                }
+                Err(error) => {
+                    let closed = error.is_closed();
+                    let _ = self.stream.retry_sub_chunk_request_front(batch);
+                    if closed {
+                        bail!("network closed while sending SubChunkRequest");
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn upload_pending_meshes(
+        &mut self,
+        gl: &glow::Context,
+        renderer: &mut WorldRenderer,
+        textures: &GpuTerrainTextures,
+    ) -> Result<()> {
+        if self.stream.pending_mesh_change_count() == 0 {
+            return Ok(());
+        }
+        let tints = self.stream.resolved_biome_tints_snapshot();
+        let assets = Arc::clone(self.stream.runtime_assets());
+        let camera = self.curr_eye;
+        for _ in 0..MAX_MESH_UPLOADS_PER_FRAME {
+            let Some(change) = self.stream.pop_mesh_change() else {
+                break;
+            };
+            match change {
+                WorldMeshChange::Upsert {
+                    key,
+                    mesh,
+                    biome,
+                    generation,
+                    dirty_since,
+                    ..
+                } => {
+                    let expanded =
+                        expand_chunk_mesh(key, &mesh, &assets, &textures.plan, &biome, &tints);
+                    renderer
+                        .upsert(gl, key, expanded, camera)
+                        .map_err(anyhow::Error::msg)?;
+                    self.stream.acknowledge_mesh_upload(
+                        key,
+                        generation,
+                        dirty_since,
+                        web_time::Instant::now(),
+                    );
+                }
+                WorldMeshChange::Remove {
+                    key,
+                    generation,
+                    dirty_since,
+                    ..
+                } => {
+                    renderer.remove(gl, key);
+                    self.stream.acknowledge_mesh_upload(
+                        key,
+                        generation,
+                        dirty_since,
+                        web_time::Instant::now(),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn collision_world<'a>(
+    authority: &'a client_world::WorldAuthority,
+    physics: &'a gameplay::movement::PhysicsCollisionRegistries,
+) -> sim::PaletteWorld<'a> {
+    let dimension = authority.current_dimension();
+    let point = |v: [f32; 3]| sim::Vec3::new(v[0].into(), v[1].into(), v[2].into());
+    let colliders = authority
+        .movement_actor_colliders()
+        .iter()
+        .map(|collider| sim::ActorCollider {
+            bounds: sim::Aabb::new(point(collider.bounds.0), point(collider.bounds.1)),
+            collidable: collider.collidable,
+            stackable: collider.stackable,
+            falling_block: collider.falling_block,
+            ejection_limit: collider.ejection_limit,
+        })
+        .collect::<Vec<_>>();
+    let world = sim::PaletteWorld::for_movement(
+        authority.terrain(),
+        physics.registry(authority.network_id_mode()),
+        dimension,
+    )
+    .with_actor_colliders(colliders);
+    match authority.dimension_range(dimension) {
+        Some(range) => world.with_dimension_rows(range.block_rows()),
+        None => world,
+    }
+}
+
+fn load_physics_registries(
+    assets_dir: Option<&Path>,
+    mode: NetworkIdMode,
+) -> Result<gameplay::movement::PhysicsCollisionRegistries> {
+    let filename = assets::carriers::physics_registry_basename();
+    let mut candidates = Vec::new();
+    if let Some(dir) = assets_dir {
+        candidates.push(dir.join(filename));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        candidates.push(parent.join("assets").join(filename));
+        candidates.push(parent.join(filename));
+    }
+    candidates.push(PathBuf::from(assets::carriers::COMPILED_DIR).join(filename));
+    candidates.push(PathBuf::from("crates/assets/data").join(filename));
+
+    let path = candidates
+        .iter()
+        .find(|path| path.is_file())
+        .with_context(|| {
+            format!(
+                "missing physics carrier `{filename}`; run `make assets` or place `{filename}` beside `--assets`"
+            )
+        })?;
+    let physics_bytes =
+        std::fs::read(path).with_context(|| format!("read physics carrier {}", path.display()))?;
+    let registry_bytes = assets::pinned_block_registry_bytes();
+    let version = assets::active_content_registry_protocol();
+    let records = assets::read_registry_for_protocol(registry_bytes, version)?;
+    let tables = gameplay::movement::PhysicsCollisionRegistries::from_assets_for_mode(
+        registry_bytes,
+        &records,
+        &physics_bytes,
+        version,
+        mode,
+    )?;
+    Ok(tables)
+}

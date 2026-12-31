@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const STOP_GRACE: Duration = Duration::from_secs(2);
 const LOW_MEMORY_THRESHOLD_BYTES: u64 = 1_536 * 1024 * 1024;
-const LOW_MEMORY_GO_MEMLIMIT: &str = "96MiB";
+const LOW_MEMORY_GO_MEMLIMIT: &str = "64MiB";
 
 /// Either an owned `bedrock-core` child process or an external socket directory.
 pub enum CoreConnection {

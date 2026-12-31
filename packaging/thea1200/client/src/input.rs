@@ -9,6 +9,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const USB_HID_MIN: u16 = 0x04;
 const USB_HID_MAX: u16 = 0xe7;
+const SCANCODE_E: u16 = 0x08;
+const SCANCODE_Q: u16 = 0x14;
+const SCANCODE_ENTER: u16 = 0x28;
+const SCANCODE_ESCAPE: u16 = 0x29;
+const SCANCODE_F3: u16 = 0x3c;
+const SCANCODE_RIGHT: u16 = 0x4f;
+const SCANCODE_LEFT: u16 = 0x50;
+const SCANCODE_DOWN: u16 = 0x51;
+const SCANCODE_UP: u16 = 0x52;
 const SCANCODE_LCTRL: u16 = 0xe0;
 const SCANCODE_LSHIFT: u16 = 0xe1;
 const SCANCODE_LALT: u16 = 0xe2;
@@ -17,6 +26,18 @@ const SCANCODE_RCTRL: u16 = 0xe4;
 const SCANCODE_RSHIFT: u16 = 0xe5;
 const SCANCODE_RALT: u16 = 0xe6;
 const SCANCODE_RGUI: u16 = 0xe7;
+
+/// Discrete UI navigation events generated from keyboard, mouse, and game controller input.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MenuEvent {
+    Up,
+    Down,
+    Left,
+    Right,
+    Confirm,
+    Back,
+    Click([f32; 2]),
+}
 
 /// Mouse look sensitivity in degrees per mouse pixel at default settings.
 const MOUSE_DEGREES_PER_PIXEL: f32 = 0.15;
@@ -42,6 +63,13 @@ pub struct InputHost {
     mouse_pressed: Vec<u8>,
     mouse_released: Vec<u8>,
     mouse_motion: [f32; 2],
+    pub mouse_pos: [f32; 2],
+    pub scroll_steps: i32,
+    pub toggle_pause_requested: bool,
+    pub toggle_palette_requested: bool,
+    pub drop_item_requested: Option<bool>,
+    pub toggle_debug_requested: bool,
+    pub menu_events: Vec<MenuEvent>,
     km_activity: u64,
     activity_counter: u64,
     controllers: BTreeMap<i32, ControllerState>,
@@ -64,6 +92,13 @@ impl Default for InputHost {
             mouse_pressed: Vec::new(),
             mouse_released: Vec::new(),
             mouse_motion: [0.0; 2],
+            mouse_pos: [640.0, 360.0],
+            scroll_steps: 0,
+            toggle_pause_requested: false,
+            toggle_palette_requested: false,
+            drop_item_requested: None,
+            toggle_debug_requested: false,
+            menu_events: Vec::new(),
             // Start keyboard/mouse at stamp 1 so frame 1 always exceeds router watermark 0,
             // while any subsequent controller event receives stamp >= 2 and wins mode selection.
             km_activity: 1,
@@ -78,9 +113,30 @@ impl Default for InputHost {
 }
 
 impl InputHost {
-    /// Applies raw SDL2 events accumulated since the previous frame.
+    /// Applies raw SDL2 events accumulated since the previous frame (offline demo behavior).
     pub fn ingest(&mut self, events: &[SdlEvent], mouse_captured: bool) {
+        self.ingest_with_menu(events, mouse_captured, false, false);
+    }
+
+    /// Applies raw SDL2 events for a live playable session with optional Pause/Palette overlays.
+    pub fn ingest_live(&mut self, events: &[SdlEvent], mouse_captured: bool, menu_open: bool) {
+        self.ingest_with_menu(events, mouse_captured, menu_open, true);
+    }
+
+    fn ingest_with_menu(
+        &mut self,
+        events: &[SdlEvent],
+        mouse_captured: bool,
+        menu_open: bool,
+        live_menus: bool,
+    ) {
         self.toggle_capture_requested = false;
+        self.toggle_pause_requested = false;
+        self.toggle_palette_requested = false;
+        self.drop_item_requested = None;
+        self.toggle_debug_requested = false;
+        self.scroll_steps = 0;
+        self.menu_events.clear();
         for &event in events {
             match event {
                 SdlEvent::Quit => self.quit_requested = true,
@@ -94,12 +150,38 @@ impl InputHost {
                     pressed,
                     repeat,
                 } => {
-                    if scancode == 0x29 && pressed && !repeat {
-                        // Escape: release mouse capture if held, or quit if already uncaptured.
-                        if mouse_captured {
-                            self.toggle_capture_requested = true;
-                        } else {
-                            self.quit_requested = true;
+                    if pressed && !repeat {
+                        if scancode == SCANCODE_ESCAPE {
+                            if live_menus {
+                                self.toggle_pause_requested = true;
+                            } else if mouse_captured {
+                                self.toggle_capture_requested = true;
+                            } else {
+                                self.quit_requested = true;
+                            }
+                        } else if live_menus && scancode == SCANCODE_E {
+                            self.toggle_palette_requested = true;
+                        } else if live_menus && !menu_open && scancode == SCANCODE_Q {
+                            let ctrl = self.keys.contains(&SCANCODE_LCTRL)
+                                || self.keys.contains(&SCANCODE_RCTRL);
+                            self.drop_item_requested = Some(ctrl);
+                        } else if scancode == SCANCODE_F3 {
+                            self.toggle_debug_requested = true;
+                        }
+                    }
+                    if menu_open && pressed {
+                        match scancode {
+                            SCANCODE_UP | 0x1a => self.menu_events.push(MenuEvent::Up),
+                            SCANCODE_DOWN | 0x16 => self.menu_events.push(MenuEvent::Down),
+                            SCANCODE_LEFT | 0x04 => self.menu_events.push(MenuEvent::Left),
+                            SCANCODE_RIGHT | 0x07 => self.menu_events.push(MenuEvent::Right),
+                            SCANCODE_ENTER | 0x2c if !repeat => {
+                                self.menu_events.push(MenuEvent::Confirm)
+                            }
+                            _ => {}
+                        }
+                        if !(USB_HID_MIN..=USB_HID_MAX).contains(&scancode) {
+                            continue;
                         }
                     }
                     if !(USB_HID_MIN..=USB_HID_MAX).contains(&scancode) {
@@ -107,21 +189,34 @@ impl InputHost {
                     }
                     self.km_activity = self.next_activity();
                     if pressed {
-                        if self.keys.insert(scancode) {
+                        if !menu_open && self.keys.insert(scancode) {
                             self.key_pressed.push(scancode);
                         }
                     } else if self.keys.remove(&scancode) {
                         self.key_released.push(scancode);
                     }
                 }
-                SdlEvent::MouseMotion { dx, dy } => {
-                    if mouse_captured {
+                SdlEvent::MouseMotion { x, y, dx, dy } => {
+                    self.mouse_pos = [x, y];
+                    if mouse_captured && !menu_open {
                         self.km_activity = self.next_activity();
                         self.mouse_motion[0] += dx;
                         self.mouse_motion[1] += dy;
                     }
                 }
-                SdlEvent::MouseButton { button, pressed } => {
+                SdlEvent::MouseButton {
+                    button,
+                    pressed,
+                    x,
+                    y,
+                } => {
+                    self.mouse_pos = [x, y];
+                    if menu_open {
+                        if pressed && button == 1 {
+                            self.menu_events.push(MenuEvent::Click([x, y]));
+                        }
+                        continue;
+                    }
                     if !mouse_captured && pressed {
                         self.toggle_capture_requested = true;
                         continue;
@@ -135,6 +230,15 @@ impl InputHost {
                         } else if self.mouse_buttons.remove(&mapped) {
                             self.mouse_released.push(mapped);
                         }
+                    }
+                }
+                SdlEvent::MouseWheel { dy } => {
+                    if !menu_open {
+                        self.scroll_steps = self.scroll_steps.saturating_add(dy);
+                    } else if dy > 0 {
+                        self.menu_events.push(MenuEvent::Up);
+                    } else if dy < 0 {
+                        self.menu_events.push(MenuEvent::Down);
                     }
                 }
                 SdlEvent::ControllerAdded { instance_id } => {
@@ -167,12 +271,30 @@ impl InputHost {
                     button,
                     pressed,
                 } => {
+                    if pressed && live_menus {
+                        // Start (SDL 6) opens Pause; Back/Select (SDL 4) or Y (SDL 3) opens Block Palette.
+                        if button == 6 {
+                            self.toggle_pause_requested = true;
+                        } else if button == 4 || (!menu_open && button == 3) {
+                            self.toggle_palette_requested = true;
+                        } else if menu_open {
+                            match button {
+                                0 => self.menu_events.push(MenuEvent::Confirm), // A
+                                1 => self.menu_events.push(MenuEvent::Back),    // B
+                                11 => self.menu_events.push(MenuEvent::Up),
+                                12 => self.menu_events.push(MenuEvent::Down),
+                                13 => self.menu_events.push(MenuEvent::Left),
+                                14 => self.menu_events.push(MenuEvent::Right),
+                                _ => {}
+                            }
+                        }
+                    }
                     if let Some(mapped) = map_sdl_controller_button(button) {
                         let activity = self.next_activity();
                         let state = self.controllers.entry(instance_id).or_default();
                         state.activity = activity;
                         if pressed {
-                            if state.buttons.insert(mapped) {
+                            if !menu_open && state.buttons.insert(mapped) {
                                 state.pressed.push(mapped);
                             }
                         } else if state.buttons.remove(&mapped) {
@@ -181,6 +303,10 @@ impl InputHost {
                     }
                 }
             }
+        }
+        if menu_open {
+            self.keys.clear();
+            self.mouse_buttons.clear();
         }
     }
 
@@ -335,7 +461,12 @@ mod tests {
                     pressed: true,
                     repeat: false,
                 },
-                SdlEvent::MouseMotion { dx: 10.0, dy: -4.0 },
+                SdlEvent::MouseMotion {
+                    x: 10.0,
+                    y: -4.0,
+                    dx: 10.0,
+                    dy: -4.0,
+                },
             ],
             true,
         );
@@ -390,7 +521,15 @@ mod tests {
         let (snapshot, look) = host.sample(0.02);
         assert_eq!(snapshot.input_mode, InputMode::GamePad);
         assert!((look[0] - 3.2).abs() < 1e-5, "{look:?}");
-        host.ingest(&[SdlEvent::MouseMotion { dx: -10.0, dy: 0.0 }], true);
+        host.ingest(
+            &[SdlEvent::MouseMotion {
+                dx: -10.0,
+                dy: 0.0,
+                x: 0.0,
+                y: 0.0,
+            }],
+            true,
+        );
         let (snapshot, look) = host.sample(0.02);
         assert_eq!(snapshot.input_mode, InputMode::KeyboardMouse);
         assert!((look[0] + 1.5).abs() < 1e-5, "{look:?}");
