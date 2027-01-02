@@ -5,11 +5,10 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use assets::BlockEntityRouteKind;
+use block_entity_presentation::routed::ColumnEntity;
 use world::{BlockEntityKey, BlockEntityNbt, Chunk, SubChunk};
 
 use super::{
-    super::describe::Template,
     beacon::CachedBeam,
     portals::{self, PortalCell},
 };
@@ -26,14 +25,6 @@ pub(super) struct ColumnScan {
     pub(super) beacons: BTreeMap<BlockEntityKey, CachedBeam>,
     /// The frame that last used this scan; older scans are dropped after each frame.
     pub(super) seen_frame: u64,
-}
-
-/// One routed block entity and the template its NBT and block describe.
-pub(super) struct ColumnEntity {
-    pub(super) key: BlockEntityKey,
-    nbt: Arc<BlockEntityNbt>,
-    runtime_id: u32,
-    pub(super) template: Option<Template>,
 }
 
 impl ColumnScan {
@@ -233,55 +224,6 @@ pub(in crate::block_entities) fn frame_scan<S>(
         }
         stale => stale,
     }
-}
-
-/// `chunk`'s block entities that route to a model or text overlay, or are an overlay host's
-/// cell overlays, and sit on a loaded block.
-/// An entity whose NBT and block are unchanged keeps its template from `previous`;
-/// `describe` builds the rest from `(id, runtime id, NBT, block position)`.
-pub(super) fn routed_entities(
-    chunk: &Chunk,
-    mut previous: Vec<ColumnEntity>,
-    mut describe: impl FnMut(&str, u32, &BlockEntityNbt, [i32; 3]) -> Option<Template>,
-) -> Vec<ColumnEntity> {
-    let sub_chunks = chunk.shared_sub_chunks();
-    let mut entities = Vec::new();
-    for (key, nbt) in chunk.shared_block_entities().iter() {
-        let Some(id) = nbt.id() else {
-            continue;
-        };
-        if nbt.cell_overlays().is_none()
-            && !matches!(
-                assets::block_entity_route(id),
-                Some(BlockEntityRouteKind::Model | BlockEntityRouteKind::TextOverlay)
-            )
-        {
-            continue;
-        }
-        let [x, y, z] = key.position();
-        let Some(runtime_id) = sub_chunks.get(&key.sub_chunk().y).and_then(|sub_chunk| {
-            sub_chunk.runtime_id(0, (x & 15) as u8, (y & 15) as u8, (z & 15) as u8)
-        }) else {
-            continue;
-        };
-        let unchanged = previous
-            .binary_search_by(|entity| entity.key.cmp(key))
-            .ok()
-            .filter(|&index| {
-                Arc::ptr_eq(&previous[index].nbt, nbt) && previous[index].runtime_id == runtime_id
-            });
-        let template = match unchanged {
-            Some(index) => previous[index].template.take(),
-            None => describe(id, runtime_id, nbt, [x, y, z]),
-        };
-        entities.push(ColumnEntity {
-            key: *key,
-            nbt: Arc::clone(nbt),
-            runtime_id,
-            template,
-        });
-    }
-    entities
 }
 
 #[cfg(test)]

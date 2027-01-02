@@ -1,6 +1,6 @@
 //! Lid openness for chests and shulker boxes, eased toward the server's open cue.
 
-use bevy::platform::collections::HashMap;
+use hashbrown::HashMap;
 
 const TICKS_PER_SECOND: f32 = 20.0;
 /// Openness change per tick while a lid moves; needs native measurement per container.
@@ -11,7 +11,7 @@ const SHULKER_RATE_PER_TICK: f32 = 0.1;
 const CONTAINER_EVENT_TYPE: i32 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ContainerKind {
+pub enum ContainerKind {
     Chest,
     Shulker,
 }
@@ -26,12 +26,12 @@ impl ContainerKind {
 }
 
 /// Whether a container cue means a viewer has it open.
-pub(super) fn cue_is_open(event_type: i32, event_value: i32) -> bool {
+pub fn cue_is_open(event_type: i32, event_value: i32) -> bool {
     event_type == CONTAINER_EVENT_TYPE && event_value > 0
 }
 
 #[derive(Debug, Default)]
-pub(super) struct ContainerLids {
+pub struct ContainerLids {
     /// Openness and the frame that last advanced it.
     openness: HashMap<[i32; 3], (f32, u64)>,
     frame: u64,
@@ -39,12 +39,12 @@ pub(super) struct ContainerLids {
 
 impl ContainerLids {
     /// Starts a frame; positions not touched before [`Self::finish`] are forgotten.
-    pub(super) fn begin(&mut self) {
+    pub fn begin(&mut self) {
         self.frame = self.frame.wrapping_add(1);
     }
 
     /// Advances the lid at `position` toward its target and returns the raw openness.
-    pub(super) fn advance(
+    pub fn advance(
         &mut self,
         position: [i32; 3],
         kind: ContainerKind,
@@ -72,7 +72,7 @@ impl ContainerLids {
         *value
     }
 
-    pub(super) fn finish(&mut self) {
+    pub fn finish(&mut self) {
         let frame = self.frame;
         self.openness
             .retain(|_, (value, seen)| *seen == frame && *value > 0.0);

@@ -16,6 +16,7 @@ members = [
     "crates/bridge",
     "web/transport",
     "web/client",
+    "crates/block-entity-presentation",
     "crates/block-overlay",
     "crates/block-transform",
     "crates/bootstrap-ui",

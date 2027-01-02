@@ -1,7 +1,7 @@
+use block_entity_presentation::describe::PlantBlock;
 use protocol::{BlockEventEvent, WorldBootstrap, WorldEvent};
 use render_model::{BellAttachment, ChestModel, ChestPair, ChestVariant, Facing, ItemFrameModel};
 
-use super::super::describe::PlantBlock;
 use super::*;
 
 /// A stream, registries, font and textured scene for resolving templates outside the system.

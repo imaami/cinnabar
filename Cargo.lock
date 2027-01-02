@@ -1831,6 +1831,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-entity-presentation"
+version = "0.4.6"
+dependencies = [
+ "assets",
+ "chunk-pipeline",
+ "client-ui",
+ "client-world",
+ "gameplay",
+ "glam 0.34.4",
+ "hashbrown 0.16.1",
+ "protocol",
+ "render-api",
+ "render-model",
+ "serde_json",
+ "sha2",
+ "ui",
+ "ui-engine",
+ "world",
+]
+
+[[package]]
 name = "block-overlay"
 version = "0.4.6"
 dependencies = [
@@ -2299,6 +2320,7 @@ dependencies = [
  "assets",
  "base64",
  "bevy",
+ "block-entity-presentation",
  "block-overlay",
  "block-transform",
  "bootstrap-ui",

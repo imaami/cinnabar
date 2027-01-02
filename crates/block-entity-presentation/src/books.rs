@@ -1,12 +1,11 @@
 //! Enchanting-table books, ticked at the game rate like the native block actor.
 
-use bevy::platform::collections::HashMap;
-
-use bevy::math::Vec3;
+use glam::Vec3;
+use hashbrown::HashMap;
 use render_model::{BookPose, EnchantingBook};
 
 /// The local eye and every remote player's eye-level position, as Bedrock measures readers.
-pub(super) fn book_readers(stream: &chunk_pipeline::WorldStream, eye: Vec3) -> Vec<Vec3> {
+pub fn book_readers(stream: &chunk_pipeline::WorldStream, eye: Vec3) -> Vec<Vec3> {
     let remote = stream
         .authority()
         .remote_actors()
@@ -19,7 +18,7 @@ pub(super) fn book_readers(stream: &chunk_pipeline::WorldStream, eye: Vec3) -> V
 const MAX_CATCH_UP_TICKS: u64 = 20;
 
 #[derive(Debug, Default)]
-pub(super) struct TableBooks {
+pub struct TableBooks {
     /// Each book and the frame that last advanced it.
     books: HashMap<[i32; 3], (EnchantingBook, u64)>,
     frame: u64,
@@ -34,7 +33,7 @@ pub(super) struct TableBooks {
 impl TableBooks {
     /// Starts a frame at `ticks` game ticks; books not advanced before [`Self::finish`] are
     /// forgotten.
-    pub(super) fn begin(&mut self, ticks: f64) {
+    pub fn begin(&mut self, ticks: f64) {
         self.readers = None;
         self.frame = self.frame.wrapping_add(1);
         let ticks = ticks.max(0.0);
@@ -48,11 +47,7 @@ impl TableBooks {
 
     /// Runs the book at `position` through this frame's ticks with `players` (eye-level
     /// positions) as possible readers, and returns its pose for drawing.
-    pub(super) fn advance(
-        &mut self,
-        position: [i32; 3],
-        players: impl FnOnce() -> Vec<Vec3>,
-    ) -> BookPose {
+    pub fn advance(&mut self, position: [i32; 3], players: impl FnOnce() -> Vec<Vec3>) -> BookPose {
         let frame = self.frame;
         // A new book starts with a stamp other than this frame's, so its first draw ticks it.
         let (book, seen) = self
@@ -73,7 +68,7 @@ impl TableBooks {
     }
 
     /// Forgets books not advanced this frame; hidden books that advanced remain resident.
-    pub(super) fn finish(&mut self) {
+    pub fn finish(&mut self) {
         let frame = self.frame;
         self.books.retain(|_, (_, seen)| *seen == frame);
     }

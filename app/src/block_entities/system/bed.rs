@@ -1,21 +1,8 @@
-use render_model::{BedModel, BlockEntityKind, BlockEntityLight, bed_color};
+use block_entity_presentation::describe::bed;
+use render_model::{BedModel, BlockEntityKind, bed_color};
 use world::{BlockEntityKey, ChunkStore};
 
-use super::{
-    super::describe::bed, BlockEntityRuntime, PhysicsCollisionRegistries, block_info,
-    portals::PortalCell,
-};
-
-/// Whether `runtime_id` is a bed block, which a bed block entity draws.
-pub(super) fn is_bed(
-    collisions: &PhysicsCollisionRegistries,
-    mode: assets::NetworkIdMode,
-    runtime_id: u32,
-) -> bool {
-    assets::facts::BlockEntityFacts::pinned()
-        .for_registry(runtime_id, mode, collisions.breg_sha256())
-        .is_some_and(|backing| backing.entity.renderer == assets::facts::BlockEntityRenderer::Bed)
-}
+use super::{BlockEntityRuntime, PhysicsCollisionRegistries, block_info, portals::PortalCell};
 
 /// The pillow half of a bed block in the default colour, drawn from the palette until a block
 /// entity colours it. The foot half draws nothing.
@@ -62,23 +49,6 @@ pub(super) fn settle(cells: &mut Vec<PortalCell>, dye_at: impl Fn([i32; 3]) -> O
     });
 }
 
-/// Uses the brightest block and sky light from the bed's two halves.
-pub(super) fn light(
-    model: BedModel,
-    position: [i32; 3],
-    mut sample: impl FnMut([f32; 3]) -> (u8, u8),
-) -> BlockEntityLight {
-    let center = position.map(|value| value as f32 + 0.5);
-    let offset = model.other_half_offset();
-    let other = std::array::from_fn(|axis| center[axis] + offset[axis] as f32);
-    let (block, sky) = sample(center);
-    let (other_block, other_sky) = sample(other);
-    BlockEntityLight::Actor {
-        block: block.max(other_block),
-        sky: sky.max(other_sky),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,33 +91,5 @@ mod tests {
         let mut cells = vec![head(0)];
         settle(&mut cells, |block| (block == [4, 64, 4]).then_some(99));
         assert_eq!(cells, [head(0)]);
-    }
-
-    #[test]
-    fn bed_lighting_keeps_the_brightest_block_and_sky_channel_from_both_halves() {
-        for (direction, offset) in [
-            (0, [0.0, 0.0, -1.0]),
-            (1, [1.0, 0.0, 0.0]),
-            (2, [0.0, 0.0, 1.0]),
-            (3, [-1.0, 0.0, 0.0]),
-        ] {
-            let head = [10.5, 64.5, -9.5];
-            let foot = std::array::from_fn(|axis| head[axis] + offset[axis]);
-            let mut sampled = Vec::new();
-            let result = light(
-                BedModel {
-                    color: "red",
-                    head: true,
-                    direction,
-                },
-                [10, 64, -10],
-                |position| {
-                    sampled.push(position);
-                    if position == head { (2, 15) } else { (12, 4) }
-                },
-            );
-            assert_eq!(sampled, [head, foot]);
-            assert_eq!(result, BlockEntityLight::Actor { block: 12, sky: 15 });
-        }
     }
 }

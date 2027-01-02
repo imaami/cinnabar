@@ -1,5 +1,6 @@
 use std::cell::Cell;
 
+use block_entity_presentation::{describe::Template, routed::routed_entities};
 use render_model::BlockEntityKind;
 use world::{BLOCKS_PER_SUB_CHUNK, ChunkStore, RawBlockIds, SubChunkKey};
 

@@ -335,6 +335,14 @@ allowed_dependencies = ["bridge", "pack-json", "assets", "block-transform", "jso
 forbidden_transitive_dependencies = ["app", "cinnabar", "asset-compiler", "client-session", "client-ui", "client-presentation", "render"]
 test_support_features = ["test-support"]
 
+# Turns block entities into models for every client; each host scans its world and draws them.
+[[crates]]
+name = "block-entity-presentation"
+path = "crates/block-entity-presentation"
+allowed_dependencies = ["assets", "chunk-pipeline", "client-ui", "client-world", "gameplay", "protocol", "render-api", "render-model", "ui", "ui-engine", "world"]
+forbidden_dependencies = ["asset-compiler", "bevy", "wgpu"]
+forbidden_transitive_dependencies = ["app", "cinnabar", "asset-compiler", "client-presentation", "client-session", "render", "bevy", "bevy_*", "wgpu*"]
+
 # Compiles server block visuals; the client installs the overlay it returns.
 [[crates]]
 name = "block-overlay"
@@ -602,7 +610,7 @@ test_support_features = ["test-support"]
 [[crates]]
 name = "app"
 path = "app"
-allowed_dependencies = ["session-scope", "session-world", "cosmetics", "test-alloc", "simulation-clock", "actor-animation", "render-scene", "render-mode", "client-shell", "client-interaction", "client-runtime", "client-extensions", "client-packs", "client-state", "first-run", "bootstrap-ui", "crash-monitor", "launcher-host", "bridge", "crash-report", "experience-sdk", "mod-api", "mod-render", "acceptance", "assets", "block-overlay", "chunk-pipeline", "far-terrain", "client-presentation", "client-session", "client-ui", "client-world", "developer-control", "diagnostics", "gameplay", "gilrs", "inventory", "json-ui", "launcher", "libc", "meshing", "mimalloc", "mod-host", "objc2", "objc2-app-kit", "objc2-foundation", "objc2-quartz-core", "oreui", "pack-compiler", "pack-entity-compiler", "particles", "player-state", "protocol", "raw-window-handle", "render", "render-api", "render-model", "shaderpack", "resource-pack", "rich-presence", "semantic-input", "server-experience", "sim", "tracing-chrome", "tracing-tracy", "ui", "ui-engine", "ui-screens", "mod-ui", "update-manifest", "world", "test-time", "pack-runtime", "client-audio", "protocol-ids", "video-encode"]
+allowed_dependencies = ["session-scope", "session-world", "cosmetics", "test-alloc", "simulation-clock", "actor-animation", "render-scene", "render-mode", "client-shell", "client-interaction", "client-runtime", "client-extensions", "client-packs", "client-state", "first-run", "bootstrap-ui", "crash-monitor", "launcher-host", "bridge", "crash-report", "experience-sdk", "mod-api", "mod-render", "acceptance", "assets", "block-entity-presentation", "block-overlay", "chunk-pipeline", "far-terrain", "client-presentation", "client-session", "client-ui", "client-world", "developer-control", "diagnostics", "gameplay", "gilrs", "inventory", "json-ui", "launcher", "libc", "meshing", "mimalloc", "mod-host", "objc2", "objc2-app-kit", "objc2-foundation", "objc2-quartz-core", "oreui", "pack-compiler", "pack-entity-compiler", "particles", "player-state", "protocol", "raw-window-handle", "render", "render-api", "render-model", "shaderpack", "resource-pack", "rich-presence", "semantic-input", "server-experience", "sim", "tracing-chrome", "tracing-tracy", "ui", "ui-engine", "ui-screens", "mod-ui", "update-manifest", "world", "test-time", "pack-runtime", "client-audio", "protocol-ids", "video-encode"]
 forbidden_dependencies = ["asset-compiler"]
 forbidden_transitive_dependencies = ["asset-compiler"]
 
@@ -622,7 +630,7 @@ allowed_dependencies = ["app", "asset-compiler", "assets", "diagnostics", "first
 name = "cinnabar-thea1200"
 path = "packaging/thea1200/client"
 # Bevy-free, wgpu-free SDL2 + GLES 3.0 client for Mali-T720 / 471 MiB ARM32 Linux hosts.
-allowed_dependencies = ["assets", "block-transform", "bridge", "chunk-pipeline", "client-session", "client-ui", "client-world", "gameplay", "inventory", "json-ui", "launcher", "meshing", "pack-runtime", "player-state", "protocol", "protocol-ids", "render-api", "render-model", "resource-pack", "semantic-input", "sim", "simulation-clock", "test-time", "ui", "ui-engine", "ui-screens", "world"]
+allowed_dependencies = ["assets", "block-entity-presentation", "block-transform", "bridge", "chunk-pipeline", "client-session", "client-ui", "client-world", "gameplay", "inventory", "json-ui", "launcher", "meshing", "pack-runtime", "player-state", "protocol", "protocol-ids", "render-api", "render-model", "resource-pack", "semantic-input", "sim", "simulation-clock", "test-time", "ui", "ui-engine", "ui-screens", "world"]
 forbidden_dependencies = ["asset-compiler"]
 forbidden_transitive_dependencies = ["app", "cinnabar", "render", "asset-compiler"]
 

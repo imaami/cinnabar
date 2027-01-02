@@ -783,7 +783,7 @@ closes_when = "Native measurements replace them."
 [[gap]]
 id = "world-sign-geometry"
 kind = "provisional"
-paths = ["crates/render-model/src/block_entity/sign.rs", "app/src/block_entities/sign_text.rs"]
+paths = ["crates/render-model/src/block_entity/sign.rs", "crates/block-entity-presentation/src/sign_text.rs"]
 summary = "Standing and hanging sign boards, posts, supports, UVs and text placement are provisional."
 closes_when = "Exact geometry is established and a static-sign gallery passes."
 

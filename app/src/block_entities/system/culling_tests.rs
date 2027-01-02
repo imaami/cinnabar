@@ -1,6 +1,6 @@
+use block_entity_presentation::describe::{HeldItem, PlantBlock};
 use render_model::{ChestModel, ChestPair, ChestVariant, Facing};
 
-use super::super::super::describe::{HeldItem, PlantBlock};
 use super::*;
 
 const GENERATION: u64 = 7;

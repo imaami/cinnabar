@@ -26,7 +26,7 @@ const BLACK_OUTLINE_RGB: [u8; 3] = [0xF0, 0xEB, 0xCC];
 /// One face's text as stored in the block entity, with its canvas cache key computed once
 /// because every drawn sign looks its canvas up each frame.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct SignTextSpec {
+pub struct SignTextSpec {
     text: String,
     /// `SignTextColor` as ARGB; alpha is ignored.
     color_argb: i32,
@@ -42,7 +42,7 @@ pub(super) struct SignTextSpec {
 
 impl SignTextSpec {
     /// A face showing `text` in `SignTextColor` `color_argb`, glowing or not.
-    pub(super) fn new(
+    pub fn new(
         text: String,
         color_argb: i32,
         glowing: bool,
@@ -67,7 +67,7 @@ impl SignTextSpec {
     }
 
     /// Keeps formatting codes active on the source lines below when `persist` is set.
-    pub(super) fn persisting_formatting(mut self, persist: bool) -> Self {
+    pub fn persisting_formatting(mut self, persist: bool) -> Self {
         if persist {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             (self.key, persist).hash(&mut hasher);
@@ -78,19 +78,19 @@ impl SignTextSpec {
     }
 
     /// Whether the text ignores world light.
-    pub(super) const fn glowing(&self) -> bool {
+    pub const fn glowing(&self) -> bool {
         self.glowing
     }
 
     /// Whether the face draws anything.
-    pub(super) fn is_visible(&self) -> bool {
+    pub fn is_visible(&self) -> bool {
         self.text
             .chars()
             .any(|character| !character.is_whitespace())
     }
 
     /// Identifies this face's canvas; equal specs share one key.
-    pub(super) const fn cache_key(&self) -> u64 {
+    pub const fn cache_key(&self) -> u64 {
         self.key
     }
 
@@ -111,7 +111,7 @@ impl SignTextSpec {
 }
 
 /// Width of `text` in design pixels as one unwrapped line, or `None` if the font cannot lay it out.
-pub(crate) fn line_width_design_pixels(
+pub fn line_width_design_pixels(
     text: &str,
     font: &CompiledFontCatalog,
     layouts: &mut TextLayoutCache,
@@ -167,7 +167,7 @@ fn layout_request<'a>(
 
 /// Rasterizes `spec` into a `TEXT_CELL` RGBA8 canvas. A source line the font cannot lay out
 /// stays blank.
-pub(super) fn rasterize(
+pub fn rasterize(
     spec: &SignTextSpec,
     font: &CompiledFontCatalog,
     layouts: &mut TextLayoutCache,
@@ -306,7 +306,7 @@ mod tests {
     /// The installed UI font, or `None` when its local carrier is absent.
     fn installed_font() -> Option<CompiledFontCatalog> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../.local/assets/compiled/ui-cinnangles-sans-v1.mcbefont");
+            .join("../../.local/assets/compiled/ui-cinnangles-sans-v1.mcbefont");
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

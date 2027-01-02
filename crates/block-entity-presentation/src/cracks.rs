@@ -1,20 +1,76 @@
 //! Projects committed crack progress onto model surfaces.
 
+use assets::facts::{BlockEntityFacts, BlockEntityRenderer};
+use chunk_pipeline::WorldStream;
 use client_world::ActiveBlockCrack;
-use render_model::{CrackInstance, CrackShape};
-
-/// The destroy stage (`0..=9`) for progress below completion.
-pub(super) fn stage_for_progress(progress: f32) -> u8 {
-    ((progress * 10.0) as u8).min(9)
-}
+use gameplay::movement::PhysicsCollisionRegistries;
+use render_model::{CrackInstance, CrackShape, CrackShapeCache, bed_crack_shape};
+use world::{ChunkStore, SUB_CHUNK_SIDE, SubChunkKey};
 
 /// The block layers stored at a crack position.
-pub(super) type CrackLayers = [Option<u32>; world::MAX_STORAGE_COUNT];
+pub type CrackLayers = [Option<u32>; world::MAX_STORAGE_COUNT];
+
+/// The cracks of `entries` on the surfaces of the blocks they cover.
+pub fn cracks_on_blocks(
+    entries: &[ActiveBlockCrack],
+    stream: &WorldStream,
+    collisions: &PhysicsCollisionRegistries,
+    shapes: &mut CrackShapeCache,
+) -> Vec<CrackInstance> {
+    let assets = stream.runtime_assets();
+    let store = stream.collision_store();
+    let mode = stream.network_id_mode();
+    let dimension = stream.current_dimension();
+    let entries = with_second_parts(entries, |entry| {
+        second_part(collisions, store, mode, dimension, entry)
+    });
+    crack_instances(&entries, |entry| {
+        let runtime_id = entry.layers.iter().flatten().next().copied();
+        let template = runtime_id.and_then(|id| {
+            assets.model_template_at(mode, id, entry.position, |position| {
+                layers_at(store, dimension, position)?[0]
+            })
+        });
+        let shape = shapes.shape(assets, mode, runtime_id, entry.position, template);
+        // A bed has no terrain faces, so only its own mattress-height box fits it.
+        match (shape, runtime_id) {
+            (CrackShape::Cube, Some(id)) if is_bed(collisions, mode, id) => bed_crack_shape(),
+            (shape, _) => shape,
+        }
+    })
+}
+
+/// The block layers at `position`, if its sub-chunk is loaded.
+pub fn layers_at(store: &ChunkStore, dimension: i32, position: [i32; 3]) -> Option<CrackLayers> {
+    let side = SUB_CHUNK_SIDE as i32;
+    let [x, y, z] = position.map(|value| value.div_euclid(side));
+    let sub_chunk = store.sub_chunk(SubChunkKey::new(dimension, x, y, z))?;
+    let [x, y, z] = position.map(|value| value.rem_euclid(side) as u8);
+    Some(std::array::from_fn(|layer| {
+        sub_chunk.runtime_id(layer, x, y, z)
+    }))
+}
+
+/// Whether `runtime_id` is a bed block, which a bed block entity draws.
+fn is_bed(
+    collisions: &PhysicsCollisionRegistries,
+    mode: assets::NetworkIdMode,
+    runtime_id: u32,
+) -> bool {
+    BlockEntityFacts::pinned()
+        .for_registry(runtime_id, mode, collisions.breg_sha256())
+        .is_some_and(|backing| backing.entity.renderer == BlockEntityRenderer::Bed)
+}
+
+/// The destroy stage (`0..=9`) for progress below completion.
+fn stage_for_progress(progress: f32) -> u8 {
+    ((progress * 10.0) as u8).min(9)
+}
 
 /// Each crack plus the other block of its two-block structure, as vanilla cracks both halves of
 /// a door or bed together. `second_part` gives the other block's position and layers; a position
 /// that already has its own crack keeps it.
-pub(super) fn with_second_parts(
+fn with_second_parts(
     entries: &[ActiveBlockCrack],
     mut second_part: impl FnMut(&ActiveBlockCrack) -> Option<([i32; 3], CrackLayers)>,
 ) -> Vec<ActiveBlockCrack> {
@@ -36,33 +92,24 @@ pub(super) fn with_second_parts(
 
 /// The other block of `entry`'s two-block structure and its layers, while that block is still
 /// the same kind (a lone door half has no partner to crack).
-pub(super) fn second_part(
-    collisions: &client_interaction::movement::PhysicsCollisionRegistries,
-    store: &world::ChunkStore,
+fn second_part(
+    collisions: &PhysicsCollisionRegistries,
+    store: &ChunkStore,
     mode: assets::NetworkIdMode,
     dimension: i32,
-    entry: &client_world::ActiveBlockCrack,
+    entry: &ActiveBlockCrack,
 ) -> Option<([i32; 3], CrackLayers)> {
     let id = entry.layers[0]?;
     let offset = collisions.second_part_offset(mode, id)?;
     let position: [i32; 3] = std::array::from_fn(|axis| entry.position[axis] + offset[axis]);
-    let side = world::SUB_CHUNK_SIDE as i32;
-    let key = world::SubChunkKey::new(
-        dimension,
-        position[0].div_euclid(side),
-        position[1].div_euclid(side),
-        position[2].div_euclid(side),
-    );
-    let chunk = store.sub_chunk(key)?;
-    let [x, y, z] = position.map(|value| value.rem_euclid(side) as u8);
-    let layers: CrackLayers = std::array::from_fn(|layer| chunk.runtime_id(layer, x, y, z));
+    let layers = layers_at(store, dimension, position)?;
     let other = layers[0]?;
     (collisions.block_identifier(mode, other) == collisions.block_identifier(mode, id))
         .then_some((position, layers))
 }
 
 /// Draws positive committed progress without maintaining another crack lifecycle.
-pub(super) fn crack_instances(
+fn crack_instances(
     entries: &[ActiveBlockCrack],
     mut shape_of: impl FnMut(&ActiveBlockCrack) -> CrackShape,
 ) -> Vec<CrackInstance> {

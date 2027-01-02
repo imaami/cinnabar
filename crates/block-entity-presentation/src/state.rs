@@ -1,8 +1,43 @@
-//! Block-state properties parsed from the registry's canonical state JSON.
+//! A block's identity and its state properties, parsed from the registry's canonical state JSON.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
+use assets::{
+    NetworkIdMode,
+    facts::{BlockEntityBacking, BlockEntityFacts},
+};
+use gameplay::movement::PhysicsCollisionRegistries;
 use serde_json::Value;
+
+/// What the registries know about the block a block entity belongs to.
+pub struct BlockInfo {
+    pub name: Arc<str>,
+    pub state: BlockState,
+    /// The block entity the block carries, if it has one.
+    pub backing: Option<BlockEntityBacking<'static>>,
+}
+
+impl BlockInfo {
+    /// Looks up the block of `runtime_id`, or `None` for an id the session doesn't know.
+    pub fn of(
+        registries: &PhysicsCollisionRegistries,
+        mode: NetworkIdMode,
+        runtime_id: u32,
+    ) -> Option<Self> {
+        Some(Self {
+            name: Arc::from(registries.block_identifier(mode, runtime_id)?),
+            state: registries
+                .block_canonical_state(mode, runtime_id)
+                .map(BlockState::parse)
+                .unwrap_or_default(),
+            backing: BlockEntityFacts::pinned().for_registry(
+                runtime_id,
+                mode,
+                registries.breg_sha256(),
+            ),
+        })
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum StateValue {
@@ -11,11 +46,11 @@ enum StateValue {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct BlockState(BTreeMap<Box<str>, StateValue>);
+pub struct BlockState(BTreeMap<Box<str>, StateValue>);
 
 impl BlockState {
     /// Accepts typed (`{"type": .., "value": ..}`) and plain values; anything else is ignored.
-    pub(super) fn parse(canonical: &str) -> Self {
+    pub fn parse(canonical: &str) -> Self {
         let Ok(Value::Object(map)) = serde_json::from_str::<Value>(canonical) else {
             return Self::default();
         };
@@ -38,14 +73,14 @@ impl BlockState {
         Self(values)
     }
 
-    pub(super) fn int(&self, key: &str) -> Option<i64> {
+    pub fn int(&self, key: &str) -> Option<i64> {
         match self.0.get(key)? {
             StateValue::Int(value) => Some(*value),
             StateValue::Text(_) => None,
         }
     }
 
-    pub(super) fn text(&self, key: &str) -> Option<&str> {
+    pub fn text(&self, key: &str) -> Option<&str> {
         match self.0.get(key)? {
             StateValue::Text(value) => Some(value),
             StateValue::Int(_) => None,

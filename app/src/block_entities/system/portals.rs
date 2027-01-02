@@ -150,18 +150,9 @@ pub(super) fn submit<'a>(
         if center.distance_squared(eye) <= super::SCAN_RADIUS_BLOCKS * super::SCAN_RADIUS_BLOCKS
             && admit(kind, *block)
         {
-            let light = match kind {
-                BlockEntityKind::Bed(model) => super::bed::light(*model, *block, &mut sample),
-                _ => {
-                    super::piston_arms::light_sample(kind, *block).map_or(1.0.into(), |position| {
-                        let (block, sky) = sample(position);
-                        super::model_light(kind, block, sky)
-                    })
-                }
-            };
             submissions.push(BlockEntitySubmission {
                 block: *block,
-                light,
+                light: super::light(kind, *block, &mut sample),
                 kind: kind.clone(),
             });
         }

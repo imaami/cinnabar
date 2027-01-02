@@ -4,10 +4,10 @@ use assets::block_entity_geometry::chalkboard::ChalkboardSize;
 use render_model::ChalkboardModel;
 use world::NbtCompound;
 
-use super::state::BlockState;
+use crate::state::BlockState;
 
 /// Draws the complete model only at its base, avoiding one copy per occupied block.
-pub(super) fn model(
+pub(crate) fn model(
     state: &BlockState,
     nbt: &NbtCompound,
     position: [i32; 3],

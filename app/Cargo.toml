@@ -93,6 +93,7 @@ client-state = { path = "../crates/client-state" }
 client-audio = { path = "../crates/client-audio" }
 client-packs = { path = "../crates/client-packs" }
 pack-runtime = { path = "../crates/pack-runtime" }
+block-entity-presentation = { path = "../crates/block-entity-presentation" }
 block-overlay = { path = "../crates/block-overlay" }
 diagnostics = { path = "../crates/diagnostics" }
 client-presentation = { path = "../crates/client-presentation" }

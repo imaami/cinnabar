@@ -1,0 +1,31 @@
+[package]
+name = "block-entity-presentation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[package.metadata.cinnabar]
+reads = ["assets/cinnangles-sans-source.json"]
+
+[dependencies]
+assets = { path = "../assets" }
+chunk-pipeline = { path = "../chunk-pipeline" }
+client-ui = { path = "../client-ui" }
+client-world = { path = "../client-world" }
+gameplay = { path = "../gameplay" }
+glam.workspace = true
+hashbrown = "0.16"
+protocol = { path = "../protocol" }
+render-api = { path = "../render-api" }
+render-model = { path = "../render-model" }
+serde_json = "1"
+ui = { path = "../ui" }
+world = { path = "../world" }
+
+[dev-dependencies]
+sha2.workspace = true
+ui-engine = { path = "../ui-engine", features = ["test-support"] }
+
+[lints]
+workspace = true

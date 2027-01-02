@@ -1,13 +1,13 @@
 //! Skips geometry preparation outside the view or in sections the cave graph hides.
 
 use bevy::math::Mat4;
+use block_entity_presentation::describe::Template;
 use render_model::{
     BLOCK_ENTITY_REACH_BLOCKS, BlockEntityKind, BlockEntityScene, ITEM_HOLDER_REACH_BLOCKS,
     WorldBox, beacon_beam_box, block_reach_box,
 };
 use world::SubChunkKey;
 
-use super::super::describe::Template;
 use session_world::visibility::CaveVisibilityCache;
 
 /// Only the clip test is reusable. Cave visibility, terrain occlusion, animation and light

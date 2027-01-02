@@ -10,22 +10,25 @@ use bevy::prelude::{
     With,
 };
 use render_model::{
-    AtlasRect, BellModel, BlockEntityKind, BlockEntityLight, BlockEntityScene,
-    BlockEntitySubmission, ConduitModel, CrackShape, CrackShapeCache, FramedMap, SceneClock,
-    SignFace, SignModel, StaticItemPlacement, item_frame_block_transform,
-    item_frame_item_transform, matrix_rows,
+    AtlasRect, BellModel, BlockEntityKind, BlockEntityScene, BlockEntitySubmission, ConduitModel,
+    CrackShapeCache, FramedMap, SceneClock, SignFace, SignModel, StaticItemPlacement,
+    item_frame_block_transform, item_frame_item_transform, matrix_rows,
 };
 use session_scope::{SessionScopeExt, SessionScoped};
 use ui::TextLayoutCache;
 use world::{ChunkKey, SUB_CHUNK_SIDE, SubChunkKey};
 
-use super::{
+use block_entity_presentation::{
+    bell_rings::{BELL_RING_EVENT_TYPE, BellRings, bell_elapsed, prune_bell_rings},
     books::{self, book_readers},
     containers::{ContainerKind, ContainerLids, cue_is_open},
-    cracks::{crack_instances, second_part, with_second_parts},
+    cracks::cracks_on_blocks,
     describe::{HeldItem, Template, describe, overlay_items},
+    light::light,
+    piston_arms as piston_motion,
+    routed::routed_entities,
     sign_text,
-    state::BlockState,
+    state::BlockInfo,
 };
 use client_shell::ui_resources::UiRuntimeResource;
 use {
@@ -46,9 +49,6 @@ mod beacon;
 #[cfg(test)]
 mod beacon_tests;
 mod bed;
-mod bell_rings;
-mod piston_arms;
-use bell_rings::{BELL_RING_EVENT_TYPE, bell_elapsed, prune_bell_rings};
 pub(super) mod columns;
 mod crystal_beams;
 mod culling;
@@ -57,6 +57,7 @@ mod dragon_death;
 mod held_culling_tests;
 mod loyalty_ropes;
 mod maps;
+mod piston_arms;
 mod placement;
 mod portals;
 use placement::{held_placement, overlay_item_placements};
@@ -116,12 +117,6 @@ pub(crate) fn block_entity_scene(assets: Option<&RuntimeBlockEntityAssets>) -> B
 #[derive(Resource)]
 pub(crate) struct BlockEntityFont(pub(crate) Arc<RuntimeFontCatalog>);
 
-struct BlockInfo {
-    name: Arc<str>,
-    state: BlockState,
-    backing: Option<assets::facts::BlockEntityBacking<'static>>,
-}
-
 #[derive(Resource)]
 pub(crate) struct BlockEntityRuntime {
     lids: ContainerLids,
@@ -137,8 +132,8 @@ pub(crate) struct BlockEntityRuntime {
     blocks: HashMap<u32, Option<Arc<BlockInfo>>>,
     layouts: TextLayoutCache,
     shapes: CrackShapeCache,
-    bell_rings: HashMap<[i32; 3], (u64, f64)>,
-    piston_motions: HashMap<[i32; 3], piston_arms::PistonMotion>,
+    bell_rings: BellRings,
+    piston_motions: piston_motion::PistonMotions,
     /// Framed map ids seen this frame without an image.
     missing_maps: Vec<i64>,
     /// Session and dimension the runtime-id keyed caches were filled from.
@@ -179,8 +174,8 @@ impl BlockEntityRuntime {
             blocks: HashMap::new(),
             layouts: TextLayoutCache::new(TEXT_CACHE_ENTRIES, TEXT_CACHE_BYTES),
             shapes: CrackShapeCache::default(),
-            bell_rings: HashMap::new(),
-            piston_motions: HashMap::new(),
+            bell_rings: BellRings::new(),
+            piston_motions: piston_motion::PistonMotions::new(),
             missing_maps: Vec::new(),
             session: None,
             beam_source: None,
@@ -246,17 +241,6 @@ pub(crate) fn configure(app: &mut App, font: Arc<RuntimeFontCatalog>) {
         );
 }
 
-/// Light coordinates for a block entity drawn through the native entity material.
-fn model_light(kind: &BlockEntityKind, block: u8, sky: u8) -> BlockEntityLight {
-    match kind {
-        // Portal surfaces are drawn unlit; the primary palette never submits them here.
-        BlockEntityKind::EndPortal | BlockEntityKind::EndGateway => 1.0.into(),
-        // Every other world block entity samples the shared environment lightmap, so
-        // night vision, brightness, darkness and colored light reach it like terrain.
-        _ => BlockEntityLight::Actor { block, sky },
-    }
-}
-
 /// Caches the canonical state and generated route for one admitted runtime identity.
 fn block_info(
     runtime: &mut BlockEntityRuntime,
@@ -267,22 +251,7 @@ fn block_info(
     runtime
         .blocks
         .entry(runtime_id)
-        .or_insert_with(|| {
-            let name = collisions.block_identifier(mode, runtime_id)?;
-            let state = collisions
-                .block_canonical_state(mode, runtime_id)
-                .map(BlockState::parse)
-                .unwrap_or_default();
-            Some(Arc::new(BlockInfo {
-                name: Arc::from(name),
-                state,
-                backing: assets::facts::BlockEntityFacts::pinned().for_registry(
-                    runtime_id,
-                    mode,
-                    collisions.breg_sha256(),
-                ),
-            }))
-        })
+        .or_insert_with(|| BlockInfo::of(collisions, mode, runtime_id).map(Arc::new))
         .clone()
 }
 
@@ -399,35 +368,7 @@ pub(crate) fn update_block_entity_scene(
         .block_crack_snapshot()
         .filter(|snapshot| snapshot.dimension == dimension)
         .map_or_else(Vec::new, |snapshot| {
-            let assets = stream.runtime_assets();
-            let shapes = &mut runtime.shapes;
-            let entries = with_second_parts(&snapshot.entries, |entry| {
-                second_part(&collisions, store, mode, dimension, entry)
-            });
-            crack_instances(&entries, |entry| {
-                let runtime_id = entry.layers.iter().flatten().next().copied();
-                let template = runtime_id.and_then(|id| {
-                    assets.model_template_at(mode, id, entry.position, |position| {
-                        let side = SUB_CHUNK_SIDE as i32;
-                        let key = SubChunkKey::new(
-                            dimension,
-                            position[0].div_euclid(side),
-                            position[1].div_euclid(side),
-                            position[2].div_euclid(side),
-                        );
-                        let [x, y, z] = position.map(|value| value.rem_euclid(side) as u8);
-                        store.sub_chunk(key)?.runtime_id(0, x, y, z)
-                    })
-                });
-                let shape = shapes.shape(assets, mode, runtime_id, entry.position, template);
-                // A bed has no terrain faces, so only its own mattress-height box fits it.
-                match (shape, runtime_id) {
-                    (CrackShape::Cube, Some(id)) if bed::is_bed(&collisions, mode, id) => {
-                        render_model::bed_crack_shape()
-                    }
-                    (shape, _) => shape,
-                }
-            })
+            cracks_on_blocks(&snapshot.entries, stream, &collisions, &mut runtime.shapes)
         });
 
     runtime.books.begin(clock.ticks);
@@ -510,7 +451,7 @@ pub(crate) fn update_block_entity_scene(
                             });
                         },
                     );
-                    scan.entities = columns::routed_entities(
+                    scan.entities = routed_entities(
                         chunk,
                         std::mem::take(&mut scan.entities),
                         |id, runtime_id, nbt, position| {
@@ -640,16 +581,7 @@ pub(crate) fn update_block_entity_scene(
                 ) {
                     continue;
                 }
-                let light = if let BlockEntityKind::Bed(model) = &kind {
-                    bed::light(*model, [x, y, z], |position| {
-                        stream.light_level_at(position)
-                    })
-                } else {
-                    let sample =
-                        piston_arms::light_sample(&kind, [x, y, z]).unwrap_or(center.to_array());
-                    let (block_light, sky_light) = stream.light_level_at(sample);
-                    model_light(&kind, block_light, sky_light)
-                };
+                let light = light(&kind, [x, y, z], |position| stream.light_level_at(position));
                 submissions.push(BlockEntitySubmission {
                     block: [x, y, z],
                     light,
@@ -675,7 +607,7 @@ pub(crate) fn update_block_entity_scene(
     }
     runtime.columns = scans;
     runtime.settled = settled.then_some(window);
-    piston_arms::prune(&mut runtime.piston_motions, now_seconds);
+    piston_motion::prune(&mut runtime.piston_motions, now_seconds);
     prune_bell_rings(&mut runtime.bell_rings, now_seconds, |position| {
         stream
             .block_event_cue(*position)
@@ -833,7 +765,8 @@ fn resolve(
             })
         }),
         &Template::PistonArm { .. } => {
-            piston_arms::resolve(template, position, context.now_seconds, runtime)
+            let motions = &mut runtime.piston_motions;
+            piston_motion::resolve(template, position, context.now_seconds, motions)
                 .filter(|_| !hidden)
         }
         &Template::Bell {

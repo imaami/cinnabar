@@ -18,26 +18,26 @@ use render_model::{
 };
 use world::NbtCompound;
 
-use super::{sign_text::SignTextSpec, state::BlockState};
+use crate::{sign_text::SignTextSpec, state::BlockState};
 use client_ui::ui_runtime::sign_editor::{HANGING_WRAP_PIXELS, STANDING_WRAP_PIXELS};
 
 const DEFAULT_SIGN_COLOR: i32 = -0x1000000;
 
 /// An item stack held by a block entity.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct HeldItem {
-    pub(super) identifier: Arc<str>,
-    pub(super) metadata: u32,
-    pub(super) shield_pattern: Option<Arc<render_api::ShieldPattern>>,
+pub struct HeldItem {
+    pub identifier: Arc<str>,
+    pub metadata: u32,
+    pub shield_pattern: Option<Arc<render_api::ShieldPattern>>,
     /// The stack's armor trim, which selects its trimmed icon wherever it is drawn.
-    pub(super) trim: Option<render_api::ItemTrim>,
+    pub trim: Option<render_api::ItemTrim>,
 }
 
 /// A retained plant block with all typed state selectors used to resolve its world identity.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct PlantBlock {
-    pub(super) identifier: Arc<str>,
-    pub(super) states: serde_json::Map<String, serde_json::Value>,
+pub struct PlantBlock {
+    pub identifier: Arc<str>,
+    pub states: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Reads only usable block-state tag types; malformed plants do not become inventory icons.
@@ -69,7 +69,7 @@ fn plant_block(plant: &NbtCompound) -> Option<PlantBlock> {
 
 /// A block entity's drawing plan before per-frame animation and text resolution.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Template {
+pub enum Template {
     Static(BlockEntityKind),
     ItemFrame {
         model: ItemFrameModel,
@@ -121,7 +121,7 @@ pub(super) enum Template {
 
 /// Plans the item overlays of an overlay host's `overlays`, resolved by `ids`, while `backing`,
 /// the cell's block, is their host; `None` when it draws no item.
-pub(super) fn overlay_items(
+pub fn overlay_items(
     overlays: &world::CellOverlays,
     ids: &dyn world::BlockIds,
     backing: u32,
@@ -248,7 +248,7 @@ fn sign_mount(backing: BlockEntityBacking<'_>, state: &BlockState) -> Option<Sig
 
 /// Plans one bed half from its block state and the dye id its block entity names.
 /// Without a dye the bed shows the default colour; an unknown dye id draws nothing.
-pub(super) fn bed(state: &BlockState, dye: Option<i64>) -> Option<BedModel> {
+pub fn bed(state: &BlockState, dye: Option<i64>) -> Option<BedModel> {
     Some(BedModel {
         color: bed_color(dye.unwrap_or(DEFAULT_BED_DYE))?,
         head: state.int(BlockProperty::HeadPieceBit.name()) == Some(1),
@@ -258,11 +258,7 @@ pub(super) fn bed(state: &BlockState, dye: Option<i64>) -> Option<BedModel> {
 
 /// Plans a piston head from its block, and from its actor data when the server sent any; a piston
 /// without actor data shows a retracted head.
-pub(super) fn piston_arm(
-    name: &str,
-    state: &BlockState,
-    nbt: Option<&NbtCompound>,
-) -> Option<Template> {
+pub fn piston_arm(name: &str, state: &BlockState, nbt: Option<&NbtCompound>) -> Option<Template> {
     let facing = u8::try_from(state.int(BlockProperty::FacingDirection.name())?).ok()?;
     if usize::from(facing) >= assets::block_shapes::PISTON_DIRECTIONS.len() {
         return None;
@@ -329,7 +325,7 @@ fn sign(
 }
 
 /// Plans the draw for one block entity, or `None` when nothing should be drawn.
-pub(super) fn describe(
+pub fn describe(
     id: &str,
     backing: BlockEntityBacking<'_>,
     block_name: &str,
@@ -380,7 +376,7 @@ pub(super) fn describe(
         }
         BlockEntityRenderer::Bed => bed(state, Some(nbt.integer("color")?))
             .map(|model| Template::Static(BlockEntityKind::Bed(model))),
-        BlockEntityRenderer::Chalkboard => super::chalkboard::model(state, nbt, position)
+        BlockEntityRenderer::Chalkboard => crate::chalkboard::model(state, nbt, position)
             .map(|model| Template::Static(BlockEntityKind::Chalkboard(model))),
         BlockEntityRenderer::Banner => banner(backing, state, nbt),
         BlockEntityRenderer::Sign => sign(backing, state, nbt),
