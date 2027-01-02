@@ -8,17 +8,20 @@ use glam::Vec3;
 use glow::HasContext as _;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Optional compiled HUD/icon carriers uploaded on demand to GLES 3.0.
 pub struct HudAssets {
     sprites: HashMap<HudTextureRole, glow::Texture>,
-    pub icons: Option<RuntimeIconCatalog>,
+    pub pictures: Option<Arc<RuntimeHudCatalog>>,
+    pub icons: Option<Arc<RuntimeIconCatalog>>,
 }
 
 impl HudAssets {
     /// Loads `vanilla-v1.mcbehud` and `vanilla-v1.mcbeico` from `assets_dir` when present.
     pub fn load(gl: &glow::Context, ui: &Ui2dRenderer, assets_dir: Option<&Path>) -> Self {
         let mut sprites = HashMap::new();
+        let mut pictures = None;
         let mut icons = None;
         if let Some(dir) = assets_dir {
             let hud_path = dir.join(assets::carriers::HUD.output);
@@ -59,15 +62,20 @@ impl HudAssets {
                         sprites.insert(role, handle);
                     }
                 }
+                pictures = Some(Arc::new(catalog));
             }
             let icon_path = dir.join(assets::carriers::ICON.output);
             if let Ok(bytes) = std::fs::read(&icon_path)
                 && let Ok(catalog) = RuntimeIconCatalog::decode(&bytes)
             {
-                icons = Some(catalog);
+                icons = Some(Arc::new(catalog));
             }
         }
-        Self { sprites, icons }
+        Self {
+            sprites,
+            pictures,
+            icons,
+        }
     }
 
     pub fn sprite(&self, role: HudTextureRole) -> Option<glow::Texture> {
@@ -198,7 +206,7 @@ pub fn draw_hud(
             ];
             if !ui.draw_item_icon(
                 gl,
-                hud.icons.as_ref(),
+                hud.icons.as_deref(),
                 &item.identifier,
                 item.metadata,
                 icon_rect,
@@ -256,6 +264,10 @@ pub fn draw_hud(
     // 3. Survival status bars (XP, Health hearts, Armor, Hunger drumsticks, Oxygen bubbles).
     let mut above_bar_y = bar_y - 10.0 * gui_scale;
     if !items.is_creative() {
+        let vitals = items.ui.hud();
+        let (xp_level, xp_progress) = vitals
+            .experience()
+            .map_or((0, 0.0), |xp| (xp.level, xp.progress));
         let xp_h = 5.0 * gui_scale;
         let xp_y = bar_y - xp_h - 3.0 * gui_scale;
         if let Some(bg) = hud.sprite(HudTextureRole::ExperienceBarBackground182) {
@@ -268,9 +280,9 @@ pub fn draw_hud(
                 false,
             );
             if let Some(fill) = hud.sprite(HudTextureRole::ExperienceBarProgress182)
-                && items.xp_progress > 0.005
+                && xp_progress > 0.005
             {
-                let frac = items.xp_progress.clamp(0.0, 1.0);
+                let frac = xp_progress.clamp(0.0, 1.0);
                 ui.sprite(
                     gl,
                     fill,
@@ -284,12 +296,12 @@ pub fn draw_hud(
             ui.rect(gl, [bar_x, xp_y, bar_w, xp_h], [0.08, 0.12, 0.08, 0.85]);
             ui.rect(
                 gl,
-                [bar_x, xp_y, bar_w * items.xp_progress.clamp(0.0, 1.0), xp_h],
+                [bar_x, xp_y, bar_w * xp_progress.clamp(0.0, 1.0), xp_h],
                 [0.46, 0.92, 0.24, 0.95],
             );
         }
-        if items.xp_level > 0 {
-            let lvl = items.xp_level.to_string();
+        if xp_level > 0 {
+            let lvl = xp_level.to_string();
             ui.text_centered(
                 gl,
                 &lvl,
@@ -306,7 +318,7 @@ pub fn draw_hud(
         above_bar_y = vitals_y - 8.0 * gui_scale;
 
         // 10 hearts on the left.
-        let health_half = items.health[0].round().clamp(0.0, 20.0) as i32;
+        let health_half = points(vitals.health());
         for i in 0..10i32 {
             let hx = bar_x + i as f32 * step;
             draw_vital_icon(
@@ -348,7 +360,7 @@ pub fn draw_hud(
         }
 
         // 10 hunger drumsticks on the right (right-to-left like vanilla).
-        let hunger_half = items.hunger[0].round().clamp(0.0, 20.0) as i32;
+        let hunger_half = points(vitals.hunger());
         for i in 0..10i32 {
             let fx = bar_x + bar_w - icon_s - i as f32 * step;
             draw_vital_icon(
@@ -367,9 +379,11 @@ pub fn draw_hud(
         }
 
         // Oxygen bubbles above hunger when underwater.
-        if underwater || items.air_supply[0] < items.air_supply[1] {
-            let max_air = items.air_supply[1].max(1) as f32;
-            let bubbles = ((items.air_supply[0].max(0) as f32 / max_air) * 10.0).ceil() as i32;
+        let air = vitals.air().map_or(1.0, |air| {
+            f32::from(air.current()) / f32::from(air.maximum())
+        });
+        if underwater || air < 1.0 {
+            let bubbles = (air * 10.0).ceil() as i32;
             let bubble_y = vitals_y - icon_s - 2.0 * gui_scale;
             for i in 0..bubbles.clamp(0, 10) {
                 let bx = bar_x + bar_w - icon_s - i as f32 * step;
@@ -425,7 +439,7 @@ pub fn draw_hud(
 
     // 6. Controls hint (top-right, subtle) and optional F3 debug bar (top-left).
     if !menu_open {
-        let hint = "E: BLOCKS  ESC: MENU  F3: INFO";
+        let hint = "E: INVENTORY  ESC: MENU  F3: INFO";
         let hw = ui.measure_text(hint, 1.5);
         ui.rect(
             gl,
@@ -496,6 +510,14 @@ pub fn draw_loading_screen(
         2.0,
         [0.78, 0.86, 0.80, 0.95],
     );
+}
+
+/// A vital in half icons of a ten-icon row, full until the server first sends it.
+fn points(stat: Option<ui::BoundedStat>) -> i32 {
+    stat.map_or(20, |stat| {
+        let points = f32::from(stat.current()) / f32::from(stat.scale());
+        points.round().clamp(0.0, 20.0) as i32
+    })
 }
 
 fn draw_vital_icon(

@@ -3,27 +3,32 @@
 use crate::audio::{SoundEffect, SoundMixer};
 use crate::cli::{LocalGameMode, LocalWorldOptions};
 use crate::gles::entities::EntityRenderer;
+use crate::gles::screens::ScreenPainter;
 use crate::gles::sky::{SkyRenderer, sky_colors};
 use crate::gles::terrain::TerrainPipeline;
 use crate::gles::textures::GpuTerrainTextures;
 use crate::gles::ui::Ui2dRenderer;
 use crate::hud::{DebugOverlayInfo, HudAssets, draw_hud, draw_loading_screen};
-use crate::input::InputHost;
+use crate::input::{InputFocus, InputHost};
 use crate::menu::{MenuCommand, MenuState, PauseView};
 use crate::options::Options;
+use crate::screens::{self, Devices, ScreenLoader, Screens};
 use crate::sdl::Window;
 use crate::session::core_process::{CoreConnection, OwnedCore};
+use crate::session::items::PlayerItems;
 use crate::session::lighting::world_lightmap;
 use crate::session::local_server::OwnedLocalServer;
+use crate::session::tick_input::TickInput;
 use crate::session::world_state::{ActiveWorld, BootstrapParams};
 use crate::session::{apply_look_delta, camera_view_proj};
+use crate::skin;
 use crate::world_renderer::WorldRenderer;
 use crate::worlds::{WorldEntry, device_profile_file, open_world, save_world};
 use anyhow::{Result, bail, ensure};
 use assets::{RuntimeAssets, RuntimeAtmosphereAssets};
 use client_session::{NetworkConfig, NetworkControlEvent, PreparedSession};
 use glam::Vec3;
-use protocol::{ClientRandomId, ClientSkin, LoginSettings, PlayerInputMode};
+use protocol::{ClientRandomId, LoginSettings, PlayerInputMode};
 use simulation_clock::identity::SessionGeneration;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -129,8 +134,19 @@ pub fn run_live(
     let mut sky_renderer = SkyRenderer::new(gl, atmosphere.as_ref()).map_err(anyhow::Error::msg)?;
     let mut entity_renderer = EntityRenderer::new(gl).map_err(anyhow::Error::msg)?;
     let mut ui_renderer = Ui2dRenderer::new(gl).map_err(anyhow::Error::msg)?;
+    let mut screen_painter = ScreenPainter::new(gl).map_err(anyhow::Error::msg)?;
     let mut hud_assets = HudAssets::load(gl, &ui_renderer, config.assets_dir.as_deref());
     let mut audio = SoundMixer::load(config.assets_dir.as_deref());
+    let player_skin = skin::load(config.assets_dir.as_deref());
+    let mut screens = load_screens(
+        config.assets_dir.as_deref(),
+        &hud_assets,
+        player_skin.rgba8.as_slice().into(),
+    );
+    let language = config
+        .assets_dir
+        .as_deref()
+        .and_then(screens::load_language);
 
     let local_world = config.local.is_some();
     let net_config = NetworkConfig {
@@ -140,15 +156,7 @@ pub fn run_live(
         client_random_id: ClientRandomId::new(i64::from(std::process::id()).max(1)).unwrap(),
         client_blob_cache: None,
         packet_capture: None,
-        player_skin: ClientSkin {
-            id: "THEA1200".to_owned(),
-            rgba8: vec![255; 64 * 64 * 4],
-            width: 64,
-            height: 64,
-            arm_size: "wide".to_owned(),
-            cape: None,
-            geometry: None,
-        },
+        player_skin,
         login_settings: LoginSettings {
             // Unix local-server sockets have no host:port; use ":0" (matching vanilla LAN logins)
             // so gophertunnel's ClientData validation passes with zero DNS or loopback lookup.
@@ -193,13 +201,12 @@ pub fn run_live(
 
     let mut world: Option<ActiveWorld> = None;
     let mut input = InputHost::default();
+    let mut presses = TickInput::default();
     let mut menu = MenuState::default();
     let mut options = Options::load();
     let mut events = Vec::new();
-    let mut mouse_captured = !config.smoke;
-    if mouse_captured {
-        window.set_relative_mouse(true);
-    }
+    let mut wants_mouse = !config.smoke;
+    let mut mouse_captured = false;
     let started = Instant::now();
     let mut last_frame = started;
     let mut show_debug = false;
@@ -218,38 +225,33 @@ pub fn run_live(
             smoothed_fps = smoothed_fps * 0.9 + (1.0 / dt) * 0.1;
 
             let was_open = menu.is_open();
+            let focus = input_focus(&menu, world.as_ref());
+            if mouse_captured != (wants_mouse && focus == InputFocus::Game) {
+                mouse_captured = !mouse_captured;
+                window.set_relative_mouse(mouse_captured);
+                if let InputFocus::Screen { .. } = focus {
+                    input.mouse_pos = window.center_mouse();
+                }
+            }
             window.poll_events(&mut events);
-            input.ingest_live(&events, mouse_captured, menu.is_open());
+            input.ingest_live(&events, mouse_captured, focus);
             if input.toggle_debug_requested {
                 show_debug = !show_debug;
             }
+            let mut toggle_inventory = false;
             if input.toggle_pause_requested && !config.smoke {
                 menu.toggle_pause();
                 audio.play(SoundEffect::UiClick, 0.8);
-                let open = menu.is_open();
-                mouse_captured = !open;
-                window.set_relative_mouse(mouse_captured);
-                set_paused(config.local.as_mut(), world.as_mut(), open);
-            } else if input.toggle_palette_requested && !config.smoke {
-                menu.toggle_palette();
-                audio.play(SoundEffect::UiClick, 0.8);
-                let open = menu.is_open();
-                mouse_captured = !open;
-                window.set_relative_mouse(mouse_captured);
-                set_paused(config.local.as_mut(), world.as_mut(), false);
-            } else if input.toggle_capture_requested && !menu.is_open() {
-                mouse_captured = !mouse_captured;
-                window.set_relative_mouse(mouse_captured);
+                set_paused(config.local.as_mut(), world.as_mut(), menu.is_open());
+            } else if input.toggle_inventory_requested && !config.smoke {
+                if menu.is_open() {
+                    menu.toggle_pause();
+                    set_paused(config.local.as_mut(), world.as_mut(), false);
+                }
+                toggle_inventory = true;
+            } else if input.toggle_capture_requested && focus == InputFocus::Game {
+                wants_mouse = !wants_mouse;
             }
-
-            let palette = if menu.is_open() {
-                world
-                    .as_ref()
-                    .map(|active| active.items.creative_palette())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
 
             let view = PauseView {
                 local_world,
@@ -263,17 +265,15 @@ pub fn run_live(
                 brightness: options.brightness,
             };
             let pointer = input.mouse_pointer_visible.then_some(input.mouse_pos);
-            if let Some(cmd) = menu.update(&input.menu_events, pointer, window.size, view, &palette)
-            {
+            if let Some(cmd) = menu.update(&input.menu_events, pointer, window.size, view) {
                 audio.play(SoundEffect::UiClick, 0.85);
                 match cmd {
                     MenuCommand::Resume => {
-                        mouse_captured = true;
-                        window.set_relative_mouse(true);
                         set_paused(config.local.as_mut(), world.as_mut(), false);
                     }
-                    MenuCommand::OpenPalette => {
+                    MenuCommand::OpenInventory => {
                         set_paused(config.local.as_mut(), world.as_mut(), false);
+                        toggle_inventory = true;
                     }
                     MenuCommand::ToggleGameMode => {
                         let mode = if view.creative {
@@ -306,23 +306,6 @@ pub fn run_live(
                         if let Some(active) = &mut world {
                             active.lightmap_dirty = true;
                         }
-                    }
-                    MenuCommand::PickItem {
-                        item_id,
-                        creative_network_id,
-                        count,
-                    } => {
-                        if let Some(active) = &mut world {
-                            let slot = active.items.selected_slot();
-                            if local_world {
-                                let cmd_str = format!("/setslot {slot} {item_id} {count}");
-                                active.send_chat(&cmd_str, &network);
-                            } else if let Some(cid) = creative_network_id {
-                                let _ = active.items.try_creative_take(cid, slot);
-                            }
-                        }
-                        mouse_captured = true;
-                        window.set_relative_mouse(true);
                     }
                     MenuCommand::Quit => {
                         set_paused(config.local.as_mut(), world.as_mut(), false);
@@ -369,7 +352,7 @@ pub fn run_live(
                         environment,
                         ..
                     } => {
-                        let active = ActiveWorld::from_bootstrap(
+                        let mut active = ActiveWorld::from_bootstrap(
                             BootstrapParams {
                                 session_generation,
                                 identity,
@@ -393,6 +376,9 @@ pub fn run_live(
                             config.assets_dir.as_deref(),
                             &network,
                         )?;
+                        if let Some(language) = &language {
+                            active.items.ui.set_lang_catalog(Arc::clone(language));
+                        }
                         world = Some(active);
                         ensure!(network.finish_loading(), "loading queue full");
                         network.flush_frame();
@@ -445,9 +431,31 @@ pub fn run_live(
             let mut partial_tick = 0.0f32;
 
             if let Some(active) = &mut world {
-                if !menu.is_open() {
-                    apply_look_delta(&mut active.rotation, look_delta);
-                    active.handle_hotbar_input(&actions, input.scroll_steps, &network, now);
+                active.items.ui.set_input_mode(actions.input_mode);
+                if toggle_inventory {
+                    active.toggle_inventory();
+                }
+                match focus {
+                    InputFocus::Game => {
+                        apply_look_delta(&mut active.rotation, look_delta);
+                        active.handle_hotbar_input(&actions, input.scroll_steps, &network);
+                    }
+                    InputFocus::Screen { .. } if let Some(screens) = screens.wait() => {
+                        let devices = Devices {
+                            input: &input.screen,
+                            sticks: input.sticks(),
+                            mouse: input.mouse_pos,
+                            window: window.size,
+                            now_millis: active.items.ui_millis(now),
+                            seconds: dt,
+                        };
+                        let PlayerItems { player, ui, .. } = &mut active.items;
+                        screens.drive(player, ui, &devices);
+                    }
+                    _ => {}
+                }
+                for (name, volume, _) in client_ui::sound_requests::take_sounds() {
+                    audio.play_named(&name, volume);
                 }
                 active.interactions.advance_visuals(dt);
                 active.stream.advance_block_cracks(dt);
@@ -470,9 +478,13 @@ pub fn run_live(
                 for control in active.stream.take_committed_controls() {
                     active.apply_control(control, &network, renderer, gl);
                 }
-                let session = active.ticker.session_generation();
                 for ui_event in active.stream.take_committed_ui() {
-                    active.items.commit_ui_event(session, ui_event, now);
+                    active.items.commit_ui_event(ui_event, now);
+                }
+                if active.items.ui.inventory_open() && screens.wait().is_none() {
+                    let file = assets::carriers::UI.output;
+                    let reason = format!("THIS SCREEN NEEDS assets/{file}");
+                    active.items.refuse_screen(reason, now);
                 }
                 for audio_ev in active.stream.take_committed_audio() {
                     audio.play_server_event(&audio_ev.event);
@@ -489,14 +501,15 @@ pub fn run_live(
                 active.flush_sub_chunk_requests(&network)?;
                 active.upload_pending_meshes(gl, renderer, textures)?;
 
-                let mut pending_drop = input.drop_item_requested;
+                let occupied = menu.is_open() || active.items.ui.inventory_open();
+                if occupied {
+                    presses = TickInput::default();
+                } else {
+                    presses.add(&actions, input.drop_item_requested);
+                }
                 for _ in 0..active.clock.take_due(Instant::now()) {
-                    let cues = active.step_tick(
-                        &actions,
-                        pending_drop.take(),
-                        menu.is_open(),
-                        &network,
-                    )?;
+                    let (actions, drop_item) = presses.take(&actions);
+                    let cues = active.step_tick(&actions, drop_item, occupied, &network)?;
                     for cue in cues {
                         let vol = match cue {
                             SoundEffect::Step => 0.35,
@@ -560,7 +573,7 @@ pub fn run_live(
             pipeline.clear_frame(gl, window.size, horizon);
 
             let mut draws = 0usize;
-            if let Some(active) = &world {
+            if let Some(active) = &mut world {
                 sky_renderer.draw(gl, vp, camera_pos, time_ticks, underwater, elapsed);
                 draws = renderer.draw(gl, pipeline, textures, camera_pos, vp, active_fog, horizon);
                 let selected_block = active.interactions.highlighted_block().map(|(p, _)| p);
@@ -590,6 +603,12 @@ pub fn run_live(
 
                 ui_renderer.begin(gl, window.size);
                 if draws == 0 && renderer.resident_sub_chunks() == 0 {
+                    if let Some(screens) = screens.loaded() {
+                        // Behind the loading screen the closed inventory gets ready, or its
+                        // first opening would pause the game. An opening reports any error.
+                        let size = window.size;
+                        let _ = draw_screen(gl, screens, &mut screen_painter, active, size, now);
+                    }
                     draw_loading_screen(
                         gl,
                         &mut ui_renderer,
@@ -597,6 +616,22 @@ pub fn run_live(
                         "BUILDING TERRAIN...",
                         "GENERATING LOCAL WORLD CHUNKS",
                     );
+                } else if active.items.ui.inventory_open()
+                    && !menu.is_open()
+                    && let Some(screens) = screens.wait()
+                {
+                    let size = window.size;
+                    match draw_screen(gl, screens, &mut screen_painter, active, size, now) {
+                        Ok(()) => {
+                            let ui = &active.items.ui;
+                            ui_renderer.cursor(gl, screens.pointer(ui, size, input.mouse_pos));
+                        }
+                        Err(error) => {
+                            eprintln!("a screen closes because it cannot be drawn: {error:#}");
+                            let reason = String::from("THIS SCREEN CANNOT BE SHOWN");
+                            active.items.refuse_screen(reason, now);
+                        }
+                    }
                 } else {
                     let mode_label = if active.items.is_creative() {
                         "CREATIVE"
@@ -622,16 +657,7 @@ pub fn run_live(
                         underwater,
                         dbg.as_ref(),
                     );
-                    menu.draw(
-                        gl,
-                        &mut ui_renderer,
-                        &hud_assets,
-                        window.size,
-                        input.mouse_pos,
-                        view,
-                        active.items.selected_slot(),
-                        &palette,
-                    );
+                    menu.draw(gl, &mut ui_renderer, window.size, view);
                     if menu.is_open() && input.mouse_pointer_visible {
                         ui_renderer.cursor(gl, input.mouse_pos);
                     }
@@ -668,8 +694,11 @@ pub fn run_live(
                             .iter()
                             .filter(|s| s.is_some())
                             .count();
-                        let cc = active.items.creative_palette().len();
-                        (hb, cc)
+                        let ledger = active.items.player.inventory.ledger();
+                        (
+                            hb,
+                            ledger.creative_catalog().map_or(0, |list| list.items.len()),
+                        )
                     })
                     .unwrap_or((0, 0));
                 window.swap();
@@ -701,10 +730,51 @@ pub fn run_live(
         drop(local);
     }
     hud_assets.destroy(gl);
+    screen_painter.destroy(gl);
     ui_renderer.destroy(gl);
     entity_renderer.destroy(gl);
     sky_renderer.destroy(gl);
     result
+}
+
+/// Starts to load the inventory screens, which a bundle without their files plays without.
+fn load_screens(assets_dir: Option<&Path>, hud: &HudAssets, skin: Arc<[u8]>) -> ScreenLoader {
+    let pictures = hud.pictures.clone().zip(hud.icons.clone());
+    match assets_dir.zip(pictures) {
+        Some((dir, (hud, icons))) => ScreenLoader::start(dir.to_owned(), hud, icons, skin),
+        None => ScreenLoader::default(),
+    }
+}
+
+/// Lays out and draws the open screen. With none open it prepares the inventory.
+fn draw_screen(
+    gl: &glow::Context,
+    screens: &mut Screens,
+    painter: &mut ScreenPainter,
+    active: &mut ActiveWorld,
+    size: [i32; 2],
+    now: Instant,
+) -> Result<()> {
+    let now_millis = active.items.ui_millis(now);
+    let inventory = active.stream.authority().inventory_ui();
+    let PlayerItems { player, ui, .. } = &mut active.items;
+    let frame = screens.frame(player, ui, Some(inventory), now_millis, size)?;
+    let seconds = now_millis as f32 / 1_000.0;
+    painter
+        .draw(gl, &frame, screens.glint(), seconds)
+        .map_err(anyhow::Error::msg)
+}
+
+/// What the devices drive this frame.
+fn input_focus(menu: &MenuState, world: Option<&ActiveWorld>) -> InputFocus {
+    let screen = world.map(|active| &active.items.ui);
+    match screen.filter(|ui| ui.inventory_open()) {
+        _ if menu.is_open() => InputFocus::Menu,
+        Some(ui) => InputFocus::Screen {
+            typing: ui.screen_state().text_focused(),
+        },
+        None => InputFocus::Game,
+    }
 }
 
 fn load_atmosphere(assets_dir: Option<&Path>) -> Option<RuntimeAtmosphereAssets> {

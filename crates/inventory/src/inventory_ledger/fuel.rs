@@ -1,6 +1,9 @@
 //! Numeric fuel admission for inventory gestures.
 
-use assets::{RuntimeEntityAssets, item::fuel::ItemFuel};
+use assets::{
+    RuntimeEntityAssets,
+    item::fuel::{ItemFuel, builtin_item_fuel},
+};
 use protocol::{ItemRegistryEntry, ItemRegistryVersion};
 use std::sync::Arc;
 
@@ -22,6 +25,13 @@ impl PlayerInventoryLedger {
         self.refold();
     }
 
+    /// Knows the vanilla fuels from the table that entity assets are compiled from, for a client
+    /// that loads no such assets.
+    pub fn use_builtin_fuels(&mut self) {
+        self.builtin_fuels = true;
+        self.refresh_fuel_facts();
+    }
+
     /// Returns the admitted numeric fact without interpreting an item name.
     pub fn item_fuel(&self, network_id: i32) -> ItemFuel {
         self.fuel_facts
@@ -37,13 +47,34 @@ impl PlayerInventoryLedger {
             .as_ref()
             .into_iter()
             .flat_map(|registry| registry.iter())
-            .map(|(&id, entry)| (id, resolve(entry, self.fuel_catalog.as_deref())))
+            .map(|(&id, entry)| {
+                let fuel = match &self.fuel_catalog {
+                    None if self.builtin_fuels => resolve_with(entry, builtin_item_fuel),
+                    catalog => resolve(entry, catalog.as_deref()),
+                };
+                (id, fuel)
+            })
             .collect();
     }
 }
 
 /// Resolves a supported session declaration before its compiled compatibility fallback.
 pub(super) fn resolve(entry: &ItemRegistryEntry, assets: Option<&RuntimeEntityAssets>) -> ItemFuel {
+    resolve_with(entry, |identifier| {
+        let key = assets::ItemVisualKey {
+            identifier: identifier.into(),
+            metadata: 0,
+        };
+        let visuals = assets.map_or(&[][..], RuntimeEntityAssets::item_visuals);
+        visuals
+            .binary_search_by(|visual| visual.key.cmp(&key))
+            .map(|index| visuals[index].fuel)
+            .unwrap_or_default()
+    })
+}
+
+/// Resolves a supported session declaration before `vanilla` is asked about the identifier.
+fn resolve_with(entry: &ItemRegistryEntry, vanilla: impl Fn(&str) -> ItemFuel) -> ItemFuel {
     if matches!(entry.version, ItemRegistryVersion::Unknown(_)) {
         return ItemFuel::Unresolved;
     }
@@ -58,19 +89,7 @@ pub(super) fn resolve(entry: &ItemRegistryEntry, assets: Option<&RuntimeEntityAs
     if entry.component_based && !entry.canonical_empty_component_data {
         return ItemFuel::Unresolved;
     }
-    assets
-        .and_then(|assets| {
-            let key = assets::ItemVisualKey {
-                identifier: entry.identifier.as_ref().into(),
-                metadata: 0,
-            };
-            assets
-                .item_visuals()
-                .binary_search_by(|visual| visual.key.cmp(&key))
-                .ok()
-                .map(|index| assets.item_visuals()[index].fuel)
-        })
-        .unwrap_or_default()
+    vanilla(&entry.identifier)
 }
 
 #[cfg(test)]

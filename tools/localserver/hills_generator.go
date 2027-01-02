@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"math"
 	"strings"
 
@@ -352,46 +351,4 @@ func (g gameModeCmd) Run(src cmd.Source, o *cmd.Output, _ *world.Tx) {
 	default:
 		o.Errorf("unknown game mode %q", g.Mode)
 	}
-}
-
-// setSlotCmd puts a vanilla item directly into a hotbar slot (0..8) for local creative palettes.
-type setSlotCmd struct {
-	Slot  int                 `cmd:"slot"`
-	Name  string              `cmd:"item"`
-	Count cmd.Optional[int]   `cmd:"count"`
-	Data  cmd.Optional[int16] `cmd:"data"`
-}
-
-func (s setSlotCmd) Run(src cmd.Source, o *cmd.Output, _ *world.Tx) {
-	p, ok := src.(*player.Player)
-	if !ok {
-		o.Error("only players can set inventory slots")
-		return
-	}
-	if s.Slot < 0 || s.Slot >= 9 {
-		o.Error("slot must be between 0 and 8")
-		return
-	}
-	name := s.Name
-	if !strings.Contains(name, ":") {
-		name = "minecraft:" + name
-	}
-	it, ok := world.ItemByName(name, s.Data.LoadOr(0))
-	if !ok {
-		o.Errorf("unknown item %s", name)
-		return
-	}
-	count := s.Count.LoadOr(64)
-	probe := item.NewStack(it, 1)
-	if count > probe.MaxCount() {
-		count = probe.MaxCount()
-	}
-	if count < 1 {
-		count = 1
-	}
-	if err := p.Inventory().SetItem(s.Slot, item.NewStack(it, count)); err != nil {
-		o.Error(fmt.Sprintf("set slot %d: %v", s.Slot, err))
-		return
-	}
-	o.Printf("Set slot %d to %d %s", s.Slot, count, name)
 }

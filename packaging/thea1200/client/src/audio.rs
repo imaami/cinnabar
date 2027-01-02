@@ -78,6 +78,11 @@ impl SoundMixer {
             protocol::AudioEvent::Level(level) => (level.sound_event.as_ref(), 0.7),
             _ => return,
         };
+        self.play_named(name, volume);
+    }
+
+    /// Plays the sound that game data calls `name`, if the bank has it.
+    pub fn play_named(&mut self, name: &str, volume: f32) {
         let slash = name.replace('.', "/");
         let direct = format!("sounds/{slash}");
         let numbered = format!("sounds/{slash}1");

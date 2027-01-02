@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[package.metadata.cinnabar]
+reads = ["packaging/thea1200/README.md", "packaging/thea1200/build-armhf.sh"]
+
 [dependencies]
 anyhow.workspace = true
 assets = { path = "../../../crates/assets" }
@@ -13,11 +16,14 @@ bridge = { path = "../../../crates/bridge" }
 bytemuck = { version = "1", features = ["derive"] }
 chunk-pipeline = { path = "../../../crates/chunk-pipeline" }
 client-session = { path = "../../../crates/client-session" }
+client-ui = { path = "../../../crates/client-ui" }
 client-world = { path = "../../../crates/client-world" }
 gameplay = { path = "../../../crates/gameplay" }
 glam.workspace = true
 glow = "0.18"
 inventory = { path = "../../../crates/inventory" }
+json-ui = { path = "../../../crates/json-ui" }
+launcher = { path = "../../../crates/launcher" }
 libloading = "0.8"
 meshing = { path = "../../../crates/meshing" }
 pack-runtime = { path = "../../../crates/pack-runtime" }
@@ -29,15 +35,23 @@ render-model = { path = "../../../crates/render-model" }
 resource-pack = { path = "../../../crates/resource-pack" }
 semantic-input = { path = "../../../crates/input" }
 sim = { path = "../../../crates/sim" }
+serde_json = "1"
 simulation-clock = { path = "../../../crates/simulation-clock" }
 tempfile = "3"
 tokio.workspace = true
 ui = { path = "../../../crates/ui" }
+ui-engine = { path = "../../../crates/ui-engine" }
+ui-screens = { path = "../../../crates/ui-screens" }
 web-time.workspace = true
 world = { path = "../../../crates/world" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+client-ui = { path = "../../../crates/client-ui", features = ["test-support"] }
+protocol = { path = "../../../crates/protocol", features = ["test-support"] }
+test-time = { path = "../../../crates/test-time" }
 
 [lints]
 workspace = true

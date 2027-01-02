@@ -128,6 +128,29 @@ fn explicit_and_unknown_fuel_descriptors_keep_their_authority() {
 }
 
 #[test]
+fn a_client_without_entity_assets_can_use_the_builtin_fuels() {
+    let registry = protocol::ItemRegistryEvent {
+        entries: (1..)
+            .zip(["minecraft:coal", "minecraft:oak_planks", "custom:coal"])
+            .map(|(network_id, identifier)| ItemRegistryEntry {
+                network_id,
+                ..descriptor(identifier, false)
+            })
+            .collect(),
+    };
+    let fuels = |prepare: fn(&mut PlayerInventoryLedger)| {
+        let mut ledger = PlayerInventoryLedger::default();
+        prepare(&mut ledger);
+        ledger.apply_registry(&registry);
+        [1, 2, 3].map(|network_id| ledger.item_fuel(network_id))
+    };
+    let compiled = fuels(|ledger| ledger.set_item_fuel_catalog(Arc::new(catalog())));
+    assert_eq!(compiled[0].eligible(), Some(true));
+    assert_eq!(fuels(PlayerInventoryLedger::use_builtin_fuels), compiled);
+    assert_eq!(fuels(|_| ()), [ItemFuel::Unresolved; 3]);
+}
+
+#[test]
 fn furnace_fuel_response_retains_the_accepted_window_slot() {
     use protocol::{
         ContainerIdentity, ContainerOpenEvent, InventoryAuthority, InventoryContentEvent,

@@ -16,8 +16,12 @@ mod menu;
 mod mesh_expand;
 mod offline;
 mod options;
+#[cfg(test)]
+mod packaging_tests;
+mod screens;
 mod sdl;
 mod session;
+mod skin;
 mod world_renderer;
 mod worlds;
 

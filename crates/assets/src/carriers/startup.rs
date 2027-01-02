@@ -9,6 +9,7 @@ use crate::{RuntimeAssets, RuntimeAtmosphereAssets, RuntimeEntityAssets, Runtime
 mod font_fallback;
 pub use font_fallback::diagnostic_font_catalog;
 mod optional_carriers;
+pub use optional_carriers::load_font_assets;
 pub(crate) use optional_carriers::shell_quote_path;
 mod error;
 pub use error::AssetStartupError;

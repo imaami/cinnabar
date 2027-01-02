@@ -125,14 +125,14 @@ pub fn recipe_book_entries<'a>(
         .collect()
 }
 
-/// Projects the same component and localized display name used by item presentation.
+/// The name the item's tooltip shows, which tells potions of one identifier apart.
 fn item_name(
     ledger: &PlayerInventoryLedger,
     runtime: &UiRuntime,
     item: &CreativeItem,
 ) -> Option<String> {
     let entry = ledger.negotiated_item_entry(item.stack.network_id)?;
-    Some(runtime.localized_item_name(&entry.identifier))
+    Some(runtime.default_item_name(&entry.identifier, item.stack.metadata))
 }
 
 /// What a recipe book click lands on, detached from the runtime borrow.

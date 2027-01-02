@@ -244,21 +244,28 @@ mod display_name_tests {
 
     /// Gives search a custom item and a vanilla item with an independently retained registry.
     fn catalog() -> player_state::PlayerState {
+        catalog_of(&[(1, "custom:blade", 0), (2, "minecraft:stone", 0)])
+    }
+
+    /// A player whose catalog lists these network IDs, identifiers and metadata values.
+    fn catalog_of(items: &[(i32, &str, u32)]) -> player_state::PlayerState {
         let mut ledger = PlayerInventoryLedger::default();
+        let identifiers: BTreeMap<_, _> = items.iter().map(|item| (item.0, item.1)).collect();
         ledger.apply_registry(&ItemRegistryEvent {
-            entries: Arc::from([(1, "custom:blade"), (2, "minecraft:stone")].map(
-                |(network_id, identifier)| ItemRegistryEntry {
+            entries: identifiers
+                .into_iter()
+                .map(|(network_id, identifier)| ItemRegistryEntry {
                     components: None,
                     network_id,
                     identifier: identifier.into(),
-                    component_based: network_id == 1,
+                    component_based: identifier.starts_with("custom:"),
                     version: protocol::ItemRegistryVersion::None,
                     component_digest: [0; 32],
                     negotiated_max_stack_size: None,
                     canonical_empty_component_data: true,
                     item_tags: Arc::from([]),
-                },
-            )),
+                })
+                .collect(),
         });
         ledger.apply(&InventoryEvent::Creative(CreativeContentEvent {
             groups: Arc::from([CreativeGroup {
@@ -266,20 +273,53 @@ mod display_name_tests {
                 name: "".into(),
                 icon: None,
             }]),
-            items: Arc::from([1, 2].map(|network_id| CreativeItem {
-                creative_network_id: network_id as u32,
-                stack: NetworkItemStack {
-                    network_id,
-                    count: 1,
-                    ..NetworkItemStack::empty()
-                },
-                group: 0,
-            })),
+            items: (1..)
+                .zip(items)
+                .map(
+                    |(creative_network_id, &(network_id, _, metadata))| CreativeItem {
+                        creative_network_id,
+                        stack: NetworkItemStack {
+                            network_id,
+                            metadata,
+                            count: 1,
+                            ..NetworkItemStack::empty()
+                        },
+                        group: 0,
+                    },
+                )
+                .collect(),
             skipped: 0,
         }));
         let mut player = player_state::PlayerState::new(1);
         *player.inventory.ledger_mut() = ledger;
         player
+    }
+
+    #[test]
+    fn search_finds_a_potion_by_the_name_its_tooltip_shows() {
+        const SWIFTNESS: u32 = 14;
+        const STRENGTH: u32 = 31;
+        let player = catalog_of(&[
+            (1, "minecraft:potion", SWIFTNESS),
+            (1, "minecraft:potion", STRENGTH),
+        ]);
+        let mut runtime = UiRuntime::new(1);
+        let state = runtime.screen_state_mut();
+        state.select_tab(ui_screens::container_actions::SEARCH_TAB);
+        state.search = "strength".into();
+        runtime.set_active_language(Some(language(
+            "potion.damageBoost.name",
+            "Potion of Strength",
+        )));
+        assert_eq!(
+            runtime.default_item_name("minecraft:potion", STRENGTH),
+            "Potion of Strength"
+        );
+        let found: Vec<_> = visible_creative_entries(&player, &runtime)
+            .iter()
+            .map(|item| item.stack.metadata)
+            .collect();
+        assert_eq!(found, [STRENGTH]);
     }
 
     /// Publishes a single component display-name projection without changing catalog identity.

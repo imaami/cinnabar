@@ -1,0 +1,29 @@
+//! The bundle and its instructions name every file the client reads.
+
+use assets::carriers::{self, Carrier};
+
+const READ: [&Carrier; 10] = [
+    &carriers::WORLD,
+    &carriers::HUD,
+    &carriers::ICON,
+    &carriers::ATMOSPHERE,
+    &carriers::AUDIO_BANK,
+    &carriers::UI,
+    &carriers::LANG,
+    &carriers::EQUIPMENT,
+    &carriers::STARTER_SKINS,
+    &carriers::FONT,
+];
+
+#[test]
+fn the_bundle_and_the_readme_list_every_asset_file() {
+    let texts = [
+        include_str!("../../build-armhf.sh"),
+        include_str!("../../README.md"),
+    ];
+    for carrier in READ {
+        for text in texts {
+            assert!(text.contains(carrier.output), "{}", carrier.output);
+        }
+    }
+}

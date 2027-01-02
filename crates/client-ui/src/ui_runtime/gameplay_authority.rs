@@ -732,6 +732,12 @@ impl UiRuntime {
         }
     }
 
+    /// An item's name before any the player gave it. `metadata` tells potions of one identifier
+    /// apart.
+    pub fn default_item_name(&self, identifier: &str, metadata: u32) -> String {
+        super::presentation::inventory_tooltip::default_name(self, identifier, metadata)
+    }
+
     /// Resolves pinned description identities, then falls back to the identifier's title case.
     pub fn localized_item_name(&self, identifier: &str) -> String {
         // A display_name component is a language key, shown literally when untranslated.

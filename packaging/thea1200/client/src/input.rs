@@ -3,7 +3,7 @@
 use crate::sdl::SdlEvent;
 use semantic_input::{
     Action, ActionSnapshot, ButtonEdges, ControllerFrame, DeviceFrame, InputContext, InputMode,
-    KeyboardMouseFrame, ModifierChord, SemanticInputRouter,
+    KEYBOARD_USAGES, KeyboardKey, KeyboardMouseFrame, ModifierChord, SemanticInputRouter,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,6 +39,106 @@ pub enum MenuEvent {
     Click([f32; 2]),
 }
 
+/// What the keyboard, mouse and controllers drive.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum InputFocus {
+    #[default]
+    Game,
+    /// A menu of this client, which reads [`InputHost::menu_events`].
+    Menu,
+    /// An inventory or container screen, which reads [`InputHost::screen`]. While `typing`, a
+    /// text field of it has the keyboard.
+    Screen { typing: bool },
+}
+
+/// One button over this frame.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ButtonState {
+    pub pressed: bool,
+    pub released: bool,
+    pub held: bool,
+}
+
+impl ButtonState {
+    /// Whether the button was down at any time in this frame.
+    pub fn down(self) -> bool {
+        self.held || self.pressed
+    }
+
+    fn set(&mut self, down: bool) {
+        self.pressed |= down;
+        self.released |= !down && self.held;
+        self.held = down;
+    }
+
+    /// Keeps whether the button is down and forgets how it got there.
+    fn next_frame(&mut self) {
+        *self = Self {
+            held: self.held,
+            ..Self::default()
+        };
+    }
+}
+
+/// One press of the keyboard over a screen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stroke {
+    /// A key, and whether Shift and Control were down with it.
+    Key {
+        key: KeyboardKey,
+        shift: bool,
+        control: bool,
+    },
+    /// A character for the focused text field.
+    Text(char),
+}
+
+/// What the devices did over an open inventory or container screen this frame.
+#[derive(Clone, Debug, Default)]
+pub struct ScreenInput {
+    pub primary: ButtonState,
+    pub secondary: ButtonState,
+    /// Wheel notches, positive away from the player.
+    pub wheel: i32,
+    /// Keys pressed, also repeated ones while typing, and the text they type, in order.
+    pub strokes: Vec<Stroke>,
+    /// Every controller's buttons by their number in [`pad`].
+    pub pad: BTreeMap<u8, ButtonState>,
+    pub shift: ButtonState,
+    control: bool,
+}
+
+impl ScreenInput {
+    fn next_frame(&mut self) {
+        self.primary.next_frame();
+        self.secondary.next_frame();
+        self.pad.values_mut().for_each(ButtonState::next_frame);
+        self.shift.next_frame();
+        self.wheel = 0;
+        self.strokes.clear();
+    }
+
+    pub fn pad(&self, button: u8) -> ButtonState {
+        self.pad.get(&button).copied().unwrap_or_default()
+    }
+}
+
+/// Controller buttons, as [`map_sdl_controller_button`] numbers them.
+pub mod pad {
+    pub const A: u8 = 0;
+    pub const B: u8 = 1;
+    pub const X: u8 = 2;
+    pub const Y: u8 = 3;
+    pub const LEFT_SHOULDER: u8 = 4;
+    pub const RIGHT_SHOULDER: u8 = 5;
+    pub const BACK: u8 = 6;
+    pub const START: u8 = 7;
+    pub const UP: u8 = 11;
+    pub const DOWN: u8 = 12;
+    pub const LEFT: u8 = 13;
+    pub const RIGHT: u8 = 14;
+}
+
 /// Mouse look sensitivity in degrees per mouse pixel at default settings.
 const MOUSE_DEGREES_PER_PIXEL: f32 = 0.15;
 /// Controller right-stick look speed in degrees per second at full deflection.
@@ -67,10 +167,14 @@ pub struct InputHost {
     pub mouse_pointer_visible: bool,
     pub scroll_steps: i32,
     pub toggle_pause_requested: bool,
-    pub toggle_palette_requested: bool,
+    /// Opens the inventory, or closes the open screen.
+    pub toggle_inventory_requested: bool,
     pub drop_item_requested: Option<bool>,
     pub toggle_debug_requested: bool,
     pub menu_events: Vec<MenuEvent>,
+    pub screen: ScreenInput,
+    /// Whether SDL has turned a key press into text.
+    receives_text: bool,
     km_activity: u64,
     activity_counter: u64,
     controllers: BTreeMap<i32, ControllerState>,
@@ -97,10 +201,12 @@ impl Default for InputHost {
             mouse_pointer_visible: false,
             scroll_steps: 0,
             toggle_pause_requested: false,
-            toggle_palette_requested: false,
+            toggle_inventory_requested: false,
             drop_item_requested: None,
             toggle_debug_requested: false,
             menu_events: Vec::new(),
+            screen: ScreenInput::default(),
+            receives_text: false,
             // Start keyboard/mouse at stamp 1 so frame 1 always exceeds router watermark 0,
             // while any subsequent controller event receives stamp >= 2 and wins mode selection.
             km_activity: 1,
@@ -117,33 +223,47 @@ impl Default for InputHost {
 impl InputHost {
     /// Applies raw SDL2 events accumulated since the previous frame (offline demo behavior).
     pub fn ingest(&mut self, events: &[SdlEvent], mouse_captured: bool) {
-        self.ingest_with_menu(events, mouse_captured, false, false);
+        self.ingest_focused(events, mouse_captured, InputFocus::Game, false);
     }
 
-    /// Applies raw SDL2 events for a live playable session with optional Pause/Palette overlays.
-    pub fn ingest_live(&mut self, events: &[SdlEvent], mouse_captured: bool, menu_open: bool) {
-        self.ingest_with_menu(events, mouse_captured, menu_open, true);
+    /// Applies raw SDL2 events for a live session to what has the `focus`.
+    pub fn ingest_live(&mut self, events: &[SdlEvent], mouse_captured: bool, focus: InputFocus) {
+        self.ingest_focused(events, mouse_captured, focus, true);
     }
 
     /// Applies raw SDL2 events for a full-screen launcher menu (Title Screen / World Picker).
     pub fn ingest_launcher(&mut self, events: &[SdlEvent]) {
-        self.ingest_with_menu(events, false, true, false);
+        self.ingest_focused(events, false, InputFocus::Menu, false);
     }
 
-    fn ingest_with_menu(
+    fn ingest_focused(
         &mut self,
         events: &[SdlEvent],
         mouse_captured: bool,
-        menu_open: bool,
+        focus: InputFocus,
         live_menus: bool,
     ) {
+        let menu_open = focus == InputFocus::Menu;
+        let playing = focus == InputFocus::Game;
+        if matches!(focus, InputFocus::Screen { .. }) {
+            self.screen.next_frame();
+        } else {
+            self.screen = ScreenInput {
+                shift: self.screen.shift,
+                control: self.screen.control,
+                ..ScreenInput::default()
+            };
+        }
         self.toggle_capture_requested = false;
         self.toggle_pause_requested = false;
-        self.toggle_palette_requested = false;
+        self.toggle_inventory_requested = false;
         self.drop_item_requested = None;
         self.toggle_debug_requested = false;
         self.scroll_steps = 0;
         self.menu_events.clear();
+        self.receives_text |= events
+            .iter()
+            .any(|event| matches!(event, SdlEvent::Text(_)));
         for &event in events {
             match event {
                 SdlEvent::Quit => self.quit_requested = true,
@@ -151,13 +271,22 @@ impl InputHost {
                     self.focus_lost = true;
                     self.keys.clear();
                     self.mouse_buttons.clear();
+                    self.screen = ScreenInput::default();
                 }
                 SdlEvent::Key {
                     scancode,
                     pressed,
                     repeat,
                 } => {
-                    if pressed && !repeat {
+                    match scancode {
+                        SCANCODE_LSHIFT | SCANCODE_RSHIFT => self.screen.shift.set(pressed),
+                        SCANCODE_LCTRL | SCANCODE_RCTRL => self.screen.control = pressed,
+                        _ => {}
+                    }
+                    if let InputFocus::Screen { typing } = focus {
+                        self.screen_key(scancode, pressed, repeat, typing);
+                        // The game still learns which of its keys were let go.
+                    } else if pressed && !repeat {
                         if scancode == SCANCODE_ESCAPE {
                             if live_menus {
                                 self.toggle_pause_requested = true;
@@ -169,8 +298,8 @@ impl InputHost {
                                 self.quit_requested = true;
                             }
                         } else if live_menus && scancode == SCANCODE_E {
-                            self.toggle_palette_requested = true;
-                        } else if live_menus && !menu_open && scancode == SCANCODE_Q {
+                            self.toggle_inventory_requested = true;
+                        } else if live_menus && playing && scancode == SCANCODE_Q {
                             let ctrl = self.keys.contains(&SCANCODE_LCTRL)
                                 || self.keys.contains(&SCANCODE_RCTRL);
                             self.drop_item_requested = Some(ctrl);
@@ -198,19 +327,28 @@ impl InputHost {
                     }
                     self.km_activity = self.next_activity();
                     if pressed {
-                        if !menu_open && self.keys.insert(scancode) {
+                        if playing && self.keys.insert(scancode) {
                             self.key_pressed.push(scancode);
                         }
                     } else if self.keys.remove(&scancode) {
                         self.key_released.push(scancode);
                     }
                 }
-                SdlEvent::MouseMotion { x, y, dx, dy } => {
-                    self.mouse_pos = [x, y];
-                    if menu_open {
-                        self.mouse_pointer_visible = true;
+                SdlEvent::Text(text) => {
+                    if focus == (InputFocus::Screen { typing: true }) {
+                        let typed = text.as_str().chars().map(Stroke::Text);
+                        self.screen.strokes.extend(typed);
                     }
-                    if mouse_captured && !menu_open {
+                }
+                SdlEvent::MouseMotion { x, y, dx, dy } => {
+                    // Centring the pointer reports the place it was sent to.
+                    let moved = self.mouse_pos != [x, y];
+                    self.mouse_pos = [x, y];
+                    if !playing && moved {
+                        self.mouse_pointer_visible = true;
+                        self.km_activity = self.next_activity();
+                    }
+                    if mouse_captured && playing {
                         self.km_activity = self.next_activity();
                         self.mouse_motion[0] += dx;
                         self.mouse_motion[1] += dy;
@@ -223,12 +361,26 @@ impl InputHost {
                     y,
                 } => {
                     self.mouse_pos = [x, y];
-                    if menu_open {
+                    if !playing {
                         self.mouse_pointer_visible = true;
+                        self.km_activity = self.next_activity();
+                    }
+                    if menu_open {
                         if pressed && button == 1 {
                             self.menu_events.push(MenuEvent::Click([x, y]));
                         }
                         continue;
+                    }
+                    if let InputFocus::Screen { .. } = focus {
+                        match button {
+                            1 => self.screen.primary.set(pressed),
+                            3 => self.screen.secondary.set(pressed),
+                            _ => {}
+                        }
+                        // The game still learns which of its buttons were let go.
+                        if pressed {
+                            continue;
+                        }
                     }
                     if !mouse_captured && pressed {
                         self.toggle_capture_requested = true;
@@ -246,8 +398,10 @@ impl InputHost {
                     }
                 }
                 SdlEvent::MouseWheel { dy } => {
-                    if !menu_open {
+                    if playing {
                         self.scroll_steps = self.scroll_steps.saturating_add(dy);
+                    } else if !menu_open {
+                        self.screen.wheel = self.screen.wheel.saturating_add(dy);
                     } else if dy > 0 {
                         self.menu_events.push(MenuEvent::Up);
                     } else if dy < 0 {
@@ -263,6 +417,7 @@ impl InputHost {
                 }
                 SdlEvent::ControllerRemoved { instance_id } => {
                     self.controllers.remove(&instance_id);
+                    self.screen.pad.clear();
                     if let Ok(id) = u32::try_from(instance_id) {
                         self.disconnected.push(id);
                     }
@@ -284,14 +439,21 @@ impl InputHost {
                     button,
                     pressed,
                 } => {
-                    if pressed {
+                    if let InputFocus::Screen { .. } = focus {
+                        if let Some(mapped) = map_sdl_controller_button(button) {
+                            if pressed && matches!(mapped, pad::B | pad::START | pad::BACK) {
+                                self.toggle_inventory_requested = true;
+                            }
+                            self.screen.pad.entry(mapped).or_default().set(pressed);
+                        }
+                    } else if pressed {
                         self.mouse_pointer_visible = false;
                         if live_menus && button == 6 {
                             // Start (SDL 6) opens Pause in live sessions.
                             self.toggle_pause_requested = true;
-                        } else if live_menus && (button == 4 || (!menu_open && button == 3)) {
-                            // Back/Select (SDL 4) or Y (SDL 3) opens Block Palette.
-                            self.toggle_palette_requested = true;
+                        } else if live_menus && (button == 4 || (playing && button == 3)) {
+                            // Back/Select (SDL 4) or Y (SDL 3) opens the inventory.
+                            self.toggle_inventory_requested = true;
                         } else if menu_open {
                             match button {
                                 0 | 6 => self.menu_events.push(MenuEvent::Confirm), // A / Start
@@ -309,7 +471,7 @@ impl InputHost {
                         let state = self.controllers.entry(instance_id).or_default();
                         state.activity = activity;
                         if pressed {
-                            if !menu_open && state.buttons.insert(mapped) {
+                            if playing && state.buttons.insert(mapped) {
                                 state.pressed.push(mapped);
                             }
                         } else if state.buttons.remove(&mapped) {
@@ -319,10 +481,47 @@ impl InputHost {
                 }
             }
         }
-        if menu_open {
+        if !playing {
             self.keys.clear();
             self.mouse_buttons.clear();
         }
+    }
+
+    /// Gives an open screen one key, or closes it.
+    fn screen_key(&mut self, scancode: u16, pressed: bool, repeat: bool, typing: bool) {
+        if !pressed || (repeat && !typing) {
+            return;
+        }
+        if !repeat && (scancode == SCANCODE_ESCAPE || (scancode == SCANCODE_E && !typing)) {
+            self.toggle_inventory_requested = true;
+            return;
+        }
+        let (shift, control) = (self.screen.shift.held, self.screen.control);
+        let usage = |(_, usage): &&(KeyboardKey, u16)| *usage == scancode;
+        if let Some(&(key, _)) = KEYBOARD_USAGES.iter().find(usage) {
+            self.screen.strokes.push(Stroke::Key {
+                key,
+                shift,
+                control,
+            });
+        }
+        // Some consoles deliver keys but no text.
+        if typing && !self.receives_text && !control {
+            let typed = us_character(scancode, shift).map(Stroke::Text);
+            self.screen.strokes.extend(typed);
+        }
+    }
+
+    /// The furthest pushed left and right sticks of the connected controllers, up positive.
+    pub fn sticks(&self) -> [[f32; 2]; 2] {
+        let length = |stick: [f32; 2]| stick[0].hypot(stick[1]);
+        [0, 2].map(|axis| {
+            self.controllers
+                .values()
+                .map(|state| [state.axes[axis], state.axes[axis + 1]])
+                .max_by(|a, b| length(*a).total_cmp(&length(*b)))
+                .unwrap_or_default()
+        })
     }
 
     /// Produces the finalized semantic action snapshot and `[delta_yaw, delta_pitch]` in degrees.
@@ -412,6 +611,27 @@ impl InputHost {
     }
 }
 
+/// The character a US keyboard types with a key, for the names a search or an anvil needs.
+fn us_character(scancode: u16, shift: bool) -> Option<char> {
+    let letter = |offset: u16| char::from(b'a' + offset as u8);
+    let typed = match scancode {
+        0x04..=0x1d => letter(scancode - 0x04),
+        0x1e..=0x26 => char::from(b'1' + (scancode - 0x1e) as u8),
+        0x27 => '0',
+        0x2c => ' ',
+        0x2d => '-',
+        0x34 => '\'',
+        0x36 => ',',
+        0x37 => '.',
+        _ => return None,
+    };
+    Some(if shift {
+        typed.to_ascii_uppercase()
+    } else {
+        typed
+    })
+}
+
 /// Maps SDL2 mouse button numbers (1=left, 2=middle, 3=right) to Cinnabar's 1=primary, 2=secondary, 3=middle.
 pub fn map_sdl_mouse_button(button: u8) -> Option<u8> {
     match button {
@@ -460,6 +680,7 @@ pub fn map_sdl_controller_button(button: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sdl::TypedText;
 
     #[test]
     fn wasd_and_mouse_motion_route_through_semantic_input() {
@@ -565,6 +786,85 @@ mod tests {
         assert!((look[1] + 3.2).abs() < 1e-5, "{look:?}");
         host.ingest(&[SdlEvent::FocusLost], true);
         assert_eq!(host.sample(0.02).1, [0.0, 0.0]);
+    }
+
+    fn key(scancode: u16) -> SdlEvent {
+        SdlEvent::Key {
+            scancode,
+            pressed: true,
+            repeat: false,
+        }
+    }
+
+    fn typed(host: &InputHost) -> String {
+        let text = |stroke: &Stroke| match stroke {
+            Stroke::Text(character) => Some(*character),
+            Stroke::Key { .. } => None,
+        };
+        host.screen.strokes.iter().filter_map(text).collect()
+    }
+
+    #[test]
+    fn e_closes_a_screen_unless_it_types_into_it() {
+        let mut host = InputHost::default();
+        let e = [key(SCANCODE_E), SdlEvent::Text(TypedText::of("e"))];
+        host.ingest_live(&e, false, InputFocus::Screen { typing: false });
+        assert!(host.toggle_inventory_requested);
+        assert_eq!(typed(&host), "");
+        host.ingest_live(&e, false, InputFocus::Screen { typing: true });
+        assert!(!host.toggle_inventory_requested);
+        assert_eq!(typed(&host), "e");
+    }
+
+    #[test]
+    fn escape_closes_a_screen_without_pausing() {
+        for typing in [false, true] {
+            let mut host = InputHost::default();
+            let focus = InputFocus::Screen { typing };
+            host.ingest_live(&[key(SCANCODE_ESCAPE)], false, focus);
+            assert!(host.toggle_inventory_requested);
+            assert!(!host.toggle_pause_requested);
+        }
+    }
+
+    #[test]
+    fn keys_type_where_the_system_sends_no_text() {
+        let typing = InputFocus::Screen { typing: true };
+        let mut host = InputHost::default();
+        let (h, two) = (0x0b, 0x1f);
+        host.ingest_live(&[key(h), key(two)], false, typing);
+        assert_eq!(typed(&host), "h2");
+        // Once it sends text, the keys no longer type themselves.
+        let text = SdlEvent::Text(TypedText::of("ä"));
+        host.ingest_live(&[key(0x34), text], false, typing);
+        assert_eq!(typed(&host), "ä");
+        host.ingest_live(&[key(h)], false, typing);
+        assert_eq!(typed(&host), "");
+    }
+
+    #[test]
+    fn a_screen_takes_held_keys_from_the_game() {
+        let w = 0x1a;
+        let mut host = InputHost::default();
+        host.ingest_live(&[key(w)], true, InputFocus::Game);
+        assert!(host.sample(0.02).0.movement[1] > 0.5);
+        host.ingest_live(&[], false, InputFocus::Screen { typing: false });
+        assert_eq!(host.sample(0.02).0.movement, [0.0; 2]);
+    }
+
+    #[test]
+    fn controller_buttons_that_mean_back_close_a_screen() {
+        for button in [1, 4, 6] {
+            let mut host = InputHost::default();
+            let press = SdlEvent::ControllerButton {
+                instance_id: 1,
+                button,
+                pressed: true,
+            };
+            host.ingest_live(&[press], false, InputFocus::Screen { typing: false });
+            assert!(host.toggle_inventory_requested, "button {button}");
+            assert!(!host.toggle_pause_requested, "button {button}");
+        }
     }
 
     #[test]

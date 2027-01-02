@@ -186,7 +186,7 @@ impl ActiveWorld {
             .unwrap_or_else(|| Vec3::from_array(spawn_pos));
         Ok(Self {
             stream,
-            items: PlayerItems::new(player),
+            items: PlayerItems::new(player, Instant::now()),
             interactions: InteractionState::new(destroy),
             physics_tables,
             ticker,
@@ -236,7 +236,7 @@ impl ActiveWorld {
         )
     }
 
-    /// Sends a chat line or slash command (e.g. `/gamemode`, `/time`, `/setslot`) to the server.
+    /// Sends a chat line or slash command (e.g. `/gamemode`, `/time`) to the server.
     pub fn send_chat(&mut self, text: &str, net: &NetworkHandle<usize>) {
         if let Ok(packet) =
             protocol::chat_input_packet(&self.identity.display_name, &self.identity.xuid, text)
@@ -251,17 +251,24 @@ impl ActiveWorld {
         }
     }
 
+    /// Opens the inventory, or closes the open screen.
+    pub fn toggle_inventory(&mut self) {
+        let PlayerItems { player, ui, .. } = &mut self.items;
+        if !ui.inventory_open() || ui.commit_book(false) {
+            ui.toggle_inventory(player, Some(self.stream.authority().inventory_ui()));
+        }
+    }
+
     /// Applies hotbar selection keys (`1..9`), wheel ticks, and gamepad shoulder buttons.
     pub fn handle_hotbar_input(
         &mut self,
         actions: &ActionSnapshot,
         scroll_steps: i32,
         net: &NetworkHandle<usize>,
-        now: Instant,
     ) {
         for (idx, &action) in HOTBAR_DIGIT_ACTIONS.iter().enumerate() {
             if actions.phases[action as usize].pressed {
-                self.items.select_slot(idx as u8, net, now);
+                self.items.select_slot(idx as u8, net);
                 return;
             }
         }
@@ -276,7 +283,7 @@ impl ActiveWorld {
             delta -= scroll_steps.signum();
         }
         if delta != 0 {
-            self.items.cycle_slot(delta, net, now);
+            self.items.cycle_slot(delta, net);
         }
     }
 
@@ -314,6 +321,16 @@ impl ActiveWorld {
                             );
                             self.stream.commit(sequence)?;
                         }
+                        WorldEvent::GameRules(rules) => {
+                            if !rules.crafting.is_empty() {
+                                self.items.ingest_inventory_event(
+                                    sequence,
+                                    self.stream.authority(),
+                                    protocol::InventoryEvent::CraftingRules(rules.crafting),
+                                );
+                            }
+                            self.stream.submit(sequence, WorldEvent::GameRules(rules))?;
+                        }
                         WorldEvent::ItemActor(protocol::ItemActorEvent::Registry(registry)) => {
                             self.items.ingest_item_registry(sequence, registry.clone());
                             self.interactions.destroy.replace_items(&registry);
@@ -333,6 +350,7 @@ impl ActiveWorld {
             self.stream.dispatch_ingress_decode();
         }
         self.stream.finish_ingress();
+        self.items.follow_stream(&self.stream);
         Ok(())
     }
 
@@ -362,6 +380,7 @@ impl ActiveWorld {
         );
         match &control {
             CommittedControlEvent::LocalDeath { .. } => {
+                self.items.ui.close_inventory(&mut self.items.player);
                 self.respawn_request_due = true;
                 self.interactions.suspend();
             }

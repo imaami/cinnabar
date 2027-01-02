@@ -124,9 +124,8 @@ pub(super) fn load_entity_assets(
     })
 }
 
-pub(super) fn load_font_assets(
-    world_asset_path: &Path,
-) -> Result<LoadedFontAssets, AssetStartupError> {
+/// Loads the font carrier beside `world_asset_path`, or the diagnostic font when there is none.
+pub fn load_font_assets(world_asset_path: &Path) -> Result<LoadedFontAssets, AssetStartupError> {
     // An explicit local carrier wins; the bundled Cinnangles Sans carrier is the default.
     let candidates = [
         (

@@ -18,13 +18,16 @@ confirmed:
   not target 32-bit ARM.
 
 `cinnabar-thea1200` reuses Cinnabar's Bevy-free domain crates (`client-session`, `chunk-pipeline`,
-`meshing`, `client-world`, `gameplay`, `sim`, `player-state`, `inventory`, `assets`,
+`meshing`, `client-world`, `client-ui`, `gameplay`, `sim`, `player-state`, `inventory`, `assets`,
 `render-model`, `semantic-input`, `protocol`, `protocol-ids`, `bridge`) alongside static pure-Go
 ARM32 `bedrock-core` and `bedrock-local-server` binaries. Its native GLES 3.0 renderer draws the
 sky dome, sun/moon/stars, drifting clouds, terrain chunks (16-byte cube vertices and 24-byte
 model/liquid vertices with `GL_MAX_ARRAY_TEXTURE_LAYERS` sharding), block selection outlines,
-mining cracks, dropped items, remote actors, first-person held blocks/arm, 2D HUD, pause menu and
-paginated Creative Block Picker, with queued SDL2 stereo audio.
+mining cracks, dropped items, remote actors, first-person held blocks/arm, 2D HUD and pause menu,
+with queued SDL2 stereo audio. `client-ui` lays out Bedrock's own JSON-UI inventory, crafting and
+container screens, as on the desktop, and `gles/screens.rs` draws them. To fit the console's memory,
+the client keeps only the definitions and artwork these screens use, and a font without Chinese,
+Japanese and Korean characters.
 
 ## Run locally on desktop Linux
 
@@ -61,8 +64,8 @@ Archives use a clean staging directory. The output folder is updated in place, s
 local-only assets and diagnostic logs stay there. Distribute the generated archives.
 
 Set `THEA1200_INCLUDE_LOCAL_CARRIERS=1` for local USB builds if you have already compiled
-`.local/assets/compiled/` with `make assets` and want the vanilla block, HUD, icon, atmosphere and
-sound carriers copied into `assets/`.
+`.local/assets/compiled/` with `make assets` and want the carriers listed below copied into
+`assets/`.
 
 ## Install and run on THEA1200
 
@@ -103,8 +106,22 @@ While running on `malifb`, `cinnabar-thea1200` silences Linux `fbcon` console ec
 raw `termios`, restored on exit/signal/panic) so held movement keys never draw over graphics.
 Local worlds start `bedrock-local-server` (`-generator hills -starter-kit`) and `bedrock-core` over
 private Unix sockets with low-memory Go caps (`GOMEMLIMIT=48MiB` for the server, `32MiB` for core on
-`< 1.5 GiB` RAM hosts). Press `E` (or gamepad `Select`/`Y`) for the server-driven Creative Block
-Picker, `Esc` (or `Start`) for the Game Menu and `F3` for the debug overlay.
+`< 1.5 GiB` RAM hosts). Press `E` (or gamepad `Select`/`Y`) for the inventory, `Esc` (or `Start`)
+for the Game Menu and `F3` for the debug overlay.
+
+The inventory lists every item in Creative, and in Survival the recipes of the 2×2 grid. Crafting
+tables, furnaces, chests, barrels, anvils, brewing stands and the like open with Place/Use. In all
+of them:
+
+| | Mouse and keyboard | Gamepad |
+| --- | --- | --- |
+| Take or put down a stack | Left click | `A` |
+| Take half, put down one | Right click | `X` |
+| Move a stack across | `Shift` + left click | `Y` |
+| Choose a slot | Mouse | D-pad or left stick |
+| Scroll the list | Wheel | Right stick |
+| Change tab | Left click | `LB`/`RB` |
+| Close | `E` or `Esc` | `B`, `Select` or `Start` |
 
 The world stands still while the Game Menu is open. It switches between Creative and Survival, keeps
 it always day (Bedrock's *Always Day*), sets the time of day and the brightness (50% by default, as
@@ -119,13 +136,17 @@ before switching the console off at the wall, or up to two minutes of play are l
 them to another drive: without it every world greets a new player, at the spawn point with an empty
 inventory.
 
-`assets/block-physics-v2259.bin` is included in the bundle for exact collision geometry. For full
-vanilla textures, sky, item icons, HUD sprites and sound effects, run `make assets` on a desktop
-Linux PC and copy these compiled files from `.local/assets/compiled/` into `assets/` beside
-`run.sh`:
+`assets/block-physics-v2259.bin` is included in the bundle for exact collision geometry. For the
+inventory screens and full vanilla textures, sky, item icons, HUD sprites and sound effects, run
+`make assets` on a desktop Linux PC and copy these compiled files from `.local/assets/compiled/`
+into `assets/` beside `run.sh`:
 
 - `vanilla-v2259.mcbea` (block/terrain textures)
 - `vanilla-v1.mcbehud` (HUD hearts, hunger, armor, hotbar)
 - `vanilla-v1.mcbeico` (item & block icons)
 - `vanilla-v1.mcbeatm` (sun, moon, clouds)
 - `vanilla-v1.mcbesnd` (sound bank)
+- `vanilla-v1.mcbeui` and `ui-cinnangles-sans-v1.mcbefont` (inventory, crafting and container
+  screens, which do not open without them)
+- `vanilla-v1.mcbelang` (names of items and texts of the screens)
+- `vanilla-v1.mcbeeqp` and `vanilla-v1.mcbeskn` (armor and skin of the player's figure)

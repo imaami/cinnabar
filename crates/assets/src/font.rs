@@ -24,6 +24,9 @@ mod fallback_tests;
 mod merge_tests;
 mod outline;
 mod rendering;
+mod repack;
+#[cfg(test)]
+mod repack_tests;
 mod runtime;
 pub use outline::rasterize_outline_font;
 pub use rendering::{

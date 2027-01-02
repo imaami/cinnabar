@@ -17,6 +17,19 @@ ARCHIVE_DIR="${THEA1200_ARCHIVE_DIR:-}"
 INCLUDE_LOCAL_CARRIERS="${THEA1200_INCLUDE_LOCAL_CARRIERS:-0}"
 GO_BIN="${GO:-go}"
 CARGO_BIN="${CARGO:-cargo}"
+# Every file of `make assets` the client reads. Its tests compare this list with the client's.
+CARRIERS=(
+    vanilla-v2259.mcbea
+    vanilla-v1.mcbehud
+    vanilla-v1.mcbeico
+    vanilla-v1.mcbeatm
+    vanilla-v1.mcbesnd
+    vanilla-v1.mcbeui
+    vanilla-v1.mcbelang
+    vanilla-v1.mcbeeqp
+    vanilla-v1.mcbeskn
+    ui-cinnangles-sans-v1.mcbefont
+)
 
 # Prefer cargo-zigbuild when available so glibc symbols stay pinned to GLIBC_VERSION (default 2.17).
 ZIGBUILD="${THEA1200_ZIGBUILD:-auto}"
@@ -102,12 +115,7 @@ stage_shared_resources "$OUT_DIR"
 
 # Opt-in only for local USB testing; CI/distributable artifacts never bundle Mojang game carriers.
 if [[ "$INCLUDE_LOCAL_CARRIERS" == "1" ]]; then
-    for carrier in \
-        vanilla-v2259.mcbea \
-        vanilla-v1.mcbehud \
-        vanilla-v1.mcbeico \
-        vanilla-v1.mcbeatm \
-        vanilla-v1.mcbesnd; do
+    for carrier in "${CARRIERS[@]}"; do
         if [[ -f "$repo_root/.local/assets/compiled/$carrier" ]]; then
             install -m 0644 "$repo_root/.local/assets/compiled/$carrier" "$OUT_DIR/assets/$carrier"
         fi
@@ -174,8 +182,13 @@ Controls (keyboard + mouse, or USB gamepad):
   WASD / Left Stick         Move        Space / A (double-tap)  Jump / Fly
   Mouse / Right Stick       Look        Left Click / RT         Break / Attack
   Right Click / LT          Place/Use   1-9 / Wheel / LB-RB     Hotbar slot
-  E / Select / Y            Block Menu  Esc / Start             Game Menu (see below)
+  E / Select / Y            Inventory   Esc / Start             Game Menu (see below)
   Q                         Drop item   F3                      FPS / coordinates overlay
+
+In the inventory, and in chests, furnaces and other blocks opened with Place/Use:
+  Left Click / A            Take or put down a stack            Right Click / X   Half or one
+  Shift + Click / Y         Move a stack across                 E, Esc / B        Close
+  D-Pad / Left Stick        Choose a slot                       LB-RB             Change tab
 
 The Game Menu pauses and saves the world. It switches Creative/Survival, keeps
 it always day, and sets the time of day and the brightness. Open it, or Save
@@ -185,12 +198,11 @@ worlds/ holds the worlds. Its file cinnabar-device.json tells them who you are:
 when you copy worlds to another drive, take it along, or you start each of them
 anew at the spawn point with an empty inventory.
 
-This bundle ships no Mojang game assets. For full vanilla textures,
-sky, item icons, HUD sprites and audio, run 'make assets' on a desktop
-checkout and copy these files from .local/assets/compiled/ into assets/
-beside run.sh:
-  vanilla-v2259.mcbea   vanilla-v1.mcbehud   vanilla-v1.mcbeico
-  vanilla-v1.mcbeatm    vanilla-v1.mcbesnd
+This bundle ships no Mojang game assets. For the inventory and crafting screens
+and full vanilla textures, sky, item icons, HUD sprites and audio, run
+'make assets' on a desktop checkout and copy these files from
+.local/assets/compiled/ into assets/ beside run.sh:
+$(printf '  %s\n' "${CARRIERS[@]}")
 EOF
 
 mkdir -p -- "$DEST_DIR"

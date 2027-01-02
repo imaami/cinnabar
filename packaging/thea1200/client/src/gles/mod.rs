@@ -1,6 +1,7 @@
 //! OpenGL ES 3.0 diagnostics, texture array management, and terrain rendering.
 
 pub mod entities;
+pub mod screens;
 pub mod sky;
 pub mod terrain;
 pub mod textures;

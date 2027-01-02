@@ -32,6 +32,7 @@ const SDL_QUIT: u32 = 0x100;
 const SDL_WINDOWEVENT: u32 = 0x200;
 const SDL_KEYDOWN: u32 = 0x300;
 const SDL_KEYUP: u32 = 0x301;
+const SDL_TEXTINPUT: u32 = 0x303;
 const SDL_MOUSEMOTION: u32 = 0x400;
 const SDL_MOUSEBUTTONDOWN: u32 = 0x401;
 const SDL_MOUSEBUTTONUP: u32 = 0x402;
@@ -52,6 +53,7 @@ union RawSdlEvent {
     kind: u32,
     window: SdlWindowEvent,
     key: SdlKeyboardEvent,
+    text: SdlTextInputEvent,
     motion: SdlMouseMotionEvent,
     button: SdlMouseButtonEvent,
     wheel: SdlMouseWheelEvent,
@@ -92,6 +94,15 @@ struct SdlKeyboardEvent {
     repeat: u8,
     _pad: [u8; 2],
     keysym: SdlKeysym,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SdlTextInputEvent {
+    kind: u32,
+    timestamp: u32,
+    window_id: u32,
+    text: TypedText,
 }
 
 #[repr(C)]
@@ -228,6 +239,8 @@ sdl_api! {
     SDL_PollEvent(*mut RawSdlEvent) -> i32;
     SDL_SetRelativeMouseMode(i32) -> i32;
     SDL_ShowCursor(i32) -> i32;
+    SDL_WarpMouseInWindow(Handle, i32, i32) -> ();
+    SDL_StartTextInput() -> ();
     SDL_NumJoysticks() -> i32;
     SDL_IsGameController(i32) -> i32;
     SDL_GameControllerOpen(i32) -> Handle;
@@ -241,6 +254,26 @@ sdl_api! {
     SDL_CloseAudioDevice(u32) -> ();
 }
 
+/// The text of one key press: UTF-8 up to its first zero byte.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TypedText([u8; 32]);
+
+impl TypedText {
+    /// The text a key press types, for tests.
+    #[cfg(test)]
+    pub fn of(text: &str) -> Self {
+        let mut bytes = [0; 32];
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        Self(bytes)
+    }
+
+    pub fn as_str(&self) -> &str {
+        let end = self.0.iter().position(|byte| *byte == 0);
+        std::str::from_utf8(&self.0[..end.unwrap_or(self.0.len())]).unwrap_or_default()
+    }
+}
+
 /// Decoded SDL2 input and window lifecycle events consumed by the main loop.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SdlEvent {
@@ -251,6 +284,7 @@ pub enum SdlEvent {
         pressed: bool,
         repeat: bool,
     },
+    Text(TypedText),
     MouseMotion {
         x: f32,
         y: f32,
@@ -403,6 +437,7 @@ impl Window {
             }
             let _ = (s.SDL_GL_SetSwapInterval)(1);
             window.swap_interval = (s.SDL_GL_GetSwapInterval)();
+            (s.SDL_StartTextInput)();
             window.open_connected_controllers();
             window.try_open_audio();
         }
@@ -484,6 +519,14 @@ impl Window {
         }
     }
 
+    /// Puts the mouse pointer in the middle of the window and returns where that is.
+    pub fn center_mouse(&self) -> [f32; 2] {
+        let [x, y] = self.size.map(|side| side / 2);
+        // SAFETY: `self.handle` is live until `Window` drops.
+        unsafe { (self.api.SDL_WarpMouseInWindow)(self.handle, x, y) };
+        [x as f32, y as f32]
+    }
+
     /// Presents the current backbuffer.
     pub fn swap(&self) {
         // SAFETY: `self.handle` is live until `Window` drops.
@@ -521,6 +564,7 @@ impl Window {
                             });
                         }
                     }
+                    SDL_TEXTINPUT => out.push(SdlEvent::Text(raw.text.text)),
                     SDL_MOUSEMOTION => out.push(SdlEvent::MouseMotion {
                         x: raw.motion.x as f32,
                         y: raw.motion.y as f32,

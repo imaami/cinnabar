@@ -590,7 +590,7 @@ impl UiPresentationRuntime {
     }
 
     /// Screens the container paints have resolved, for cache tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn engine_container_resolves(&self) -> usize {
         self.screens.containers.resolves()
     }

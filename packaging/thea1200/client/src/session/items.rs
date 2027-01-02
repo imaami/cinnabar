@@ -1,22 +1,19 @@
 //! Player inventory, hotbar selection, survival HUD vitals and chat feed for THEA1200.
 
-use crate::menu::PaletteEntry;
 use anyhow::{Result, bail};
 use assets::facts::ItemFacts;
+use chunk_pipeline::WorldStream;
 use client_session::{NetworkHandle, PacketSendError};
-use client_world::{CommittedUiEvent, LocalPlayerStat, WorldAuthority};
-use inventory::inventory_ledger::{CreativeDestination, InventoryTarget};
-use player_state::PlayerState;
-use protocol::{
-    ActorAttribute, ActorMetadata, ActorMetadataValue, HOTBAR_SLOT_COUNT, HudEvent, InventoryEvent,
-    PlayerGameMode, TextKind, TitleAction, UiEvent,
+use client_ui::ui_runtime::{
+    SequencedLocalAttributes, SequencedUiEvent, UiRuntime, flush_inventory_send,
 };
-use protocol_ids::{ActorDataKey, Attribute};
-use std::collections::{HashSet, VecDeque};
+use client_world::{CommittedUiEvent, WorldAuthority};
+use inventory::inventory_ledger::InventoryTarget;
+use player_state::PlayerState;
+use protocol::{HOTBAR_SLOT_COUNT, InventoryEvent, PlayerGameMode, TextKind, TitleAction, UiEvent};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-const DEFAULT_MAX_HEALTH: f32 = 20.0;
-const DEFAULT_MAX_HUNGER: f32 = 20.0;
 const MAX_CHAT_LINES: usize = 6;
 const CHAT_TTL: Duration = Duration::from_secs(10);
 const ACTION_BAR_TTL: Duration = Duration::from_secs(3);
@@ -33,31 +30,36 @@ pub struct HotbarSlotView {
 /// Authoritative local player inventory, hotbar, vitals and recent chat text.
 pub struct PlayerItems {
     pub player: PlayerState,
-    pub health: [f32; 2],
-    pub hunger: [f32; 2],
+    /// Vitals, and the state of the inventory and container screens.
+    pub ui: UiRuntime,
+    started: Instant,
     pub armor: f32,
-    pub air_supply: [i16; 2],
-    pub xp_level: i32,
-    pub xp_progress: f32,
     pub chat_lines: VecDeque<(String, Instant)>,
     pub action_bar: Option<(String, Instant)>,
     pub selected_label: Option<(String, Instant)>,
+    /// The slot, item and variant `selected_label` last named.
+    labelled: Option<(u8, i32, u32)>,
 }
 
 impl PlayerItems {
-    pub fn new(player: PlayerState) -> Self {
+    pub fn new(mut player: PlayerState, now: Instant) -> Self {
+        player.inventory_commands().use_builtin_fuels();
         Self {
+            ui: UiRuntime::new(player.inventory.session_id()),
             player,
-            health: [DEFAULT_MAX_HEALTH, DEFAULT_MAX_HEALTH],
-            hunger: [DEFAULT_MAX_HUNGER, DEFAULT_MAX_HUNGER],
+            started: now,
             armor: 0.0,
-            air_supply: [300, 300],
-            xp_level: 0,
-            xp_progress: 0.0,
             chat_lines: VecDeque::new(),
             action_bar: None,
             selected_label: None,
+            labelled: None,
         }
+    }
+
+    /// The screens' clock at `now`.
+    pub fn ui_millis(&self, now: Instant) -> u64 {
+        let elapsed = now.saturating_duration_since(self.started);
+        u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
     }
 
     pub fn game_mode(&self) -> Option<PlayerGameMode> {
@@ -103,7 +105,7 @@ impl PlayerItems {
     }
 
     /// Selects a 0-based hotbar slot (`0..=8`) and queues its equipment packet.
-    pub fn select_slot(&mut self, slot: u8, net: &NetworkHandle<usize>, now: Instant) {
+    pub fn select_slot(&mut self, slot: u8, net: &NetworkHandle<usize>) {
         let target = slot.min(HOTBAR_SLOT_COUNT - 1);
         if self.player.selected_hotbar_slot() == Some(target) {
             return;
@@ -120,20 +122,42 @@ impl PlayerItems {
                 session.clear_pending_hotbar_selection(target);
             }
         }
-        if let Some(held) = self.held_view() {
-            self.selected_label = Some((pretty_item_name(&held.identifier), now));
-        }
     }
 
     /// Steps the selected hotbar slot by `delta` (wrapping cleanly around 0..9).
-    pub fn cycle_slot(&mut self, delta: i32, net: &NetworkHandle<usize>, now: Instant) {
+    pub fn cycle_slot(&mut self, delta: i32, net: &NetworkHandle<usize>) {
         if delta == 0 {
             return;
         }
         let slots = i32::from(HOTBAR_SLOT_COUNT);
         let current = i32::from(self.selected_slot());
         let next = ((current + delta).rem_euclid(slots)) as u8;
-        self.select_slot(next, net, now);
+        self.select_slot(next, net);
+    }
+
+    /// Names the held item above the hotbar whenever it changes.
+    fn refresh_selected_label(&mut self, now: Instant) {
+        let held = self.player.selected_stack().map(|stack| {
+            let slot = self.selected_slot();
+            (slot, stack.network_id, stack.metadata)
+        });
+        if held == self.labelled {
+            return;
+        }
+        self.labelled = held;
+        self.selected_label = self.held_view().map(|held| {
+            let name = match self.player.selected_stack_custom_name() {
+                Some(name) => name.to_string(),
+                None => self.ui.default_item_name(&held.identifier, held.metadata),
+            };
+            (strip_formatting(&name), now)
+        });
+    }
+
+    /// Closes a screen that cannot be shown, and says so.
+    pub fn refuse_screen(&mut self, reason: String, now: Instant) {
+        self.ui.close_inventory(&mut self.player);
+        self.action_bar = Some((reason, now));
     }
 
     /// Drops one item (or the whole stack when `whole_stack` is true) from the active hotbar slot.
@@ -151,11 +175,23 @@ impl PlayerItems {
     /// Flushes queued inventory and held-equipment packets to the server.
     pub fn flush(&mut self, net: &NetworkHandle<usize>, now_millis: u64) -> Result<()> {
         let mode = self.player.facts.player_game_mode();
-        let session = &mut self.player.inventory;
-        match session.flush_inventory_send(now_millis, |packet| net.send_inventory_packet(packet)) {
+        match flush_inventory_send(&mut self.player, &mut self.ui, now_millis, |packet| {
+            net.send_inventory_packet(packet)
+        }) {
             Ok(_) | Err(PacketSendError::Full(_)) => {}
             Err(error) => bail!("inventory send failed: {error:?}"),
         }
+        while let Some(packet) = self.ui.take_client_packet() {
+            match net.send_inventory_packet(packet) {
+                Ok(()) => {}
+                Err(PacketSendError::Full(packet)) => {
+                    self.ui.requeue_client_packet(packet);
+                    break;
+                }
+                Err(error) => bail!("screen send failed: {error:?}"),
+            }
+        }
+        let session = &mut self.player.inventory;
         if let Ok(Some((slot, packet))) = session.changed_held_equipment_packet(mode) {
             match net.send_hotbar_packet(packet) {
                 Ok(()) => {
@@ -186,27 +222,38 @@ impl PlayerItems {
             Some(air) => event.without_air_blocks(air),
             None => event,
         };
-        let session = self.player.inventory.session_id();
+        let session = self.ui.session_id();
         if self
-            .player
-            .inventory
-            .enqueue_inventory_event(session, sequence, event)
+            .ui
+            .enqueue_inventory_event(&mut self.player, session, sequence, event)
             .is_ok()
         {
-            self.player.inventory.drain_pending_inventory();
+            self.ui.drain_pending_inventory(&mut self.player);
         }
         self.recompute_armor();
     }
 
+    /// Lets recipes take effect once the world has committed everything before them.
+    pub fn follow_stream(&mut self, stream: &WorldStream) {
+        let committed = (
+            stream.biome_tint_identity().stream(),
+            stream.form_dimension_epoch(),
+            stream.inventory_committed_through(),
+        );
+        let session = self.ui.session_id();
+        self.ui
+            .synchronize_crafting_frontier(&mut self.player, session, Some(committed));
+        self.ui.drain_pending_inventory(&mut self.player);
+    }
+
     pub fn ingest_item_registry(&mut self, sequence: u64, registry: protocol::ItemRegistryEvent) {
-        let session = self.player.inventory.session_id();
+        let session = self.ui.session_id();
         if self
-            .player
-            .inventory
-            .enqueue_item_registry_event(session, sequence, registry)
+            .ui
+            .enqueue_item_registry_event(&mut self.player, session, sequence, registry)
             .is_ok()
         {
-            self.player.inventory.drain_pending_inventory();
+            self.ui.drain_pending_inventory(&mut self.player);
         }
     }
 
@@ -219,8 +266,18 @@ impl PlayerItems {
     }
 
     /// Applies one committed UI/player-facts event drained from `WorldStream`.
-    pub fn commit_ui_event(&mut self, session: u64, event: CommittedUiEvent, now: Instant) {
-        match event {
+    pub fn commit_ui_event(&mut self, event: CommittedUiEvent, now: Instant) {
+        let session = self.ui.session_id();
+        let local_millis = self.ui_millis(now);
+        let attributes = |fifo_sequence, server_tick, attributes| SequencedLocalAttributes {
+            session_id: session,
+            fifo_sequence,
+            local_millis,
+            server_tick,
+            attributes,
+        };
+        // The shared state skips and counts what it cannot use.
+        let _ = match event {
             CommittedUiEvent::LocalAbilities {
                 sequence,
                 stream_identity,
@@ -229,32 +286,53 @@ impl PlayerItems {
                 self.player
                     .facts
                     .apply_local_abilities(session, stream_identity, sequence, event);
+                Ok(())
             }
-            CommittedUiEvent::Ui {
-                event: UiEvent::GameMode(event),
-                ..
-            } => {
-                self.player.facts.apply_game_mode_update(event.update);
+            CommittedUiEvent::Ui { sequence, event } => {
+                self.note_text(&event, now);
+                let envelope = SequencedUiEvent {
+                    session_id: session,
+                    fifo_sequence: sequence,
+                    local_millis,
+                    server_tick: None,
+                    event,
+                };
+                self.ui.apply(&mut self.player, envelope).map(|_| ())
             }
-            CommittedUiEvent::Ui {
-                event: UiEvent::DefaultGameMode(event),
-                ..
-            } => {
-                self.player
-                    .facts
-                    .apply_default_game_mode_update(event.update);
+            CommittedUiEvent::LocalAttributes {
+                sequence,
+                server_tick,
+                attributes: changed,
+            } => self.ui.apply_local_attributes(
+                &mut self.player,
+                attributes(sequence, server_tick, changed),
+            ),
+            CommittedUiEvent::LocalSpawn {
+                sequence,
+                health,
+                ridden_unique_id,
+            } => self.ui.apply_local_spawn(
+                &mut self.player,
+                attributes(sequence, 0, health),
+                ridden_unique_id,
+            ),
+            CommittedUiEvent::LocalMetadata {
+                sequence, metadata, ..
+            } => self
+                .ui
+                .apply_local_metadata(session, sequence, metadata.as_ref()),
+            CommittedUiEvent::LocalEffect { sequence, event } => {
+                self.ui
+                    .apply_local_effect(session, sequence, event, local_millis)
             }
-            CommittedUiEvent::Ui {
-                event: UiEvent::Hud(HudEvent::Health { health }),
-                ..
-            } if health >= 0 => {
-                let current = health as f32;
-                self.health = [current, current.max(self.health[1].max(DEFAULT_MAX_HEALTH))];
-            }
-            CommittedUiEvent::Ui {
-                event: UiEvent::Text(text),
-                ..
-            } => {
+            _ => Ok(()),
+        };
+    }
+
+    /// Shows a server text in the chat feed or above the hotbar.
+    fn note_text(&mut self, event: &UiEvent, now: Instant) {
+        match event {
+            UiEvent::Text(text) => {
                 let body = strip_formatting(&text.message);
                 let line = match text.source.as_deref().filter(|s| !s.is_empty()) {
                     Some(src) if matches!(text.kind, TextKind::Chat | TextKind::Whisper) => {
@@ -262,38 +340,28 @@ impl PlayerItems {
                     }
                     _ => body,
                 };
-                if !line.trim().is_empty() {
-                    if matches!(
-                        text.kind,
-                        TextKind::Tip | TextKind::Popup | TextKind::JukeboxPopup
-                    ) {
-                        self.action_bar = Some((line, now));
-                    } else {
-                        self.push_chat(line, now);
-                    }
+                if line.trim().is_empty() {
+                    return;
+                }
+                if matches!(
+                    text.kind,
+                    TextKind::Tip | TextKind::Popup | TextKind::JukeboxPopup
+                ) {
+                    self.action_bar = Some((line, now));
+                } else {
+                    self.push_chat(line, now);
                 }
             }
-            CommittedUiEvent::Ui {
-                event: UiEvent::Title(title),
-                ..
-            } if matches!(
-                title.action,
-                TitleAction::ActionBar | TitleAction::ActionBarJson
-            ) =>
+            UiEvent::Title(title)
+                if matches!(
+                    title.action,
+                    TitleAction::ActionBar | TitleAction::ActionBarJson
+                ) =>
             {
                 let clean = strip_formatting(&title.text);
                 if !clean.trim().is_empty() {
                     self.action_bar = Some((clean, now));
                 }
-            }
-            CommittedUiEvent::LocalAttributes { attributes, .. } => {
-                self.apply_attributes(&attributes);
-            }
-            CommittedUiEvent::LocalSpawn { health, .. } => {
-                self.apply_attributes(&health);
-            }
-            CommittedUiEvent::LocalMetadata { metadata, .. } => {
-                self.apply_metadata(&metadata);
             }
             _ => {}
         }
@@ -307,6 +375,7 @@ impl PlayerItems {
     }
 
     pub fn prune_transient(&mut self, now: Instant) {
+        self.refresh_selected_label(now);
         while let Some((_, at)) = self.chat_lines.front() {
             if now.saturating_duration_since(*at) > CHAT_TTL {
                 self.chat_lines.pop_front();
@@ -324,102 +393,6 @@ impl PlayerItems {
         {
             self.selected_label = None;
         }
-    }
-
-    fn apply_attributes(&mut self, attributes: &[ActorAttribute]) {
-        for attr in attributes {
-            let name = attr.name.as_ref();
-            if name == Attribute::Health.wire_name() {
-                if LocalPlayerStat::from_attribute(attr).is_some() {
-                    self.health = [attr.current, attr.max.max(1.0)];
-                }
-            } else if name == Attribute::PlayerHunger.wire_name() {
-                self.player.facts.apply_hunger_attribute(attr);
-                if attr.current.is_finite() && attr.max.is_finite() && attr.max > 0.0 {
-                    self.hunger = [attr.current.clamp(0.0, attr.max), attr.max];
-                }
-            } else if name == "minecraft:player.level" && attr.current.is_finite() {
-                self.xp_level = attr.current.max(0.0) as i32;
-            } else if name == "minecraft:player.experience" && attr.current.is_finite() {
-                self.xp_progress = attr.current.clamp(0.0, 1.0);
-            }
-        }
-    }
-
-    fn apply_metadata(&mut self, metadata: &[ActorMetadata]) {
-        const AIR_KEY: u32 = ActorDataKey::AirSupply.wire_value();
-        const MAX_AIR_KEY: u32 = ActorDataKey::AirSupplyMax.wire_value();
-        for entry in metadata {
-            match (entry.key, &entry.value) {
-                (AIR_KEY, ActorMetadataValue::Short(v)) => self.air_supply[0] = *v,
-                (MAX_AIR_KEY, ActorMetadataValue::Short(v)) => self.air_supply[1] = (*v).max(1),
-                _ => {}
-            }
-        }
-    }
-
-    /// Collects the server's authoritative Creative item catalog for the Block Picker menu.
-    /// Placeable blocks appear first, followed by tools and items, deduplicated by `(id, metadata)`.
-    pub fn creative_palette(&self) -> Vec<PaletteEntry> {
-        let ledger = self.player.inventory.ledger();
-        let Some(catalog) = ledger.creative_catalog() else {
-            return Vec::new();
-        };
-        let mut blocks = Vec::new();
-        let mut others = Vec::new();
-        let mut seen = HashSet::new();
-        for item in catalog.items.iter() {
-            let Some(reg) = ledger.negotiated_item_entry(item.stack.network_id) else {
-                continue;
-            };
-            let id = reg.identifier.to_string();
-            let key = (id.clone(), item.stack.metadata);
-            if !seen.insert(key) {
-                continue;
-            }
-            let entry = PaletteEntry {
-                label: pretty_item_name(&id).to_ascii_uppercase(),
-                item_id: id,
-                metadata: item.stack.metadata,
-                creative_network_id: Some(item.creative_network_id),
-                count: if item.stack.block_runtime_id != 0 {
-                    64
-                } else {
-                    1
-                },
-            };
-            if item.stack.block_runtime_id != 0 {
-                blocks.push(entry);
-            } else {
-                others.push(entry);
-            }
-        }
-        blocks.extend(others);
-        blocks
-    }
-
-    /// Attempts a standard Bedrock creative take into `slot` (or the first empty hotbar slot).
-    pub fn try_creative_take(&mut self, creative_network_id: u32, preferred_slot: u8) -> bool {
-        let ledger = self.player.inventory.ledger_mut();
-        if ledger
-            .begin_creative_take(
-                creative_network_id,
-                CreativeDestination::Player(preferred_slot),
-                None,
-            )
-            .is_ok()
-        {
-            return true;
-        }
-        for slot in 0..HOTBAR_SLOT_COUNT {
-            if ledger
-                .begin_creative_take(creative_network_id, CreativeDestination::Player(slot), None)
-                .is_ok()
-            {
-                return true;
-            }
-        }
-        false
     }
 
     fn recompute_armor(&mut self) {
@@ -447,22 +420,6 @@ impl PlayerItems {
         }
         self.armor = points.min(20.0);
     }
-}
-
-/// Converts `"minecraft:oak_planks"` into `"Oak Planks"` for HUD labels.
-pub fn pretty_item_name(identifier: &str) -> String {
-    let raw = identifier.strip_prefix("minecraft:").unwrap_or(identifier);
-    raw.split('_')
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn strip_formatting(input: &str) -> String {

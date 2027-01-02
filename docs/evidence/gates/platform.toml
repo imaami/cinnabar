@@ -21,8 +21,8 @@ open = [
 [[gap]]
 id = "platform-thea1200-display"
 kind = "unverified"
-paths = ["packaging/thea1200/client/src/main.rs", "packaging/thea1200/client/src/gles/terrain.rs", "packaging/thea1200/client/src/session/client.rs", "tools/localserver/hills_generator.go"]
-summary = "Hardware malifb OpenGL ES 3.1 (Mali-T720, 1280x720 @ 50 Hz, 471 MiB RAM, zero vertex/fragment storage blocks) is confirmed by tools/thea1200; the playable local-world cinnabar-thea1200 GLES 3.0 client (sky, terrain, interactions, HUD, menus, audio and bundled ARM32 bedrock-local-server) still needs physical THEA1200 acceptance for local and remote sessions."
+paths = ["packaging/thea1200/client/src/main.rs", "packaging/thea1200/client/src/gles/terrain.rs", "packaging/thea1200/client/src/screens/mod.rs", "packaging/thea1200/client/src/session/client.rs", "tools/localserver/hills_generator.go"]
+summary = "Hardware malifb OpenGL ES 3.1 (Mali-T720, 1280x720 @ 50 Hz, 471 MiB RAM, zero vertex/fragment storage blocks) is confirmed by tools/thea1200; the playable local-world cinnabar-thea1200 GLES 3.0 client (sky, terrain, interactions, HUD, inventory screens, menus, audio and bundled ARM32 bedrock-local-server) still needs physical THEA1200 acceptance for local and remote sessions."
 closes_when = "A physical THEA1200 plays a local world and joins a remote Bedrock server with cinnabar-thea1200, renders sky, terrain, HUD and actors with working audio and interactions, and records GPU identity, memory use and frame times."
 
 [[gap]]

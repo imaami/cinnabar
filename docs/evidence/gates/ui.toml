@@ -165,6 +165,14 @@ summary = "Creative search and tooltips lack a retail comparison for custom item
 closes_when = "Both resolve the same item names as retail."
 
 [[gap]]
+id = "ui-creative-search-variants"
+kind = "unverified"
+gate = "P5.1-UI"
+paths = ["crates/client-ui/src/ui_runtime/inventory_actions.rs"]
+summary = "Creative search finds potions and other variants by their full tooltip names without a retail comparison."
+closes_when = "The same searches list the same items as retail."
+
+[[gap]]
 id = "ui-vanilla-names"
 kind = "defect"
 gate = "P5.1-UI"

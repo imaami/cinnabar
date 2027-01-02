@@ -8,6 +8,7 @@ pub mod items;
 mod lighting;
 pub mod local_server;
 mod tick_clock;
+mod tick_input;
 mod world_state;
 
 use glam::{Mat4, Vec3};

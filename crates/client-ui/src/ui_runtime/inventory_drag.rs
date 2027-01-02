@@ -108,23 +108,6 @@ impl InventoryPointer {
                 one_each: drag.secondary,
             });
         }
-        if frame.primary_released || frame.secondary_released {
-            // The press already acted on the first cell; release only ends a split.
-            if let Some(drag) = self.drag.take() {
-                let released = if drag.secondary {
-                    frame.secondary_released
-                } else {
-                    frame.primary_released
-                };
-                if released {
-                    if drag.cells.len() >= 2 {
-                        actions.push(PointerAction::EndDistribute);
-                    }
-                } else {
-                    self.drag = Some(drag);
-                }
-            }
-        }
         if frame.primary_pressed {
             self.press_primary(&frame, &mut actions);
         }
@@ -150,6 +133,24 @@ impl InventoryPointer {
                 });
             }
             actions.push(PointerAction::SecondaryClick(hit));
+        }
+        if frame.primary_released || frame.secondary_released {
+            // The press already acted on the first cell; release only ends a split. It comes after
+            // the press, which it ends too when a quick tap fits in one frame.
+            if let Some(drag) = self.drag.take() {
+                let released = if drag.secondary {
+                    frame.secondary_released
+                } else {
+                    frame.primary_released
+                };
+                if released {
+                    if drag.cells.len() >= 2 {
+                        actions.push(PointerAction::EndDistribute);
+                    }
+                } else {
+                    self.drag = Some(drag);
+                }
+            }
         }
         actions
     }
@@ -324,6 +325,28 @@ mod tests {
                     .step(frame(Some(InventoryCellHit::Player(11)), 15))
                     .is_empty()
             );
+        }
+    }
+
+    /// A quick tap goes down and up within one slow frame.
+    #[test]
+    fn a_press_released_in_its_own_frame_does_not_drag() {
+        for secondary in [false, true] {
+            let mut pointer = InventoryPointer::default();
+            let tap = PointerFrame {
+                primary_pressed: !secondary,
+                primary_released: !secondary,
+                secondary_pressed: secondary,
+                secondary_released: secondary,
+                ..frame(Some(A), 0)
+            };
+            let click = if secondary {
+                PointerAction::SecondaryClick(A)
+            } else {
+                PointerAction::Click(A)
+            };
+            assert_eq!(pointer.step(tap), vec![click]);
+            assert!(pointer.step(frame(Some(B), 50)).is_empty());
         }
     }
 

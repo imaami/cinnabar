@@ -684,7 +684,7 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
     }
 }
 
-unsafe fn link_program(
+pub(super) unsafe fn link_program(
     gl: &glow::Context,
     vert: &str,
     frag: &str,
