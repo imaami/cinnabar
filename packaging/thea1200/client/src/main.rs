@@ -72,7 +72,7 @@ fn run(args: ClientArgs) -> Result<()> {
     );
 
     let (runtime_assets, assets_dir) = load_world_assets(&args)?;
-    let mut window = sdl::Window::open("Cinnabar | THEA1200", args.size)
+    let mut window = sdl::Window::open("Cinnabar", args.size)
         .map_err(|e| anyhow::anyhow!("SDL2 window init failed: {e}"))?;
     let _console_guard = console::ConsoleGuard::acquire(&window.driver);
     let gl = window.gl();

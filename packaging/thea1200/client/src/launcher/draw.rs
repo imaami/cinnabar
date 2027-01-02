@@ -161,7 +161,7 @@ fn draw_home(
     );
     ui.text_centered(
         gl,
-        "MINECRAFT FOR THEA1200",
+        "MINECRAFT",
         w * 0.5,
         iy + icon_size + 66.0,
         2.0,

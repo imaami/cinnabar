@@ -450,10 +450,7 @@ pub fn draw_hud(
 
     if let Some(info) = debug {
         let lines = [
-            format!(
-                "CINNABAR THEA1200 | {:.0} FPS | {}",
-                info.fps, info.mode_label
-            ),
+            format!("CINNABAR | {:.0} FPS | {}", info.fps, info.mode_label),
             format!(
                 "XYZ: {:.1} / {:.1} / {:.1} | TIME: {}",
                 info.position.x,

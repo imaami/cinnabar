@@ -175,7 +175,7 @@ fn server_args(
             "-addr",
             address,
             "-name",
-            "THEA1200 World",
+            &world.name,
             "-game-mode",
             world.mode.as_flag(),
             "-difficulty",
