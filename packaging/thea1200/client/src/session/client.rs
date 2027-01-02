@@ -4,7 +4,7 @@ use crate::audio::{SoundEffect, SoundMixer};
 use crate::cli::{LocalGameMode, LocalWorldOptions};
 use crate::gles::WorldView;
 use crate::gles::screens::ScreenPainter;
-use crate::gles::sky::sky_colors;
+use crate::gles::sky::{Backdrop, Sky, SkyArtwork};
 use crate::gles::terrain::TerrainPipeline;
 use crate::gles::textures::GpuTerrainTextures;
 use crate::gles::ui::Ui2dRenderer;
@@ -17,20 +17,21 @@ use crate::sdl::Window;
 use crate::session::artwork::{self, Artwork};
 use crate::session::core_process::{CoreConnection, OwnedCore};
 use crate::session::items::PlayerItems;
-use crate::session::lighting::WorldLight;
+use crate::session::lighting::{EyeBrightness, WorldLight};
 use crate::session::local_server::OwnedLocalServer;
 use crate::session::objects::Objects;
 use crate::session::painter::{Moment, Terrain, WorldPainter};
 use crate::session::tick_input::TickInput;
 use crate::session::world_state::{ActiveWorld, BootstrapParams};
-use crate::session::{apply_look_delta, camera_view_proj, item_facts};
+use crate::session::{apply_look_delta, backdrop, camera_view_proj, item_facts};
 use crate::skin;
 use crate::world_renderer::WorldRenderer;
 use crate::worlds::{WorldEntry, device_profile_file, open_world, save_world};
 use anyhow::{Result, bail, ensure};
-use assets::{RuntimeAssets, RuntimeAtmosphereAssets};
+use assets::RuntimeAssets;
 use client_session::{NetworkConfig, NetworkControlEvent, PreparedSession};
 use glam::Vec3;
+use meshing::CameraMedium;
 use protocol::{ClientRandomId, LoginSettings, PlayerInputMode};
 use protocol_ids::Effect;
 use simulation_clock::identity::SessionGeneration;
@@ -134,7 +135,7 @@ pub fn run_live(
     core: CoreConnection,
     mut config: LiveSessionConfig,
 ) -> Result<()> {
-    let atmosphere = load_atmosphere(config.assets_dir.as_deref());
+    let sky_artwork = SkyArtwork::load(config.assets_dir.as_deref());
     let mut ui_renderer = Ui2dRenderer::new(gl).map_err(anyhow::Error::msg)?;
     let mut screen_painter = ScreenPainter::new(gl).map_err(anyhow::Error::msg)?;
     let mut hud_assets = HudAssets::load(gl, &ui_renderer, config.assets_dir.as_deref());
@@ -153,8 +154,8 @@ pub fn run_live(
         item_facts.clone(),
     );
     let objects = Objects::new(hud_assets.icons.clone(), objects, player_skin.arm);
-    let mut world_painter = WorldPainter::new(gl, atmosphere.as_ref(), block_entities, objects)
-        .map_err(anyhow::Error::msg)?;
+    let mut world_painter =
+        WorldPainter::new(gl, &sky_artwork, block_entities, objects).map_err(anyhow::Error::msg)?;
     let language = config
         .assets_dir
         .as_deref()
@@ -224,8 +225,9 @@ pub fn run_live(
     let mut show_debug = false;
     let mut was_underwater = false;
     let mut shown_light = None;
+    let mut eye_brightness = EyeBrightness::default();
     let mut smoothed_fps = 50.0f32;
-    let fog_end = f32::from(config.render_distance).max(3.0) * 16.0;
+    let view_blocks = f32::from(config.render_distance).max(3.0) * 16.0;
 
     let result = (|| -> Result<()> {
         loop {
@@ -440,6 +442,7 @@ pub fn run_live(
             let mut underwater = false;
             let mut time_ticks = 6000i64;
             let mut partial_tick = 0.0f32;
+            let mut backdrop = Backdrop::open(time_ticks, view_blocks);
 
             if let Some(active) = &mut world {
                 active.items.ui.set_input_mode(actions.input_mode);
@@ -535,8 +538,12 @@ pub fn run_live(
                 network.flush_frame();
 
                 let night_vision = active.items.has_effect(Effect::NightVision);
-                let light =
-                    WorldLight::new(active.world_time_ticks, options.brightness, night_vision);
+                let light = WorldLight::new(
+                    active.stream.current_dimension(),
+                    active.world_time_ticks,
+                    options.brightness,
+                    night_vision,
+                );
                 if shown_light != Some(light) {
                     textures.update_lightmap(gl, light.lightmap());
                     shown_light = Some(light);
@@ -547,7 +554,11 @@ pub fn run_live(
                 camera_pos = active.interpolated_eye(render_now);
                 rotation = active.rotation;
                 time_ticks = active.world_time_ticks;
-                underwater = active.is_underwater(camera_pos);
+                let levels = active.stream.light_level_at(camera_pos.to_array());
+                let brightness = eye_brightness.follow(light.brightness_at(levels), dt);
+                let place = active.place(camera_pos, brightness);
+                backdrop = backdrop::behind(&place, sky_artwork.atmosphere.as_ref(), view_blocks);
+                underwater = place.medium == CameraMedium::Water;
                 if underwater && !was_underwater {
                     audio.play(SoundEffect::Splash, 0.7);
                 }
@@ -571,14 +582,13 @@ pub fn run_live(
             // 3. Render current frame: Sky -> Terrain -> Entities/Outline -> Hand -> HUD/Menu.
             let [w, h] = window.size;
             let aspect = w as f32 / h.max(1) as f32;
-            let (_, horizon) = sky_colors(time_ticks, underwater);
-            let active_fog = if underwater {
-                [4.0, 22.0]
-            } else {
-                [fog_end * 0.62, fog_end]
+            let far = match backdrop.sky {
+                // The sky looks like whatever this leaves out.
+                Sky::Fog => backdrop.fog_range[1],
+                Sky::Open | Sky::End => view_blocks + 48.0,
             };
-            let vp = camera_view_proj(rotation, 70_f32.to_radians(), aspect, fog_end + 48.0);
-            pipeline.clear_frame(gl, window.size, horizon);
+            let vp = camera_view_proj(rotation, 70_f32.to_radians(), aspect, far);
+            pipeline.clear_frame(gl, window.size, backdrop.horizon);
 
             let mut draws = 0usize;
             if let Some(active) = &mut world {
@@ -592,11 +602,11 @@ pub fn run_live(
                     view: WorldView {
                         camera: camera_pos,
                         view_proj: vp,
-                        fog_range: active_fog,
-                        fog_color: horizon,
+                        fog_range: backdrop.fog_range,
+                        fog_color: backdrop.horizon,
                     },
+                    backdrop,
                     aspect,
-                    underwater,
                     partial_tick,
                     seconds: started.elapsed().as_secs_f32(),
                     frame_seconds: dt,
@@ -768,11 +778,4 @@ fn input_focus(menu: &MenuState, world: Option<&ActiveWorld>) -> InputFocus {
         },
         None => InputFocus::Game,
     }
-}
-
-fn load_atmosphere(assets_dir: Option<&Path>) -> Option<RuntimeAtmosphereAssets> {
-    let dir = assets_dir?;
-    let path = dir.join(assets::carriers::ATMOSPHERE.output);
-    let bytes = std::fs::read(path).ok()?;
-    RuntimeAtmosphereAssets::decode(&bytes).ok()
 }

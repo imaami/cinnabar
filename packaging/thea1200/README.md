@@ -147,7 +147,8 @@ into `assets/` beside `run.sh`:
 - `vanilla-v1.mcbeben` and `vanilla-v1.mcbeent` (chests, beds, signs, banners and heads in the world,
   which are invisible without them, and which items look like blocks in the hand)
 - `vanilla-v1.mcbeact` (arrows, firework rockets, End crystals, wind charges and experience orbs)
-- `vanilla-v1.mcbeatm` (sun, moon, clouds)
+- `vanilla-v1.mcbeatm` (sun, moon, clouds and the colors of fog, without which the Nether is black)
+- `vanilla-v1.mcbewth` (the sky of the End)
 - `vanilla-v1.mcbesnd` (sound bank)
 - `vanilla-v1.mcbeui` and `ui-cinnangles-sans-v1.mcbefont` (inventory, crafting and container
   screens, which do not open without them)

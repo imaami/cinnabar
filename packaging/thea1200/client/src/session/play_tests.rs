@@ -1,24 +1,29 @@
 //! Plays whole ticks of a world over a network whose packets the test reads.
 
+use super::backdrop::Place;
 use super::objects::HandView;
 use super::test_world::{PLAYER, air_column, block_change, receive, wire_id};
 use super::world_state::{ActiveWorld, BootstrapParams};
 use super::{hand, item_facts};
 use crate::audio::SoundEffect;
 use crate::input::InputHost;
+use crate::screens::tests::local_assets;
 use assets::equipment::CompiledItemUseOverlay;
 use assets::{
-    EquipmentItemFacts, RuntimeEquipmentCatalog, encode_equipment_catalog_with_use_profiles,
+    EquipmentItemFacts, RuntimeAssets, RuntimeEquipmentCatalog, carriers,
+    encode_equipment_catalog_with_use_profiles,
 };
 use client_session::{CapturedPackets, NetworkHandle};
 use client_world::CommittedControlEvent;
 use inventory::inventory_ledger::{InventoryTarget, PlayerInventorySlot};
+use meshing::CameraMedium;
 use protocol::test_support::packets::swing;
 use protocol::test_support::transactions::{ItemUseAction, TransactionBody, observe_transaction};
 use protocol::{
     ARMOR_SLOTS, ARMOR_WINDOW_ID, ActorAttribute, ActorEffectAction, ActorEffectEvent, ActorEvent,
-    ActorKind, ActorSpawnEvent, ActorUseAction, BaseGameVersion, ContainerIdentity, GameModeUpdate,
-    InventoryAuthority, InventoryContentEvent, InventoryEvent, ItemRegistryEvent, NetworkItemStack,
+    ActorKind, ActorSpawnEvent, ActorUseAction, BaseGameVersion, ChangeDimensionEvent,
+    ContainerIdentity, GameModeUpdate, InventoryAuthority, InventoryContentEvent, InventoryEvent,
+    ItemRegistryEvent, NETHER_DIMENSION_ID, NetworkItemStack, OVERWORLD_DIMENSION_ID,
     PLAYER_INVENTORY_SLOTS, PLAYER_INVENTORY_WINDOW_ID, Packet, PhysicsSendIdentity,
     PlayerGameMode, WorldBootstrap, WorldEvent, session_wire,
 };
@@ -57,6 +62,10 @@ struct Play {
 
 impl Play {
     fn new(mode: PlayerGameMode) -> Self {
+        Self::with(mode, RuntimeAssets::diagnostic())
+    }
+
+    fn with(mode: PlayerGameMode, art: RuntimeAssets) -> Self {
         let registry = ItemRegistryEvent {
             entries: protocol::vanilla_item_registry(),
         };
@@ -94,8 +103,8 @@ impl Play {
             render_distance: 2,
         };
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/assets/data");
-        let art = Arc::new(assets::RuntimeAssets::diagnostic());
-        let mut world = ActiveWorld::from_bootstrap(params, art, Some(&data), &net).unwrap();
+        let mut world =
+            ActiveWorld::from_bootstrap(params, Arc::new(art), Some(&data), &net).unwrap();
         item_facts::install(&mut world, &foods());
         let mut play = Self {
             world: Box::new(world),
@@ -195,13 +204,13 @@ impl Play {
         assert!(facts.apply_hunger_attribute(&hunger));
     }
 
-    /// Gives the player Night Vision or takes it away.
-    fn change_night_vision(&mut self, action: ActorEffectAction) {
+    /// Gives the player `effect` or takes it away.
+    fn change_effect(&mut self, effect: Effect, action: ActorEffectAction) {
         self.receive(WorldEvent::ActorEffect(ActorEffectEvent {
             dimension: 0,
             actor_runtime_id: PLAYER,
             action,
-            effect_id: Effect::NightVision.wire_value(),
+            effect_id: effect.wire_value(),
             amplifier: 0,
             particles: true,
             ambient: false,
@@ -502,9 +511,44 @@ fn night_vision_acts_until_the_server_ends_it() {
         (ActorEffectAction::Remove, false),
     ] {
         assert_ne!(play.world.items.has_effect(Effect::NightVision), acts);
-        play.change_night_vision(action);
+        play.change_effect(Effect::NightVision, action);
         assert_eq!(play.world.items.has_effect(Effect::NightVision), acts);
     }
+}
+
+/// The sky, the fog and the light follow from this.
+#[test]
+fn the_eye_knows_its_place() {
+    let Some(dir) = local_assets() else { return };
+    let blocks = std::fs::read(dir.join(carriers::WORLD.output)).unwrap();
+    let blocks = RuntimeAssets::decode(&blocks).unwrap();
+    let mut play = Play::with(PlayerGameMode::Creative, blocks);
+    let eye = play.world.current_eye();
+    let place = |play: &Play| play.world.place(eye, 1.0);
+    let outside = Place {
+        dimension: OVERWORLD_DIMENSION_ID,
+        medium: CameraMedium::Air,
+        brightness: 1.0,
+        fire_resistant: false,
+        time_ticks: play.world.world_time_ticks,
+    };
+    assert_eq!(place(&play), outside);
+    for (block, medium) in [
+        ("minecraft:water", CameraMedium::Water),
+        ("minecraft:lava", CameraMedium::Lava),
+    ] {
+        play.set_block(EYE.map(|along| along.floor() as i32), block);
+        assert_eq!(place(&play), Place { medium, ..outside });
+    }
+    play.change_effect(Effect::FireResistance, ActorEffectAction::Add);
+    assert!(place(&play).fire_resistant);
+    play.receive(WorldEvent::ChangeDimension(ChangeDimensionEvent {
+        dimension: NETHER_DIMENSION_ID,
+        position: EYE,
+        respawn: false,
+        loading_screen_id: None,
+    }));
+    assert_eq!(place(&play).dimension, NETHER_DIMENSION_ID);
 }
 
 #[test]

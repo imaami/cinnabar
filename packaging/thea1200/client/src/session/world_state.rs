@@ -3,6 +3,7 @@
 use crate::audio::SoundEffect;
 use crate::gles::textures::GpuTerrainTextures;
 use crate::mesh_expand::expand_chunk_mesh;
+use crate::session::backdrop::Place;
 use crate::session::hand;
 use crate::session::interact::{InteractionCue, InteractionState, PackDestroy, TickScene};
 use crate::session::items::PlayerItems;
@@ -27,6 +28,7 @@ use gameplay::{
 use glam::Vec3;
 use player_state::PlayerState;
 use protocol::{PlayerInputMode, WorldEvent};
+use protocol_ids::Effect;
 use semantic_input::{Action, ActionSnapshot, HOTBAR_DIGIT_ACTIONS};
 use simulation_clock::TICK_DURATION;
 use std::path::{Path, PathBuf};
@@ -232,12 +234,15 @@ impl ActiveWorld {
         u64::try_from(self.sim_time.as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// Returns whether the camera eye sits inside a water block.
-    pub fn is_underwater(&self, eye: Vec3) -> bool {
-        matches!(
-            self.stream.camera_medium(eye.to_array()),
-            meshing::CameraMedium::Water
-        )
+    /// Where `eye` is, whose surroundings look as bright as `brightness`.
+    pub fn place(&self, eye: Vec3, brightness: f32) -> Place {
+        Place {
+            dimension: self.stream.current_dimension(),
+            medium: self.stream.camera_medium(eye.to_array()),
+            brightness,
+            fire_resistant: self.items.has_effect(Effect::FireResistance),
+            time_ticks: self.world_time_ticks,
+        }
     }
 
     /// Sends a chat line or slash command (e.g. `/gamemode`, `/time`) to the server.

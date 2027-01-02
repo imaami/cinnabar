@@ -47,6 +47,13 @@ summary = "cinnabar-thea1200 draws other players and creatures as plain boxes wi
 closes_when = "cinnabar-thea1200 draws other players and creatures like the desktop client."
 
 [[gap]]
+id = "platform-thea1200-dimensions"
+kind = "unverified"
+paths = ["packaging/thea1200/client/src/session/backdrop.rs", "packaging/thea1200/client/src/session/lighting.rs"]
+summary = "cinnabar-thea1200 shows one fog for all biomes of a dimension, and its estimates of the light in unlit places of the Nether and the End and of how far darkness dims water, lava and powder snow have no comparison with retail."
+closes_when = "cinnabar-thea1200 follows the fog of each biome, and matched captures confirm the light of the Nether and the End and the color of water at night."
+
+[[gap]]
 id = "platform-thea1200-riptide-rain"
 kind = "defect"
 paths = ["packaging/thea1200/client/src/session/interact_items.rs"]

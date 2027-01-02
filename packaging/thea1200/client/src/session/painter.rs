@@ -4,7 +4,7 @@ use crate::gles::WorldView;
 use crate::gles::block_entities::BlockEntityRenderer;
 use crate::gles::entities::EntityRenderer;
 use crate::gles::objects::ObjectRenderer;
-use crate::gles::sky::SkyRenderer;
+use crate::gles::sky::{Backdrop, SkyArtwork, SkyRenderer};
 use crate::gles::terrain::{OPAQUE_PASSES, TRANSLUCENT_PASSES, TerrainPipeline};
 use crate::gles::textures::GpuTerrainTextures;
 use crate::loader::Loader;
@@ -13,14 +13,14 @@ use crate::session::objects::{Around, Objects, figures};
 use crate::session::world_state::ActiveWorld;
 use crate::session::{camera_from_world, hand};
 use crate::world_renderer::WorldRenderer;
-use assets::{RuntimeAssets, RuntimeAtmosphereAssets, RuntimeFontCatalog};
+use assets::{RuntimeAssets, RuntimeFontCatalog};
 
 /// The moment a frame shows, and from where.
 pub struct Moment {
     pub view: WorldView,
+    pub backdrop: Backdrop,
     /// Width of the window over its height.
     pub aspect: f32,
-    pub underwater: bool,
     /// How far the frame lies between two ticks.
     pub partial_tick: f32,
     /// Counted from the start of the session.
@@ -52,12 +52,12 @@ impl WorldPainter {
     /// `block_entities` may still be loading.
     pub fn new(
         gl: &glow::Context,
-        atmosphere: Option<&RuntimeAtmosphereAssets>,
+        sky: &SkyArtwork,
         block_entities: Loader<BlockEntities>,
         objects: Objects,
     ) -> Result<Self, String> {
         Ok(Self {
-            sky: SkyRenderer::new(gl, atmosphere)?,
+            sky: SkyRenderer::new(gl, sky)?,
             entities: EntityRenderer::new(gl)?,
             models: BlockEntityRenderer::new(gl)?,
             block_entities,
@@ -84,8 +84,8 @@ impl WorldPainter {
             gl,
             view.view_proj,
             view.camera,
+            &moment.backdrop,
             world.world_time_ticks,
-            moment.underwater,
             moment.seconds,
         );
         let blocks = terrain.renderer.visible(*view);

@@ -5,7 +5,7 @@ mod state;
 
 use crate::audio::{SoundEffect, SoundMixer};
 use crate::cli::LocalWorldOptions;
-use crate::gles::sky::{SkyRenderer, sky_colors};
+use crate::gles::sky::{Backdrop, SkyArtwork, SkyRenderer};
 use crate::gles::terrain::TerrainPipeline;
 use crate::gles::ui::Ui2dRenderer;
 use crate::input::InputHost;
@@ -13,7 +13,6 @@ use crate::sdl::Window;
 use crate::session::camera_view_proj;
 use crate::worlds::default_worlds_root;
 use anyhow::Result;
-use assets::RuntimeAtmosphereAssets;
 use draw::draw_launcher;
 use glam::Vec3;
 use state::{LauncherState, StepAction};
@@ -36,10 +35,8 @@ pub fn run_launcher(
     server_override: Option<&Path>,
     initial_notice: Option<String>,
 ) -> Result<LauncherChoice> {
-    let atmosphere = assets_dir
-        .and_then(|dir| std::fs::read(dir.join(assets::carriers::ATMOSPHERE.output)).ok())
-        .and_then(|bytes| RuntimeAtmosphereAssets::decode(&bytes).ok());
-    let mut sky = SkyRenderer::new(gl, atmosphere.as_ref()).map_err(anyhow::Error::msg)?;
+    let mut sky =
+        SkyRenderer::new(gl, &SkyArtwork::load(assets_dir)).map_err(anyhow::Error::msg)?;
     let mut ui = Ui2dRenderer::new(gl).map_err(anyhow::Error::msg)?;
     let mut audio = SoundMixer::load(assets_dir);
     let mut input = InputHost::default();
@@ -85,17 +82,18 @@ pub fn run_launcher(
         let [w, h] = window.size;
         let aspect = w as f32 / h.max(1) as f32;
         let time_ticks = 4800i64;
-        let (_, horizon) = sky_colors(time_ticks, false);
+        let view_blocks = 256.0;
+        let backdrop = Backdrop::open(time_ticks, view_blocks);
         let yaw = (elapsed * 3.5).rem_euclid(360.0);
-        let vp = camera_view_proj([-8.0, yaw], 70_f32.to_radians(), aspect, 256.0);
+        let vp = camera_view_proj([-8.0, yaw], 70_f32.to_radians(), aspect, view_blocks);
 
-        pipeline.clear_frame(gl, window.size, horizon);
+        pipeline.clear_frame(gl, window.size, backdrop.horizon);
         sky.draw(
             gl,
             vp,
             Vec3::new(0.0, 96.0, 0.0),
+            &backdrop,
             time_ticks,
-            false,
             elapsed,
         );
         ui.begin(gl, window.size);

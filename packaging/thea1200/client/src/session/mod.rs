@@ -1,6 +1,7 @@
 //! Live Bedrock session orchestration, core process management, and camera math.
 
 mod artwork;
+mod backdrop;
 mod block_entities;
 pub mod client;
 pub mod core_process;

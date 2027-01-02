@@ -1,11 +1,14 @@
 //! OpenGL ES 3.0 sky dome, sun, moon, starfield and drifting Minecraft cloud deck.
 
-use assets::{AtmosphereRole, RuntimeAtmosphereAssets};
+use anyhow::{Context as _, Result};
+use assets::weather_textures::{WeatherImage, WeatherTextures, decode_weather_textures};
+use assets::{AtmosphereRole, RuntimeAtmosphereAssets, carriers};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use glow::HasContext as _;
 use render_model::celestial;
 use std::f32::consts::TAU;
+use std::path::Path;
 
 const SKY_VERT: &str = r#"#version 300 es
 precision highp float;
@@ -32,9 +35,23 @@ uniform vec3 u_horizon;
 uniform vec3 u_sun_dir;
 uniform vec4 u_sunrise;
 uniform float u_star_alpha;
+uniform float u_end;
+uniform sampler2D u_end_sky;
 
 in vec3 v_dir;
 out vec4 o_color;
+
+// The cube around the End repeats its picture sixteen times on each face.
+vec2 end_sky_uv(vec3 ray) {
+    vec3 size = abs(ray);
+    vec3 face = ray.xyz;
+    if (size.x >= size.y && size.x >= size.z) {
+        face = ray.yzx;
+    } else if (size.y >= size.z) {
+        face = ray.xzy;
+    }
+    return (face.xy / abs(face.z) * 0.5 + 0.5) * 16.0;
+}
 
 float hash31(vec3 p) {
     p = fract(p * 0.1031);
@@ -44,11 +61,13 @@ float hash31(vec3 p) {
 
 void main() {
     vec3 dir = normalize(v_dir);
+    if (u_end > 0.5) {
+        o_color = vec4(texture(u_end_sky, end_sky_uv(dir)).rgb * 2.0 * u_horizon, 1.0);
+        return;
+    }
+    // Below the horizon the sky has the color of fog, so that the end of the world doesn't show.
     float up = clamp(dir.y, 0.0, 1.0);
     vec3 col = mix(u_horizon, u_zenith, pow(up, 0.55));
-    if (dir.y < 0.0) {
-        col = mix(u_horizon, u_horizon * 0.45, clamp(-dir.y * 2.5, 0.0, 1.0));
-    }
     if (u_sunrise.a > 0.001) {
         float sun_dot = max(dot(normalize(vec3(dir.x, max(dir.y, 0.0), dir.z)), normalize(vec3(u_sun_dir.x, 0.0, u_sun_dir.z))), 0.0);
         float band = pow(sun_dot, 3.0) * pow(1.0 - up, 2.2) * u_sunrise.a;
@@ -81,6 +100,8 @@ out float v_dist;
 
 void main() {
     gl_Position = u_view_proj * vec4(a_pos, 1.0);
+    // Clouds reach farther than the blocks that the projection is made for.
+    gl_Position.z = 0.0;
     v_uv = a_uv;
     v_color = a_color;
     v_dist = length(a_pos.xz);
@@ -120,25 +141,84 @@ struct SkyQuadVertex {
     color: [f32; 4],
 }
 
-/// Computes horizon fog color matching the sky dome and underwater immersion.
-pub fn sky_colors(world_time_ticks: i64, underwater: bool) -> ([f32; 3], [f32; 3]) {
-    if underwater {
-        return ([0.05, 0.16, 0.34], [0.08, 0.25, 0.48]);
+/// What the game's files tell about skies. The renderer has stand-ins for what is missing.
+#[derive(Default)]
+pub struct SkyArtwork {
+    /// The sun, the moon, the clouds and the colors of fog.
+    pub atmosphere: Option<RuntimeAtmosphereAssets>,
+    /// Has the End's sky.
+    pub weather: Option<WeatherTextures>,
+}
+
+impl SkyArtwork {
+    pub fn load(assets_dir: Option<&Path>) -> Self {
+        let Some(dir) = assets_dir else {
+            return Self::default();
+        };
+        let read = |file: &str| {
+            let path = dir.join(file);
+            std::fs::read(&path).with_context(|| format!("read {}", path.display()))
+        };
+        let atmosphere = read(carriers::ATMOSPHERE.output)
+            .and_then(|bytes| Ok(RuntimeAtmosphereAssets::decode(&bytes)?));
+        let weather =
+            read(carriers::WEATHER.output).and_then(|bytes| Ok(decode_weather_textures(&bytes)?.0));
+        Self {
+            atmosphere: atmosphere
+                .inspect_err(|error| eprintln!("plain sun, moon, clouds and fog: {error:#}"))
+                .ok(),
+            weather: weather
+                .inspect_err(|error| eprintln!("plain sky in the End: {error:#}"))
+                .ok(),
+        }
     }
-    let angle = celestial::celestial_angle(world_time_ticks as f64);
-    let day = celestial::day_plateau(angle);
-    let base_sky = celestial::sky_colour_for_temperature(0.8);
-    let zenith = [
-        (base_sky[0] * (0.04 + 0.96 * day)).clamp(0.01, 1.0),
-        (base_sky[1] * (0.05 + 0.95 * day)).clamp(0.01, 1.0),
-        (base_sky[2] * (0.09 + 0.91 * day)).clamp(0.03, 1.0),
-    ];
-    let horizon = [
-        (0.03 + 0.72 * day).clamp(0.02, 1.0),
-        (0.04 + 0.81 * day).clamp(0.02, 1.0),
-        (0.08 + 0.90 * day).clamp(0.05, 1.0),
-    ];
-    (zenith, horizon)
+}
+
+/// What a frame shows behind everything else.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Backdrop {
+    pub sky: Sky,
+    /// The color of the sky overhead.
+    pub zenith: [f32; 3],
+    /// The color of fog and of an open sky at the horizon.
+    pub horizon: [f32; 3],
+    /// The distances at which fog starts and hides everything.
+    pub fog_range: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sky {
+    /// With the sun, the moon, stars and clouds.
+    Open,
+    /// Nothing but fog.
+    Fog,
+    /// The End's.
+    End,
+}
+
+impl Backdrop {
+    /// The Overworld's sky at a time of day over a world that ends after `view_blocks`.
+    pub fn open(world_time_ticks: i64, view_blocks: f32) -> Self {
+        let angle = celestial::celestial_angle(world_time_ticks as f64);
+        let day = celestial::day_plateau(angle);
+        let base_sky = celestial::sky_colour_for_temperature(0.8);
+        let zenith = [
+            (base_sky[0] * (0.04 + 0.96 * day)).clamp(0.01, 1.0),
+            (base_sky[1] * (0.05 + 0.95 * day)).clamp(0.01, 1.0),
+            (base_sky[2] * (0.09 + 0.91 * day)).clamp(0.03, 1.0),
+        ];
+        let horizon = [
+            (0.03 + 0.72 * day).clamp(0.02, 1.0),
+            (0.04 + 0.81 * day).clamp(0.02, 1.0),
+            (0.08 + 0.90 * day).clamp(0.05, 1.0),
+        ];
+        Self {
+            sky: Sky::Open,
+            zenith,
+            horizon,
+            fog_range: [view_blocks * 0.62, view_blocks],
+        }
+    }
 }
 
 const SKY_RING_SLOTS: usize = 3;
@@ -154,6 +234,9 @@ pub struct SkyRenderer {
     u_sun_dir: glow::UniformLocation,
     u_sunrise: glow::UniformLocation,
     u_star_alpha: glow::UniformLocation,
+    u_end: glow::UniformLocation,
+    /// The End shows plain fog without it.
+    end_sky_tex: Option<glow::Texture>,
 
     quad_program: glow::Program,
     quad_vaos: [glow::VertexArray; SKY_RING_SLOTS],
@@ -173,10 +256,9 @@ pub struct SkyRenderer {
 }
 
 impl SkyRenderer {
-    pub fn new(
-        gl: &glow::Context,
-        atmosphere: Option<&RuntimeAtmosphereAssets>,
-    ) -> Result<Self, String> {
+    pub fn new(gl: &glow::Context, artwork: &SkyArtwork) -> Result<Self, String> {
+        let atmosphere = artwork.atmosphere.as_ref();
+        let end_sky = artwork.weather.as_ref().map(|weather| &weather.end_sky);
         // SAFETY: current GLES 3.0 context on the owning main thread.
         unsafe {
             let sky_program = link_program(gl, SKY_VERT, SKY_FRAG)?;
@@ -199,6 +281,9 @@ impl SkyRenderer {
             let u_star_alpha = gl
                 .get_uniform_location(sky_program, "u_star_alpha")
                 .ok_or("missing u_star_alpha")?;
+            let u_end = gl
+                .get_uniform_location(sky_program, "u_end")
+                .ok_or("missing u_end")?;
 
             let quad_program = link_program(gl, QUAD_VERT, QUAD_FRAG)?;
             gl.use_program(Some(quad_program));
@@ -246,6 +331,7 @@ impl SkyRenderer {
             let quad_vbos: [glow::Buffer; SKY_RING_SLOTS] =
                 quad_vbos_vec.try_into().expect("fixed ring size");
 
+            let end_sky_tex = end_sky.map(|image| upload_tile(gl, image)).transpose()?;
             let sun_tex = upload_sun_texture(gl, atmosphere)?;
             let moon_tex = upload_moon_texture(gl, atmosphere)?;
             let cloud_cells = build_cloud_pattern(atmosphere);
@@ -259,6 +345,8 @@ impl SkyRenderer {
                 u_sun_dir,
                 u_sunrise,
                 u_star_alpha,
+                u_end,
+                end_sky_tex,
                 quad_program,
                 quad_vaos,
                 quad_vbos,
@@ -277,29 +365,35 @@ impl SkyRenderer {
         }
     }
 
-    /// Draws sky dome, sun, moon, stars and drifting blocky clouds behind the terrain.
+    /// Draws what lies behind the terrain: `backdrop` and, in an open sky, the sun, the moon,
+    /// stars and drifting blocky clouds.
     pub fn draw(
         &mut self,
         gl: &glow::Context,
         view_proj: Mat4,
         camera_pos: Vec3,
+        backdrop: &Backdrop,
         world_time_ticks: i64,
-        underwater: bool,
         elapsed_seconds: f32,
     ) {
-        let (zenith, horizon) = sky_colors(world_time_ticks, underwater);
+        let &Backdrop {
+            sky,
+            zenith,
+            horizon,
+            ..
+        } = backdrop;
         let angle = celestial::celestial_angle(world_time_ticks as f64);
         let sun_dir = Vec3::from_array(celestial::sun_direction(angle)).normalize_or(Vec3::Y);
-        let sunrise = if underwater {
-            [0.0; 4]
+        let open = sky == Sky::Open;
+        let (sunrise, stars) = if open {
+            (
+                celestial::sunrise_band(angle, 0.0),
+                celestial::star_brightness(angle, 0.0),
+            )
         } else {
-            celestial::sunrise_band(angle, 0.0)
+            ([0.0; 4], 0.0)
         };
-        let stars = if underwater {
-            0.0
-        } else {
-            celestial::star_brightness(angle, 0.0)
-        };
+        let end_sky = self.end_sky_tex.filter(|_| sky == Sky::End);
         let inv_vp = view_proj.inverse();
 
         // SAFETY: all GL handles are live on the current context.
@@ -324,9 +418,12 @@ impl SkyRenderer {
                 sunrise[3],
             );
             gl.uniform_1_f32(Some(&self.u_star_alpha), stars);
+            gl.uniform_1_f32(Some(&self.u_end), f32::from(u8::from(end_sky.is_some())));
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(end_sky.unwrap_or(self.sun_tex)));
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
 
-            if !underwater {
+            if open {
                 // Build sun, moon, and drifting clouds into one ring-VBO upload per frame.
                 self.scratch.clear();
                 let sun_first = 0i32;
@@ -432,6 +529,9 @@ impl SkyRenderer {
     pub fn destroy(&self, gl: &glow::Context) {
         // SAFETY: frees owned GL handles once at shutdown.
         unsafe {
+            if let Some(texture) = self.end_sky_tex {
+                gl.delete_texture(texture);
+            }
             gl.delete_texture(self.sun_tex);
             gl.delete_texture(self.moon_tex);
             for vbo in self.quad_vbos {
@@ -561,6 +661,18 @@ unsafe fn upload_rgba_texture(
             glow::PixelUnpackData::Slice(Some(rgba)),
         );
         Ok(tex)
+    }
+}
+
+/// Uploads a picture that repeats in both directions.
+unsafe fn upload_tile(gl: &glow::Context, image: &WeatherImage) -> Result<glow::Texture, String> {
+    // SAFETY: forwarded from caller.
+    unsafe {
+        let texture = upload_rgba_texture(gl, image.width, image.height, &image.rgba8)?;
+        for axis in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, axis, glow::REPEAT as i32);
+        }
+        Ok(texture)
     }
 }
 
