@@ -18,7 +18,7 @@ pub trait PhysicsObservation {
     fn visit_motion_ticks(
         &self,
         after: Option<u64>,
-        visit: &mut dyn FnMut(u64, crate::audio::local::MotionSample),
+        visit: &mut dyn FnMut(u64, sound_routing::MotionSample),
     );
 }
 

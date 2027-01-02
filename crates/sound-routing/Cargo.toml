@@ -1,0 +1,19 @@
+[package]
+name = "sound-routing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+actor-animation = { path = "../actor-animation" }
+assets = { path = "../assets" }
+client-world = { path = "../client-world" }
+protocol = { path = "../protocol" }
+
+[dev-dependencies]
+serde_json = "1"
+sim = { path = "../sim" }
+
+[lints]
+workspace = true

@@ -12,7 +12,7 @@ fn mob_boxes(stream: &chunk_pipeline::WorldStream) -> Vec<sim::Aabb> {
     stream
         .authority()
         .remote_actors()
-        .filter(|actor| crate::melee::is_mob(actor))
+        .filter(|actor| gameplay::melee::is_mob(actor))
         .filter_map(|actor| actor.bounding_box())
         .map(|(min, max)| {
             let [min, max] =

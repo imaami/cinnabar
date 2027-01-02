@@ -1,73 +1,7 @@
-use std::sync::Arc;
-
 use serde_json::json;
+use sound_routing::{destroy_block_request, level_sound_request};
 
-use super::{DESTROY_BLOCK_EVENT, destroy_block_request, level_sound_request};
-use assets::{FloatRange, SoundEventTables};
-
-fn block_identifier(id: u32) -> Option<String> {
-    match id {
-        7 => Some("minecraft:grass_block".to_owned()),
-        8 => Some("minecraft:dirt".to_owned()),
-        _ => None,
-    }
-}
-
-#[test]
-fn grass_and_dirt_break_events_resolve_the_pack_sound_and_dynamics() {
-    // Pinned blocks.json uses the legacy grass key, but the world registry
-    // supplies grass_block. Both packet families must reach the same route.
-    let tables = SoundEventTables::from_json(
-        &json!({"block_sounds": {
-            "grass": {"events": {
-                "break": {"sound": "dig.grass", "volume": 0.7, "pitch": [0.8, 1.0]},
-                "default": ""
-            }},
-            "gravel": {"events": {
-                "break": {"sound": "dig.gravel", "volume": 1.0, "pitch": [0.8, 1.0]},
-                "default": ""
-            }}
-        }}),
-        &json!({"grass": "grass", "dirt": "gravel"}),
-    );
-    for (id, sound, volume) in [(7, "dig.grass", 0.7), (8, "dig.gravel", 1.0)] {
-        let event = protocol::LevelAudioEvent {
-            sound_event: Arc::from("break"),
-            position: [1.5, 2.5, 3.5],
-            data: id,
-            actor_identifier: Arc::from(""),
-            is_baby: false,
-            is_global: false,
-            actor_unique_id: 0,
-            fire_at_position: None,
-        };
-        let level = level_sound_request(&tables, &event, &block_identifier).expect("block route");
-        let destroy = destroy_block_request(
-            &tables,
-            DESTROY_BLOCK_EVENT,
-            event.position,
-            id,
-            &block_identifier,
-        )
-        .expect("destroy block route");
-        for request in [level, destroy] {
-            assert_eq!(&*request.name, sound);
-            assert_eq!(request.position, Some(event.position));
-            assert_eq!(
-                request.volume,
-                FloatRange {
-                    min: volume,
-                    max: volume
-                }
-            );
-            assert_eq!(request.pitch, FloatRange { min: 0.8, max: 1.0 });
-        }
-    }
-    assert!(
-        destroy_block_request(&tables, DESTROY_BLOCK_EVENT, [0.0; 3], 9, &block_identifier,)
-            .is_none()
-    );
-}
+use super::*;
 
 #[test]
 fn dead_bush_break_packets_produce_audible_offline_sources() {
@@ -80,19 +14,11 @@ fn dead_bush_break_packets_produce_audible_offline_sources() {
         }}),
         &json!({"deadbush": "deadbush"}),
     );
-    assert_audible_dead_bush_breaks(
-        super::super::engine::tests::engine(&[("dig.grass", "block")]),
-        &tables,
-    );
+    assert_audible_dead_bush_breaks(engine(&[("dig.grass", "block")]), &tables);
 }
 
 /// Checks both server break routes through the actual mixer source without opening a device.
-fn assert_audible_dead_bush_breaks(
-    mut engine: super::super::engine::AudioEngine,
-    tables: &SoundEventTables,
-) -> Vec<f32> {
-    use super::super::{engine::Listener, settings::AudioSettings};
-
+fn assert_audible_dead_bush_breaks(mut engine: AudioEngine, tables: &SoundEventTables) -> Vec<f32> {
     let position = [1.5, 2.5, 3.5];
     let event = protocol::LevelAudioEvent {
         sound_event: Arc::from("break"),
@@ -106,8 +32,8 @@ fn assert_audible_dead_bush_breaks(
     };
     let identifier = |id| (id == 7).then(|| "minecraft:deadbush".to_owned());
     let requests = [
-        level_sound_request(tables, &event, &identifier).expect("dead bush break sound"),
-        destroy_block_request(tables, DESTROY_BLOCK_EVENT, position, 7, &identifier)
+        level_sound_request(tables, &event, &identifier, None).expect("dead bush break sound"),
+        destroy_block_request(tables, 2001, position, 7, &identifier, None)
             .expect("dead bush destroy sound"),
     ];
     let grass = tables.block("grass", "break").expect("grass break route");
@@ -139,8 +65,6 @@ fn assert_audible_dead_bush_breaks(
 
 #[test]
 fn dead_bush_break_uses_loaded_audio_carriers_offline() {
-    use super::super::{SoundBank, engine::AudioEngine};
-
     let (Some(bank_path), Some(catalog_path)) = (
         std::env::var_os("CINNABAR_TEST_AUDIO_BANK"),
         std::env::var_os("CINNABAR_TEST_AUDIO_CATALOG"),

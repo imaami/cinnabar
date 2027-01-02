@@ -79,6 +79,19 @@ fn entering_water_splashes_and_teleports_are_ignored() {
     assert!(motion.advance(at(100.0, 5.0, 0.0, true)).is_empty());
 }
 
+#[test]
+fn steps_sound_like_the_block_just_below_the_feet() {
+    let ground = |y| {
+        let mut sample = at(-0.5, y, 0.0, true);
+        sample.position[2] = 7.9;
+        sample.ground()
+    };
+    assert_eq!(ground(64.0), [-1, 63, 7]);
+    // A carpet or a bottom slab is its own ground, and so is a step taken a little above it.
+    assert_eq!(ground(64.5), [-1, 64, 7]);
+    assert_eq!(ground(64.1), [-1, 63, 7]);
+}
+
 /// A water column with empty collision geometry isolates fall and water-travel motion.
 struct WaterColumn;
 
@@ -149,19 +162,19 @@ fn splash_volume_uses_undamped_tick_start_speed_at_several_fall_heights() {
                 .iter()
                 .find(|cue| matches!(cue, LocalCue::Splash { .. }))
             {
-                let scale = super::super::water::VOLUME_DATA_SCALE;
+                let scale = water::VOLUME_DATA_SCALE;
                 let expected_data = (entry_velocity[1].abs() * 0.2).min(1.0) * scale;
                 let expected = expected_data as i32 as f32 / scale;
                 assert_eq!(*volume, expected);
                 assert_ne!(
                     *volume,
-                    super::super::water::motion_volume(
+                    water::motion_volume(
                         [
                             state.velocity.x as f32,
                             state.velocity.y as f32,
                             state.velocity.z as f32
                         ],
-                        super::super::water::SPLASH_SCALE,
+                        water::SPLASH_SCALE,
                     )
                 );
                 assert!(

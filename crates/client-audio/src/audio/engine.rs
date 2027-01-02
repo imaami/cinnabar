@@ -3,15 +3,16 @@
 use assets::audio_category::AudioCategory;
 use std::{collections::HashMap, sync::Arc};
 
-use assets::FloatRange;
 use bevy::prelude::Resource;
+use sound_routing::{
+    EchoLedger, EchoOrigin, EchoSubject, ElytraMotion, Listener, Pick, Rolloff, START_ROLLS,
+    SoundRequest, priority,
+};
 
 use super::{
     bank::{PcmLookup, SoundBank},
-    echo::{EchoLedger, EchoOrigin, EchoSubject},
-    local::ElytraMotion,
     settings::AudioSettings,
-    voice::{Rolloff, VoiceShared, VoiceSource, pan_for},
+    voice::{VoiceShared, VoiceSource},
 };
 
 /// Concurrent voice ceiling; needs native measurement.
@@ -19,8 +20,6 @@ pub(crate) const MAX_VOICES: usize = 48;
 const MAX_QUEUED: usize = 256;
 /// Starts waiting on a decode, across frames.
 const MAX_PENDING: usize = 64;
-/// Radius within which a world sound at unit volume may start; louder requests scale it.
-const START_RADIUS: f32 = 16.0;
 /// Seconds an ambience loop takes to fade in or out; needs native measurement.
 const LOOP_FADE_SECONDS: f32 = 1.5;
 const ELYTRA: &str = "elytra.loop";
@@ -29,12 +28,6 @@ const MAX_DECODE_WAIT_SECONDS: f64 = 1.0;
 
 mod device;
 mod music;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Listener {
-    pub position: [f32; 3],
-    pub right: [f32; 3],
-}
 
 /// A routed playback request offered before decoding or voice creation.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,58 +45,6 @@ impl From<&SoundRequest> for SoundEvent {
             position: request.position,
             looping: request.looping || request.repeats > 0,
         }
-    }
-}
-
-/// A request to play a named sound definition; ranges are sampled once at start.
-#[derive(Clone, Debug)]
-pub struct SoundRequest {
-    pub name: Arc<str>,
-    /// World position in blocks; `None` plays non-positionally.
-    pub position: Option<[f32; 3]>,
-    pub volume: FloatRange,
-    pub pitch: FloatRange,
-    pub looping: bool,
-    /// Additional passes of a finite packet sound.
-    pub(super) repeats: u32,
-    /// Jukebox cell that owns this record, so its stop silences only this voice.
-    pub jukebox: Option<[i32; 3]>,
-}
-
-impl SoundRequest {
-    pub fn new(name: impl Into<Arc<str>>) -> Self {
-        Self {
-            name: name.into(),
-            position: None,
-            volume: FloatRange::ONE,
-            pitch: FloatRange::ONE,
-            looping: false,
-            repeats: 0,
-            jukebox: None,
-        }
-    }
-
-    pub fn at(mut self, position: [f32; 3]) -> Self {
-        self.position = Some(position);
-        self
-    }
-
-    pub fn with_ranges(mut self, volume: FloatRange, pitch: FloatRange) -> Self {
-        self.volume = volume;
-        self.pitch = pitch;
-        self
-    }
-
-    pub fn scaled(mut self, volume: f32, pitch: f32) -> Self {
-        self.volume = FloatRange {
-            min: self.volume.min * volume,
-            max: self.volume.max * volume,
-        };
-        self.pitch = FloatRange {
-            min: self.pitch.min * pitch,
-            max: self.pitch.max * pitch,
-        };
-        self
     }
 }
 
@@ -155,10 +96,6 @@ struct Voice {
     gain: f32,
 }
 
-/// Uniform rolls per start: one picks the alternative, and volume and pitch take two each
-/// for their triangular spread.
-const START_ROLLS: usize = 5;
-
 /// A start waiting for its PCM; replayed with the same rolls so it resolves identically.
 struct PendingStart {
     request: SoundRequest,
@@ -169,15 +106,6 @@ struct PendingStart {
     /// Loops and streamed tracks wait for their decode however long it takes.
     patient: bool,
     queued_at: f64,
-}
-
-fn priority(category: AudioCategory) -> u8 {
-    match category {
-        AudioCategory::Ui => 4,
-        AudioCategory::Music | AudioCategory::Records | AudioCategory::Weather => 3,
-        AudioCategory::Ambient => 1,
-        _ => 2,
-    }
 }
 
 #[derive(Resource)]
@@ -233,6 +161,15 @@ impl AudioEngine {
     ) -> bool {
         self.echoes
             .admit(origin, event, subject, window, self.clock)
+    }
+
+    /// Whether a level sound should play; see [`EchoLedger::admit_level`].
+    pub fn admit_level_echo(
+        &mut self,
+        origin: EchoOrigin,
+        level: &protocol::LevelAudioEvent,
+    ) -> bool {
+        self.echoes.admit_level(origin, level, self.clock)
     }
 
     pub fn note_server_thunder(&mut self) {
@@ -643,16 +580,7 @@ impl AudioEngine {
                 voice.target_level
             };
             let (spatial, pan) = match (voice.position, listener) {
-                (Some(position), Some(listener)) => {
-                    let delta = [
-                        position[0] - listener.position[0],
-                        position[1] - listener.position[1],
-                        position[2] - listener.position[2],
-                    ];
-                    let distance =
-                        (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
-                    (voice.rolloff.gain(distance), pan_for(delta, listener.right))
-                }
+                (Some(position), Some(listener)) => listener.hears(position, voice.rolloff),
                 (Some(_), None) => (0.0, 0.0),
                 (None, _) => (1.0, 0.0),
             };
@@ -739,70 +667,36 @@ impl AudioEngine {
             self.stats.no_definition += 1;
             return None;
         };
-        let mut alternatives = definition
-            .alternatives
-            .iter()
-            .filter(|alt| !(settings.low_memory && alt.load_on_low_memory == Some(false)));
-        let total: u64 = alternatives.clone().map(|alt| u64::from(alt.weight)).sum();
-        if total == 0 {
+        let Some(pick) = Pick::new(definition, request, settings.low_memory, roll) else {
             self.stats.no_definition += 1;
             return None;
-        }
-        let mut pick = ((f64::from(roll[0]) * total as f64) as u64).min(total - 1);
-        let chosen = alternatives
-            .find(|alt| {
-                let weight = u64::from(alt.weight);
-                if pick < weight {
-                    true
-                } else {
-                    pick -= weight;
-                    false
-                }
-            })
-            .expect("the draw is below the total eligible weight");
-        let category = AudioCategory::from_definition(definition.category.as_deref());
-        let request_volume = request.volume.sample(roll[1], roll[2]);
-        // Vanilla widens the start radius by the raw volume but clamps the playback gain to unity.
-        let request_gain = if request_volume.is_finite() {
-            request_volume.clamp(0.0, 1.0)
-        } else {
-            0.0
         };
-        let volume = definition.volume.unwrap_or(1.0) * chosen.volume.unwrap_or(1.0) * request_gain;
-        let pitch = (definition.pitch.unwrap_or(1.0)
-            * chosen.pitch.unwrap_or(1.0)
-            * request.pitch.sample(roll[3], roll[4]))
-        .clamp(0.05, 8.0);
         // A pending decode can finish several updates after the initial request.
         let spec = managed.and_then(|key| self.loops.get(key));
-        let position = spec.and_then(|spec| spec.follow).or(request.position);
-        let flat = matches!(category, AudioCategory::Music | AudioCategory::Ui);
-        let position = position.filter(|_| chosen.is_3d.unwrap_or(!flat));
-        let rolloff = Rolloff::from_definition(definition.min_distance, definition.max_distance);
-        let stream = chosen.stream == Some(true);
+        let position = pick.place(spec.and_then(|spec| spec.follow).or(request.position));
+        let (volume, pitch) = (pick.volume, pick.pitch);
+        let (rolloff, category) = (pick.rolloff, pick.category);
+        let stream = pick.file.stream == Some(true);
         let mut distance_gain = 1.0;
         if let Some(position) = position {
             let Some(listener) = listener else {
                 self.stats.no_listener += 1;
                 return None;
             };
-            let delta: f32 = (0..3)
-                .map(|axis| (position[axis] - listener.position[axis]).powi(2))
-                .sum::<f32>()
-                .sqrt();
-            distance_gain = rolloff.gain(delta);
+            let distance = listener.distance(position);
+            distance_gain = rolloff.gain(distance);
             // Loops and records keep playing out of range; only a fresh world sound is gated.
             let gated = managed.is_none() && request.jukebox.is_none();
-            let beyond_start = gated && delta >= START_RADIUS * request_volume.max(1.0);
+            let beyond_start = gated && !pick.starts_at(distance);
             if distance_gain <= 0.0 || beyond_start {
                 self.stats.out_of_range += 1;
                 return None;
             }
         }
-        let pcm = if let Some(pcm) = bank.cached(&chosen.name) {
+        let pcm = if let Some(pcm) = bank.cached(&pick.file.name) {
             pcm
         } else {
-            let path = chosen.name.clone();
+            let path = pick.file.name.clone();
             let lookup = bank.lookup(&path, stream);
             if matches!(lookup, PcmLookup::Busy) {
                 self.stats.decode_backlog += 1;

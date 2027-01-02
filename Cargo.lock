@@ -2396,6 +2396,7 @@ dependencies = [
  "shaderpack",
  "sim",
  "simulation-clock",
+ "sound-routing",
  "tempfile",
  "test-alloc",
  "test-instructions",
@@ -2665,6 +2666,7 @@ dependencies = [
  "server-experience",
  "sim",
  "simulation-clock",
+ "sound-routing",
  "test-alloc",
  "test-time",
  "tokio",
@@ -2728,6 +2730,7 @@ dependencies = [
  "sha2",
  "sim",
  "simulation-clock",
+ "sound-routing",
  "tokio",
  "ui",
  "world",
@@ -8986,6 +8989,18 @@ checksum = "52d1cfed4120b4d927bf7c0f86d2087a4a7d6027c906d9f9d525a80573b9be51"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sound-routing"
+version = "0.4.6"
+dependencies = [
+ "actor-animation",
+ "assets",
+ "client-world",
+ "protocol",
+ "serde_json",
+ "sim",
 ]
 
 [[package]]

@@ -242,9 +242,7 @@ fn prewarming_prepares_every_alternative_of_routed_combat_sounds() {
     });
     let mut engine = crate::audio::engine::AudioEngine::new(Some(bank));
     for definition in &definitions[..2] {
-        engine.enqueue(crate::audio::engine::SoundRequest::new(
-            &*definition.identifier,
-        ));
+        engine.enqueue(sound_routing::SoundRequest::new(&*definition.identifier));
     }
     assert_eq!(
         engine
@@ -310,7 +308,8 @@ fn prewarming_charges_the_selected_combat_waveform() {
 
 #[test]
 fn a_pump_resolves_a_full_batch_of_completed_cold_starts() {
-    use crate::audio::{AudioEngine, AudioSettings, engine::SoundRequest};
+    use crate::audio::{AudioEngine, AudioSettings};
+    use sound_routing::SoundRequest;
     use std::task::{Context, Poll, Waker};
 
     let definitions: Vec<_> = (0..MAX_QUEUED_DECODES)
@@ -354,7 +353,8 @@ fn a_pump_resolves_a_full_batch_of_completed_cold_starts() {
 
 #[test]
 fn custom_prewarm_continues_across_batches_and_shares_finite_paths() {
-    use crate::audio::{AudioEngine, AudioSettings, engine::SoundRequest};
+    use crate::audio::{AudioEngine, AudioSettings};
+    use sound_routing::SoundRequest;
     let count = MAX_QUEUED_DECODES + 3;
     let mut files = Vec::new();
     let mut definitions = serde_json::Map::new();

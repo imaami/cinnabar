@@ -3,8 +3,9 @@
 use assets::SoundEventTables;
 use bevy::prelude::ResMut;
 use inventory::PlayerInventoryLedger;
+use sound_routing::{SoundRequest, drop_request};
 
-use super::engine::{AudioEngine, SoundRequest};
+use super::engine::AudioEngine;
 use crate::observations::WorldObservation;
 
 fn take_drop_requests(
@@ -18,12 +19,8 @@ fn take_drop_requests(
     } else {
         position
             .filter(|position| position.iter().all(|axis| axis.is_finite()))
-            .zip(tables.and_then(|tables| tables.individual("drop.slot")))
-            .map(|(position, route)| {
-                SoundRequest::new(route.sound.as_ref())
-                    .with_ranges(route.volume, route.pitch)
-                    .at(position)
-            })
+            .zip(tables)
+            .and_then(|(position, tables)| drop_request(tables, position))
     };
     (0..count).filter_map(move |_| request.clone())
 }
@@ -145,10 +142,10 @@ mod tests {
     #[test]
     fn local_pinned_drop_route_reaches_the_mixer_when_bank_is_present() {
         use super::super::{
-            bank::SOUND_BANK_FILENAME, engine::Listener, settings::AudioSettings,
-            voice::OUTPUT_RATE,
+            bank::SOUND_BANK_FILENAME, settings::AudioSettings, voice::OUTPUT_RATE,
         };
         use crate::named_audio::AudioDevice;
+        use sound_routing::Listener;
         use std::path::{Path, PathBuf};
 
         let path = std::env::var_os("CINNABAR_TEST_SOUND_BANK")

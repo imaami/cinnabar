@@ -2,7 +2,9 @@
 
 use world::weather::{Precipitation, classify_precipitation};
 
-use super::engine::{AudioEngine, SoundRequest};
+use sound_routing::SoundRequest;
+
+use super::engine::AudioEngine;
 
 /// Rain definition resolved through the active pack stack.
 pub const RAIN_SOUND: &str = "ambient.weather.rain";

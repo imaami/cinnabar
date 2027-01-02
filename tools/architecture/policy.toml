@@ -461,7 +461,7 @@ test_support_features = ["test-support"]
 [[crates]]
 name = "client-interaction"
 path = "crates/client-interaction"
-allowed_dependencies = ["simulation-clock", "actor-animation", "assets", "chunk-pipeline", "client-audio", "client-presentation", "client-state", "client-ui", "client-world", "diagnostics", "gameplay", "inventory", "player-state", "protocol", "semantic-input", "sim", "ui", "world", "protocol-ids"]
+allowed_dependencies = ["simulation-clock", "actor-animation", "assets", "chunk-pipeline", "client-audio", "client-presentation", "client-state", "client-ui", "client-world", "diagnostics", "gameplay", "inventory", "player-state", "protocol", "semantic-input", "sim", "ui", "world", "protocol-ids", "sound-routing"]
 forbidden_transitive_dependencies = ["app", "cinnabar", "client-runtime", "client-shell", "client-extensions", "acceptance", "client-session", "asset-compiler", "pack-compiler", "pack-compile-input", "pack-entity-compiler", "pack-font-compiler", "pack-runtime"]
 test_support_features = ["test-support"]
 
@@ -478,10 +478,18 @@ test_support_features = ["test-support"]
 [[crates]]
 name = "client-audio"
 path = "crates/client-audio"
-allowed_dependencies = ["pack-json", "simulation-clock", "actor-animation", "assets", "chunk-pipeline", "client-ui", "client-world", "inventory", "particles", "player-state", "protocol", "resource-pack", "server-experience", "sim", "world", "test-time", "protocol-ids"]
+allowed_dependencies = ["pack-json", "simulation-clock", "actor-animation", "assets", "chunk-pipeline", "client-ui", "client-world", "inventory", "particles", "player-state", "protocol", "resource-pack", "server-experience", "sim", "world", "test-time", "protocol-ids", "sound-routing"]
 forbidden_dependencies = ["asset-compiler", "pack-compiler", "pack-compile-input", "pack-entity-compiler", "pack-font-compiler", "client-presentation", "render"]
 forbidden_transitive_dependencies = ["app", "cinnabar", "gameplay", "client-session", "acceptance", "client-presentation", "render", "asset-compiler"]
 test_support_features = ["test-support"]
+
+# Chooses sounds for every client's mixer; it reads no files and plays nothing.
+[[crates]]
+name = "sound-routing"
+path = "crates/sound-routing"
+allowed_dependencies = ["actor-animation", "assets", "client-world", "protocol", "sim"]
+forbidden_dependencies = ["asset-compiler", "bevy", "rodio", "wgpu"]
+forbidden_transitive_dependencies = ["app", "cinnabar", "asset-compiler", "client-audio", "client-presentation", "client-session", "render", "bevy", "bevy_*", "wgpu*"]
 
 # Crash report schema, folder layout, log sections and retention; offline and clock-free.
 [[crates]]
@@ -610,7 +618,7 @@ test_support_features = ["test-support"]
 [[crates]]
 name = "app"
 path = "app"
-allowed_dependencies = ["session-scope", "session-world", "cosmetics", "test-alloc", "simulation-clock", "actor-animation", "render-scene", "render-mode", "client-shell", "client-interaction", "client-runtime", "client-extensions", "client-packs", "client-state", "first-run", "bootstrap-ui", "crash-monitor", "launcher-host", "bridge", "crash-report", "experience-sdk", "mod-api", "mod-render", "acceptance", "assets", "block-entity-presentation", "block-overlay", "chunk-pipeline", "far-terrain", "client-presentation", "client-session", "client-ui", "client-world", "developer-control", "diagnostics", "gameplay", "gilrs", "inventory", "json-ui", "launcher", "libc", "meshing", "mimalloc", "mod-host", "objc2", "objc2-app-kit", "objc2-foundation", "objc2-quartz-core", "oreui", "pack-compiler", "pack-entity-compiler", "particles", "player-state", "protocol", "raw-window-handle", "render", "render-api", "render-model", "shaderpack", "resource-pack", "rich-presence", "semantic-input", "server-experience", "sim", "tracing-chrome", "tracing-tracy", "ui", "ui-engine", "ui-screens", "mod-ui", "update-manifest", "world", "test-time", "pack-runtime", "client-audio", "protocol-ids", "video-encode"]
+allowed_dependencies = ["session-scope", "session-world", "cosmetics", "test-alloc", "simulation-clock", "actor-animation", "render-scene", "render-mode", "client-shell", "client-interaction", "client-runtime", "client-extensions", "client-packs", "client-state", "first-run", "bootstrap-ui", "crash-monitor", "launcher-host", "bridge", "crash-report", "experience-sdk", "mod-api", "mod-render", "acceptance", "assets", "block-entity-presentation", "block-overlay", "chunk-pipeline", "far-terrain", "client-presentation", "client-session", "client-ui", "client-world", "developer-control", "diagnostics", "gameplay", "gilrs", "inventory", "json-ui", "launcher", "libc", "meshing", "mimalloc", "mod-host", "objc2", "objc2-app-kit", "objc2-foundation", "objc2-quartz-core", "oreui", "pack-compiler", "pack-entity-compiler", "particles", "player-state", "protocol", "raw-window-handle", "render", "render-api", "render-model", "shaderpack", "resource-pack", "rich-presence", "semantic-input", "server-experience", "sim", "tracing-chrome", "tracing-tracy", "ui", "ui-engine", "ui-screens", "mod-ui", "update-manifest", "world", "test-time", "pack-runtime", "client-audio", "protocol-ids", "video-encode", "sound-routing"]
 forbidden_dependencies = ["asset-compiler"]
 forbidden_transitive_dependencies = ["asset-compiler"]
 

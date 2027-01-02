@@ -44,7 +44,7 @@ pub use admission::{
     AttackAdmission, AttackEffects, AttackFrame, HeldBreakFrame, admit_attack_frame,
     admit_attack_press, predict_held_break, resume_attack_press,
 };
-pub use attack_sound::{AttackSound, AttackerState, PLAYER_ATTACK_DAMAGE, attack_sound, is_mob};
+pub use attack_sound::{PLAYER_ATTACK_DAMAGE, attack_event, is_mob};
 
 mod swing;
 pub use swing::SwingTracker;

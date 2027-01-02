@@ -1,6 +1,5 @@
 use bevy::prelude::{Quat, Transform, Vec3};
-
-use super::engine::Listener;
+use sound_routing::Listener;
 
 /// Server camera listener value that selects the player's eye instead of the camera.
 pub const PLAYER_LISTENER: u8 = 1;

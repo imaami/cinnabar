@@ -33,6 +33,7 @@ scoped-tls = "1.0.1"
 serde_json = "1"
 tokio.workspace = true
 sim = { path = "../sim" }
+sound-routing = { path = "../sound-routing" }
 test-time = { path = "../test-time", optional = true }
 world = { path = "../world" }
 web-time.workspace = true

@@ -10,18 +10,13 @@ impl PhysicsObservation for crate::movement::LocalPhysicsController {
     fn visit_motion_ticks(
         &self,
         after: Option<u64>,
-        visit: &mut dyn FnMut(u64, client_audio::audio::local::MotionSample),
+        visit: &mut dyn FnMut(u64, sound_routing::MotionSample),
     ) {
         self.visit_completed_ticks(after, &mut |sample, environment, entry_velocity| {
-            let position = sample.position.map(f64::from);
             visit(
                 sample.tick,
-                client_audio::audio::local::MotionSample {
-                    position: [
-                        position[0],
-                        position[1] - f64::from(protocol::PLAYER_NETWORK_OFFSET),
-                        position[2],
-                    ],
+                sound_routing::MotionSample {
+                    position: sample.feet(),
                     velocity_y: f64::from(sample.velocity[1]),
                     entry_velocity,
                     movement: sample.movement,

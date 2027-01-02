@@ -3,8 +3,10 @@
 //! Vanilla clients do not wait for the server: the attack plays `attack.nodamage`,
 //! `attack.critical` or `attack.strong` locally, and servers send it only to other players.
 
-use crate::movement::MeleeEffects;
+use crate::movement::{LocalPhysicsController, MeleeEffects};
 use assets::facts::entity::{EntityFact, NativeEntityClass};
+use client_world::ActorSnapshot;
+use protocol::ActorKind;
 
 /// The local player's base attack damage: the `minecraft:attack` damage of the vanilla
 /// `minecraft:player` definition, which the client applies to its own player. The attribute is
@@ -46,6 +48,32 @@ pub struct AttackerState {
     pub riding: bool,
 }
 
+impl AttackerState {
+    /// The local player in its latest completed tick. Without physics it counts as standing.
+    fn of(physics: Option<&LocalPhysicsController>, effects: MeleeEffects) -> Self {
+        let state = physics.and_then(|physics| physics.state());
+        Self {
+            effects,
+            fall_distance: state.map_or(0.0, |state| state.fall_distance()),
+            on_ground: state.is_none_or(|state| state.on_ground),
+            on_climbable: state.is_some_and(|state| state.on_climbable_block()),
+            in_water: physics.is_some_and(|physics| physics.in_water()),
+            riding: physics.is_some_and(|physics| physics.mode() == sim::MovementMode::Riding),
+        }
+    }
+}
+
+/// The level sound event of the local player's attack on `target`, which counts as a mob when
+/// the client does not know it.
+pub fn attack_event(
+    physics: Option<&LocalPhysicsController>,
+    effects: MeleeEffects,
+    target: Option<&ActorSnapshot>,
+) -> &'static str {
+    let attacker = AttackerState::of(physics, effects);
+    attack_sound(attacker, target.is_none_or(is_mob)).event()
+}
+
 /// Chooses the sound for an attack on an actor. A hit that deals no damage sounds as
 /// `NoDamage`; a damaging hit while falling on a mob is `Critical`, otherwise `Strong`.
 pub fn attack_sound(attacker: AttackerState, target_is_mob: bool) -> AttackSound {
@@ -66,9 +94,17 @@ pub fn attack_sound(attacker: AttackerState, target_is_mob: bool) -> AttackSound
     }
 }
 
-/// Whether an actor of this class is a mob, which critical hits require. Players and every
-/// living class are; vehicles, projectiles, items and other inanimate classes are not.
-pub fn is_mob(fact: &EntityFact) -> bool {
+/// Whether `actor` is a mob, which every player is and critical hits require.
+pub fn is_mob(actor: &ActorSnapshot) -> bool {
+    match actor.kind {
+        ActorKind::Player { .. } => true,
+        ActorKind::Entity { .. } => is_mob_class(&actor.entity_fact),
+    }
+}
+
+/// Whether an actor of this class is a mob. Players and every living class are; vehicles,
+/// projectiles, items and other inanimate classes are not.
+fn is_mob_class(fact: &EntityFact) -> bool {
     match fact.native_class {
         NativeEntityClass::Player
         | NativeEntityClass::Horse
@@ -241,17 +277,29 @@ mod tests {
     }
 
     #[test]
+    fn an_attack_without_physics_or_a_known_target_is_strong_unless_too_weak() {
+        let strong = attack_event(None, MeleeEffects::default(), None);
+        assert_eq!(strong, AttackSound::Strong.event());
+        let weakened = MeleeEffects {
+            weakness: Some(1),
+            ..MeleeEffects::default()
+        };
+        let weak = attack_event(None, weakened, None);
+        assert_eq!(weak, AttackSound::NoDamage.event());
+    }
+
+    #[test]
     fn players_and_living_classes_are_mobs_but_vehicles_and_projectiles_are_not() {
         let fact = |native_class, projectile| EntityFact {
             native_class,
             projectile,
             ..EntityFact::default()
         };
-        assert!(is_mob(&fact(NativeEntityClass::Player, false)));
-        assert!(is_mob(&fact(NativeEntityClass::Ordinary, false)));
-        assert!(!is_mob(&fact(NativeEntityClass::Ordinary, true)));
-        assert!(!is_mob(&fact(NativeEntityClass::Boat, false)));
-        assert!(!is_mob(&fact(NativeEntityClass::Minecart, false)));
+        assert!(is_mob_class(&fact(NativeEntityClass::Player, false)));
+        assert!(is_mob_class(&fact(NativeEntityClass::Ordinary, false)));
+        assert!(!is_mob_class(&fact(NativeEntityClass::Ordinary, true)));
+        assert!(!is_mob_class(&fact(NativeEntityClass::Boat, false)));
+        assert!(!is_mob_class(&fact(NativeEntityClass::Minecart, false)));
     }
 
     #[test]

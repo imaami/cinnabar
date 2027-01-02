@@ -1,9 +1,10 @@
 //! Optional end-to-end check of a local pack, including archives with a wrapper directory.
 
 use super::{ServerSoundPack, bank};
-use crate::audio::{AudioEngine, AudioSettings, engine::Listener, route};
+use crate::audio::{AudioEngine, AudioSettings};
 use resource_pack::test_support::pack_view;
 use serde_json::Value;
+use sound_routing::{Listener, SoundRequest, level_sound_request, play_request};
 use std::{collections::BTreeSet, io::Read, path::PathBuf, sync::Arc};
 
 /// Collects only audio inputs from the resource pack in a distribution archive.
@@ -68,7 +69,7 @@ fn check_routes(tables: &assets::SoundEventTables, root: &Value, base: &Value) {
             actor_unique_id: 0,
             fire_at_position: None,
         };
-        let request = route::level_sound_request(tables, &level, &|_| None).unwrap();
+        let request = level_sound_request(tables, &level, &|_| None, None).unwrap();
         assert_eq!(&*request.name, value["sound"].as_str().unwrap());
     }
     let mut interactive = 0;
@@ -195,7 +196,7 @@ fn external_audio_archive() {
         right: [1.0, 0.0, 0.0],
     };
     for name in raw.keys() {
-        let request = route::play_request(&protocol::PlayAudioEvent {
+        let request = play_request(&protocol::PlayAudioEvent {
             name: name.as_str().into(),
             position: [0; 3],
             pitch: 1.0,
@@ -291,7 +292,7 @@ fn check_burst(pack: Arc<ServerSoundPack>, name: &str) {
     let (mut device, mut mixer) = crate::named_audio::AudioDevice::memory_mixer();
     let settings = AudioSettings::default();
     for _ in 0..32 {
-        engine.enqueue(crate::audio::engine::SoundRequest::new(name));
+        engine.enqueue(SoundRequest::new(name));
         let mut sources = engine.pump(None, 0.0, &settings);
         assert_eq!(sources.len(), 1, "{:?}", engine.stats);
         assert!(device.play_source(sources.pop().unwrap()));

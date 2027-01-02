@@ -118,7 +118,7 @@ fn play_sound_repeats_the_selected_waveform_on_one_voice() {
             loop_count: loops,
             server_sound_handle: None,
         };
-        engine.enqueue(crate::audio::route::play_request(&play));
+        engine.enqueue(sound_routing::play_request(&play));
         let sources = engine.pump(Some(LISTENER), 0.0, &AudioSettings::default());
         assert_eq!(sources.len(), 1);
         assert_eq!(sources.into_iter().next().unwrap().count(), 4800 * plays);

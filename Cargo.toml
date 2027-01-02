@@ -96,6 +96,7 @@ members = [
     "crates/ui-screens",
     "crates/world",
     "crates/simulation-clock",
+    "crates/sound-routing",
     "crates/update-manifest",
     "crates/update-installer",
     "tools/architecture",

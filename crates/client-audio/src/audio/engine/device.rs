@@ -67,7 +67,8 @@ impl AudioEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::{engine::SoundRequest, settings::AudioSettings};
+    use crate::audio::settings::AudioSettings;
+    use sound_routing::SoundRequest;
 
     #[test]
     fn staged_cancellations_retire_before_admitting_replacements() {

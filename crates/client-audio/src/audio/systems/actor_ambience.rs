@@ -11,8 +11,9 @@ use chunk_pipeline::WorldStream;
 use client_world::ActorSnapshot;
 use protocol::{ActorKind, ActorMetadataValue};
 use protocol_ids::{ActorDataKey, ActorFlag};
+use sound_routing::{SoundRequest, from_actor_route};
 
-use super::{AudioEngine, SoundRequest, ambience::eye_in_stream_water};
+use super::{AudioEngine, ambience::eye_in_stream_water};
 use crate::observations::CollisionLookup;
 
 const AMBIENT_EVENT: &str = "ambient";
@@ -220,9 +221,5 @@ fn request(
     } else {
         lookup(event)
     }?;
-    Some(crate::audio::route::from_actor_route(
-        route,
-        Some(actor.position),
-        is_baby,
-    ))
+    Some(from_actor_route(route, Some(actor.position), is_baby))
 }

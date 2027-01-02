@@ -47,13 +47,14 @@ impl AudioEngine {
 mod tests {
     use super::*;
     use crate::audio::{
-        ambient::MusicScheduler, bank::SoundBank, engine::SoundRequest, music::drive_music,
-        settings::AudioSettings, voice::Pcm,
+        ambient::MusicScheduler, bank::SoundBank, music::drive_music, settings::AudioSettings,
+        voice::Pcm,
     };
     use assets::{
         AudioAlternative, AudioDefinition, RuntimeAudioCatalog, SoundEventTables,
         sound_bank::SoundBankIndex,
     };
+    use sound_routing::SoundRequest;
     use std::sync::Arc;
 
     fn music_engine() -> AudioEngine {

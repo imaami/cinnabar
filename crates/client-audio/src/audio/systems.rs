@@ -10,20 +10,18 @@ use std::collections::HashSet;
 
 use bevy::prelude::{Local, Message, MessageReader, NonSendMut, Res, ResMut, Time};
 use sim::PaletteWorld;
-
-use super::{
-    echo::{EchoOrigin, EchoSubject},
-    engine::{AudioEngine, SoundRequest},
-    local::{LocalCue, LocalMotion, MotionSample},
-    route,
-    settings::AudioSettings,
+use sound_routing::{
+    BLOCK_ECHO_SECONDS, EchoOrigin, EchoSubject, Listener, LocalMotion, SoundRequest,
+    destroy_block_request, level_event_request, level_sound_request, motion_request, play_request,
+    record_sound_name,
 };
+
+use super::{engine::AudioEngine, settings::AudioSettings};
 
 mod actor_ambience;
 pub mod ambience;
 
 const PLAYER: &str = assets::facts::VanillaEntity::Player.identifier();
-const FEET_PROBE_BELOW: f64 = 0.2;
 const THUNDER_GRACE_SECONDS: f32 = 0.3;
 
 /// A local interface sound request by sound definition name; ECS callers may send this instead of
@@ -141,12 +139,7 @@ impl IngestState {
     ) {
         let stop = &*level.sound_event == RECORD_STOP_SOUND;
         let request = (!stop).then(|| engine.bank()).flatten().and_then(|bank| {
-            route::level_sound_request_with_component_material(
-                bank.tables(),
-                level,
-                block_identifier,
-                component_material,
-            )
+            level_sound_request(bank.tables(), level, block_identifier, component_material)
         });
         if request.is_none() && !stop {
             engine.stats.unrouted += 1;
@@ -178,11 +171,6 @@ impl IngestState {
     }
 }
 
-/// Level sound events the client also voices itself: block events by cell, actor events by actor.
-const ECHOED_BLOCK_EVENTS: [&str; 1] = ["break"];
-const ECHOED_ACTOR_EVENTS: [&str; 2] = ["hurt", "death"];
-pub const BLOCK_ECHO_SECONDS: f64 = 0.6;
-pub const ACTOR_ECHO_SECONDS: f64 = 0.4;
 const RECORD_EVENT: i32 = 1006;
 /// Level sound event a jukebox sends when its record stops or is ejected.
 const RECORD_STOP_SOUND: &str = "record.null";
@@ -236,7 +224,7 @@ pub fn ingest_audio_events(
             continue;
         }
         let request = match &event.event {
-            protocol::AudioEvent::Play(play) => Some(route::play_request(play)),
+            protocol::AudioEvent::Play(play) => Some(play_request(play)),
             protocol::AudioEvent::Stop(stop) => {
                 if stop.stop_music_legacy {
                     engine.stop_category(AudioCategory::Music);
@@ -259,25 +247,19 @@ pub fn ingest_audio_events(
             }
             protocol::AudioEvent::Level(level) => {
                 let request = engine.bank().and_then(|bank| {
-                    route::level_sound_request_with_component_material(
+                    level_sound_request(
                         bank.tables(),
                         level,
                         &lookup,
                         network_block_material(collisions, stream, level.data as u32),
                     )
                 });
-                let admitted = request.is_none()
-                    || if event.client_generated {
-                        engine.admit_echo(
-                            EchoOrigin::Client,
-                            level.sound_event.as_ref(),
-                            launch_subject(level),
-                            ACTOR_ECHO_SECONDS,
-                        )
-                    } else {
-                        admit_level_echo(&mut engine, level)
-                    };
-                if request.is_some() && !admitted {
+                let origin = if event.client_generated {
+                    EchoOrigin::Client
+                } else {
+                    EchoOrigin::Packet
+                };
+                if request.is_some() && !engine.admit_level_echo(origin, level) {
                     continue;
                 }
                 if level.sound_event.as_ref() == "thunder" {
@@ -289,7 +271,7 @@ pub fn ingest_audio_events(
                 let name = (level.data != 0)
                     .then(|| stream.authority().item_identifier(level.data))
                     .flatten()
-                    .and_then(|identifier| route::record_sound_name(&identifier))
+                    .and_then(|identifier| record_sound_name(&identifier))
                     .filter(|name| {
                         engine
                             .bank()
@@ -303,7 +285,7 @@ pub fn ingest_audio_events(
                 let roll = engine.unit();
                 engine
                     .bank()
-                    .and_then(|bank| route::level_event_request(bank.tables(), level, roll))
+                    .and_then(|bank| level_event_request(bank.tables(), level, roll))
             }
         };
         match request {
@@ -314,51 +296,6 @@ pub fn ingest_audio_events(
     state
         .actor_ambience
         .advance(stream, collisions, &mut engine);
-}
-
-/// Whether a server level sound should play, or is the copy of a sound the client already voiced.
-fn admit_level_echo(engine: &mut AudioEngine, level: &protocol::LevelAudioEvent) -> bool {
-    let name = level.sound_event.as_ref();
-    if ECHOED_BLOCK_EVENTS.contains(&name) {
-        let cell = level.position.map(|axis| axis.floor() as i32);
-        engine.admit_echo(
-            EchoOrigin::Packet,
-            name,
-            EchoSubject::Cell(cell),
-            BLOCK_ECHO_SECONDS,
-        )
-    } else if name == client_world::ROCKET_LAUNCH_EVENT
-        && (level.actor_identifier.is_empty()
-            || assets::facts::entity::NativeEntityClass::FireworksRocket
-                .identifier()
-                .is_some_and(|identifier| level.actor_identifier.as_ref() == identifier))
-    {
-        engine.admit_echo(
-            EchoOrigin::Packet,
-            name,
-            launch_subject(level),
-            ACTOR_ECHO_SECONDS,
-        )
-    } else if ECHOED_ACTOR_EVENTS.contains(&name) {
-        engine.admit_echo(
-            EchoOrigin::Packet,
-            name,
-            EchoSubject::Actor(level.actor_unique_id),
-            ACTOR_ECHO_SECONDS,
-        )
-    } else {
-        true
-    }
-}
-
-/// Keeps launch echoes tied to a named actor, or exact coordinates for anonymous packets.
-fn launch_subject(level: &protocol::LevelAudioEvent) -> EchoSubject {
-    EchoSubject::ActorAt {
-        unique_id: level.actor_unique_id,
-        position: level
-            .position
-            .map(|axis| if axis == 0.0 { 0 } else { axis.to_bits() }),
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -397,13 +334,7 @@ pub fn drive_local_motion(
             motion.reset();
         }
         *last_tick = Some(tick);
-        let position = sample.position;
-        let below_cell = [
-            position[0].floor() as i32,
-            (position[1] - FEET_PROBE_BELOW).floor() as i32,
-            position[2].floor() as i32,
-        ];
-        let below_runtime_id = palette.primary_runtime_id(below_cell).ok();
+        let below_runtime_id = palette.primary_runtime_id(sample.ground()).ok();
         let below =
             below_runtime_id.and_then(|runtime_id| collisions.block_identifier(mode, runtime_id));
         let component_material = below_runtime_id
@@ -415,54 +346,13 @@ pub fn drive_local_motion(
                 let tables = bank.tables();
                 let material =
                     below.map(|name| tables.material_of_with_component(name, component_material));
-                let (route, volume) = match cue {
-                    LocalCue::Step => (
-                        material.and_then(|material| tables.interactive(PLAYER, "step", material)),
-                        None,
-                    ),
-                    LocalCue::Jump => (
-                        material.and_then(|material| tables.interactive(PLAYER, "jump", material)),
-                        None,
-                    ),
-                    LocalCue::Land { .. } => (
-                        material.and_then(|material| tables.interactive(PLAYER, "land", material)),
-                        None,
-                    ),
-                    LocalCue::Swim { volume } => {
-                        (tables.entity(PLAYER, "swim", None), Some(volume))
-                    }
-                    LocalCue::Splash { volume } => (
-                        tables.entity(PLAYER, super::route::SPLASH_EVENT, None),
-                        Some(volume),
-                    ),
-                };
-                route.map(|route| {
-                    let volume = volume.map_or(route.volume, |value| assets::FloatRange {
-                        min: value,
-                        max: value,
-                    });
-                    SoundRequest::new(route.sound)
-                        .with_ranges(volume, route.pitch)
-                        .at(local_cue_position(cue, sample))
-                })
+                motion_request(tables, cue, &sample, material)
             };
             if let Some(request) = request {
                 engine.enqueue(request);
             }
         }
     });
-}
-
-/// Splashes originate at water sensing before travel; other cues use the completed position.
-fn local_cue_position(cue: LocalCue, sample: MotionSample) -> [f32; 3] {
-    std::array::from_fn(|axis| {
-        let previous = if matches!(cue, LocalCue::Splash { .. }) {
-            f64::from(sample.movement[axis])
-        } else {
-            0.0
-        };
-        (sample.position[axis] - previous) as f32
-    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -535,7 +425,7 @@ pub fn drive_weather_and_particles(
         }
         for (id, position, data) in destroyed {
             requests.extend(
-                route::destroy_block_request_with_component_material(
+                destroy_block_request(
                     tables,
                     id,
                     position,
@@ -573,7 +463,7 @@ fn enqueue_destroy_sound(engine: &mut AudioEngine, position: [f32; 3], request: 
 /// Pumps pending sounds at the sampled listener and submits them to the optional device.
 pub fn pump_audio(
     time: Res<Time>,
-    listener: super::engine::Listener,
+    listener: Listener,
     settings: Res<AudioSettings>,
     mut engine: ResMut<AudioEngine>,
     mut device: Option<NonSendMut<AudioDevice>>,
@@ -587,7 +477,7 @@ pub fn pump_audio(
 /// Applies optional sound decisions before submitting admitted sources to the device.
 pub fn pump_audio_filtered(
     time: Res<Time>,
-    listener: super::engine::Listener,
+    listener: Listener,
     settings: Res<AudioSettings>,
     mut engine: ResMut<AudioEngine>,
     mut device: Option<NonSendMut<AudioDevice>>,
@@ -601,7 +491,7 @@ pub fn pump_audio_filtered(
 
 #[cfg(test)]
 mod tests {
-    use super::super::engine::Listener;
+    use super::Listener;
     use super::*;
     use std::sync::Arc;
 
@@ -627,31 +517,6 @@ mod tests {
                 7 | 0x8000_0007 => Some("wood"),
                 _ => None,
             }
-        }
-    }
-
-    #[test]
-    fn splash_position_precedes_water_travel_and_other_cues_use_completed_feet() {
-        let sample = MotionSample {
-            position: [3.0, -2.0, 5.0],
-            velocity_y: -1.6,
-            entry_velocity: [0.0, -2.0, 0.0],
-            movement: [0.5, -1.5, 0.25],
-            on_ground: false,
-            sneaking: false,
-            in_water: true,
-        };
-        assert_eq!(
-            local_cue_position(LocalCue::Splash { volume: 0.4 }, sample),
-            [2.5, -0.5, 4.75]
-        );
-        for cue in [
-            LocalCue::Step,
-            LocalCue::Jump,
-            LocalCue::Land { speed: 2.0 },
-            LocalCue::Swim { volume: 0.4 },
-        ] {
-            assert_eq!(local_cue_position(cue, sample), [3.0, -2.0, 5.0]);
         }
     }
 
@@ -694,7 +559,7 @@ mod tests {
                 fire_at_position: None,
             };
             let lookup = network_block_lookup(Some(&collisions), &stream);
-            let request = route::level_sound_request(&tables, &event, &lookup).unwrap();
+            let request = level_sound_request(&tables, &event, &lookup, None).unwrap();
             assert_eq!(request.name.as_ref(), "dig.stone");
             assert_eq!(request.position, Some(event.position));
             assert_eq!(u32::from_ne_bytes(event.data.to_ne_bytes()), wire);
@@ -702,7 +567,7 @@ mod tests {
                 block_lookup(Some(&collisions), assets::NetworkIdMode::Sequential)(7),
                 Some("minecraft:stone".to_owned()),
             );
-            let request = route::level_sound_request_with_component_material(
+            let request = level_sound_request(
                 &component_tables,
                 &event,
                 &lookup,
@@ -726,88 +591,6 @@ mod tests {
                 stop_all_sounds: false,
                 stop_music_legacy: false,
             }),
-        }
-    }
-
-    #[test]
-    fn rocket_launch_audio_pairs_client_and_packet_without_suppressing_packet_repeats() {
-        let mut engine = AudioEngine::default();
-        let mut launch = protocol::LevelAudioEvent {
-            sound_event: "launch".into(),
-            position: [1.0, 2.0, 3.0],
-            data: -1,
-            actor_identifier: "minecraft:fireworks_rocket".into(),
-            is_baby: false,
-            is_global: false,
-            actor_unique_id: 17,
-            fire_at_position: None,
-        };
-        assert!(engine.admit_echo(
-            EchoOrigin::Client,
-            "launch",
-            EchoSubject::Actor(17),
-            ACTOR_ECHO_SECONDS
-        ));
-        assert!(
-            !admit_level_echo(&mut engine, &launch),
-            "the packet copy must not replay the actor cue"
-        );
-        assert!(
-            admit_level_echo(&mut engine, &launch),
-            "the consumed echo must preserve packet repeats"
-        );
-        assert!(
-            !engine.admit_echo(
-                EchoOrigin::Client,
-                "launch",
-                EchoSubject::Actor(17),
-                ACTOR_ECHO_SECONDS
-            ),
-            "packet-first delivery also pairs"
-        );
-        launch.actor_unique_id = 18;
-        assert!(admit_level_echo(&mut engine, &launch));
-        assert!(admit_level_echo(&mut engine, &launch));
-    }
-
-    #[test]
-    fn rocket_launch_audio_pairs_anonymous_packets_at_exact_positions_in_either_order() {
-        for packet_first in [false, true] {
-            let mut engine = AudioEngine::default();
-            let launch = protocol::LevelAudioEvent {
-                sound_event: client_world::ROCKET_LAUNCH_EVENT.into(),
-                position: [1.0, 2.0, 3.0],
-                data: -1,
-                actor_identifier: "".into(),
-                is_baby: false,
-                is_global: false,
-                actor_unique_id: -1,
-                fire_at_position: None,
-            };
-            let mut client = launch.clone();
-            client.actor_unique_id = 17;
-            let mut nearby = launch.clone();
-            nearby.position[0] += 0.125;
-            assert!(admit_level_echo(&mut engine, &nearby));
-            if packet_first {
-                assert!(admit_level_echo(&mut engine, &launch));
-                assert!(!engine.admit_echo(
-                    EchoOrigin::Client,
-                    client_world::ROCKET_LAUNCH_EVENT,
-                    launch_subject(&client),
-                    ACTOR_ECHO_SECONDS
-                ));
-            } else {
-                assert!(engine.admit_echo(
-                    EchoOrigin::Client,
-                    client_world::ROCKET_LAUNCH_EVENT,
-                    launch_subject(&client),
-                    ACTOR_ECHO_SECONDS
-                ));
-                assert!(!admit_level_echo(&mut engine, &launch));
-            }
-            assert!(admit_level_echo(&mut engine, &launch));
-            assert!(admit_level_echo(&mut engine, &launch));
         }
     }
 

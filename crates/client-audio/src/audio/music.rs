@@ -1,9 +1,8 @@
-use super::{
-    ambient::MusicScheduler,
-    engine::{AudioEngine, SoundRequest},
-};
-
 use assets::audio_category::AudioCategory;
+use sound_routing::SoundRequest;
+
+use super::{ambient::MusicScheduler, engine::AudioEngine};
+
 const MUSIC_TRANSITION_SECONDS: f32 = 3.0;
 
 pub(super) fn drive_music(

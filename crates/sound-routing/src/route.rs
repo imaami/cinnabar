@@ -3,7 +3,7 @@
 use assets::{FloatRange, RouteLookup, SoundEventTables, SoundRoute};
 use protocol::{LevelAudioEvent, LevelEventSound, PlayAudioEvent};
 
-use super::engine::SoundRequest;
+use crate::{SoundRequest, water};
 
 /// `PlaySoundPacket` positions are fixed-point in eighths of a block.
 const PLAY_POSITION_SCALE: f32 = 0.125;
@@ -15,20 +15,20 @@ const DOOR_EVENT: i32 = 1003;
 
 const NOTE_EVENT: &str = "note";
 /// Pack event of an actor entering or striking water, and of a fish biting a hook.
-pub(super) const SPLASH_EVENT: &str = "splash";
+pub const SPLASH_EVENT: &str = "splash";
 
 #[cfg(test)]
-#[path = "route/block_tests.rs"]
 mod block_tests;
 
 fn from_route(route: SoundRoute, position: Option<[f32; 3]>) -> SoundRequest {
-    let mut request = SoundRequest::new(route.sound).with_ranges(route.volume, route.pitch);
-    request.position = position;
-    request
+    SoundRequest {
+        position,
+        ..route.into()
+    }
 }
 
 /// Explicit `PlaySound`: the server-named definition at the packet's volume and pitch.
-pub(super) fn play_request(play: &PlayAudioEvent) -> SoundRequest {
+pub fn play_request(play: &PlayAudioEvent) -> SoundRequest {
     let pitch = if play.pitch > 0.0 { play.pitch } else { 1.0 };
     let position = play.position.map(|axis| axis as f32 * PLAY_POSITION_SCALE);
     let mut request = SoundRequest::new(play.name.as_ref()).with_ranges(
@@ -47,17 +47,8 @@ pub(super) fn play_request(play: &PlayAudioEvent) -> SoundRequest {
 }
 
 /// `LevelSoundEvent`: actor route first, then block material, then a named individual sound.
-#[cfg(test)]
-pub(super) fn level_sound_request(
-    tables: &SoundEventTables,
-    event: &LevelAudioEvent,
-    block_identifier: &dyn Fn(u32) -> Option<String>,
-) -> Option<SoundRequest> {
-    level_sound_request_with_component_material(tables, event, block_identifier, None)
-}
-
-/// `LevelSoundEvent` routing with the session block's network sound component available.
-pub(super) fn level_sound_request_with_component_material(
+/// `component_material` is the sound component of a custom block in `event`, if it has one.
+pub fn level_sound_request(
     tables: &SoundEventTables,
     event: &LevelAudioEvent,
     block_identifier: &dyn Fn(u32) -> Option<String>,
@@ -99,7 +90,7 @@ pub(super) fn level_sound_request_with_component_material(
 }
 
 /// An actor's pack route, raised in pitch for babies.
-pub(super) fn from_actor_route(
+pub fn from_actor_route(
     route: SoundRoute,
     position: Option<[f32; 3]>,
     is_baby: bool,
@@ -125,7 +116,7 @@ fn from_level_route(
         if event.sound_event.as_ref() != SPLASH_EVENT
             || native != assets::facts::entity::NativeEntityClass::FishingHook
         {
-            let volume = super::water::encoded_volume(event.data);
+            let volume = water::encoded_volume(event.data);
             request.volume = FloatRange {
                 min: volume,
                 max: volume,
@@ -160,7 +151,7 @@ fn note_request(
 
 /// Sound-range `LevelEvent`: the individual route when the pack defines one, else the fallback
 /// definition; `roll` in `[0, 1)` makes the door event's open-or-close choice.
-pub(super) fn level_event_request(
+pub fn level_event_request(
     tables: &SoundEventTables,
     event: &LevelEventSound,
     roll: f32,
@@ -188,32 +179,14 @@ pub(super) fn level_event_request(
 }
 
 /// Sound definition of a music disc item (`minecraft:music_disc_13` -> `record.13`).
-pub(super) fn record_sound_name(item_identifier: &str) -> Option<String> {
+pub fn record_sound_name(item_identifier: &str) -> Option<String> {
     let disc = item_identifier.strip_prefix("minecraft:music_disc_")?;
     (!disc.is_empty()).then(|| format!("record.{disc}"))
 }
 
 /// Break sound of the block in `data` for a destroy-block level event; other ids yield `None`.
-#[cfg(test)]
+/// `component_material` is the sound component of a custom block, if it has one.
 pub fn destroy_block_request(
-    tables: &SoundEventTables,
-    event_id: i32,
-    position: [f32; 3],
-    data: i32,
-    block_identifier: &dyn Fn(u32) -> Option<String>,
-) -> Option<SoundRequest> {
-    destroy_block_request_with_component_material(
-        tables,
-        event_id,
-        position,
-        data,
-        block_identifier,
-        None,
-    )
-}
-
-/// Break routing with the session block's network sound component available.
-pub fn destroy_block_request_with_component_material(
     tables: &SoundEventTables,
     event_id: i32,
     position: [f32; 3],
@@ -284,16 +257,12 @@ mod tests {
     fn water_sounds_use_encoded_impact_volume_and_pack_pitch() {
         let tables = water_tables();
         for name in ["splash", "swim"] {
-            for data in [
-                0,
-                838_860,
-                8_388_607,
-                super::super::water::VOLUME_DATA_SCALE as i32,
-            ] {
+            for data in [0, 838_860, 8_388_607, water::VOLUME_DATA_SCALE as i32] {
                 for actor in ["", "minecraft:player", "minecraft:zombie"] {
                     let request =
-                        level_sound_request(&tables, &level(name, actor, data), &stone).unwrap();
-                    let expected = data as f32 / super::super::water::VOLUME_DATA_SCALE;
+                        level_sound_request(&tables, &level(name, actor, data), &stone, None)
+                            .unwrap();
+                    let expected = data as f32 / water::VOLUME_DATA_SCALE;
                     assert_eq!(request.volume.min, expected);
                     assert_eq!(request.volume.max, expected);
                     assert_eq!(request.pitch.min, 0.6);
@@ -303,13 +272,14 @@ mod tests {
         }
         let mut baby = level("splash", "minecraft:zombie", 0);
         baby.is_baby = true;
-        let baby = level_sound_request(&tables, &baby, &stone).unwrap();
+        let baby = level_sound_request(&tables, &baby, &stone, None).unwrap();
         assert_eq!(baby.pitch.min, 0.6);
         assert_eq!(baby.pitch.max, 1.4);
         let hook = level_sound_request(
             &tables,
             &level("splash", "minecraft:fishing_hook", 0),
             &stone,
+            None,
         )
         .unwrap();
         assert_eq!(hook.volume.min, 0.8);
@@ -317,12 +287,15 @@ mod tests {
 
     #[test]
     fn block_events_resolve_through_the_block_material() {
-        let request = level_sound_request(&tables(), &level("break", "", 7), &stone).unwrap();
+        let request = level_sound_request(&tables(), &level("break", "", 7), &stone, None).unwrap();
         assert_eq!(&*request.name, "dig.stone");
         assert_eq!(request.position, Some([1.0, 2.0, 3.0]));
-        let fallback = level_sound_request(&tables(), &level("break", "", 9), &|id| {
-            (id == 9).then(|| "example:unknown".to_owned())
-        })
+        let fallback = level_sound_request(
+            &tables(),
+            &level("break", "", 9),
+            &|id| (id == 9).then(|| "example:unknown".to_owned()),
+            None,
+        )
         .expect("unknown block fallback");
         assert_eq!(&*fallback.name, "dig.stone");
     }
@@ -338,7 +311,7 @@ mod tests {
             }),
             &json!({}),
         );
-        let request = level_sound_request_with_component_material(
+        let request = level_sound_request(
             &tables,
             &level("break", "", 9),
             &|id| (id == 9).then(|| "example:custom".to_owned()),
@@ -347,7 +320,7 @@ mod tests {
         .expect("component route");
         assert_eq!(&*request.name, "dig.wood");
 
-        let fallback = level_sound_request_with_component_material(
+        let fallback = level_sound_request(
             &tables,
             &level("break", "", 9),
             &|id| (id == 9).then(|| "example:custom".to_owned()),
@@ -359,22 +332,38 @@ mod tests {
 
     #[test]
     fn player_steps_use_the_interactive_material_sound() {
-        let request =
-            level_sound_request(&tables(), &level("step", "minecraft:player", 7), &stone).unwrap();
+        let request = level_sound_request(
+            &tables(),
+            &level("step", "minecraft:player", 7),
+            &stone,
+            None,
+        )
+        .unwrap();
         assert_eq!(&*request.name, "step.stone");
         assert!((request.volume.min - 0.3).abs() < 1e-6);
     }
 
     #[test]
     fn entity_routes_win_and_explicit_silence_suppresses_fallbacks() {
-        let step =
-            level_sound_request(&tables(), &level("step", "minecraft:zombie", 7), &stone).unwrap();
+        let step = level_sound_request(
+            &tables(),
+            &level("step", "minecraft:zombie", 7),
+            &stone,
+            None,
+        )
+        .unwrap();
         assert_eq!(&*step.name, "mob.zombie.step");
         assert!(
-            level_sound_request(&tables(), &level("hurt", "minecraft:zombie", 0), &stone).is_none()
+            level_sound_request(
+                &tables(),
+                &level("hurt", "minecraft:zombie", 0),
+                &stone,
+                None
+            )
+            .is_none()
         );
-        let hurt =
-            level_sound_request(&tables(), &level("hurt", "minecraft:pig", 0), &stone).unwrap();
+        let hurt = level_sound_request(&tables(), &level("hurt", "minecraft:pig", 0), &stone, None)
+            .unwrap();
         assert_eq!(&*hurt.name, "game.hurt");
     }
 
@@ -383,7 +372,7 @@ mod tests {
         let mut event = level("pop", "", 0);
         event.is_global = true;
         event.is_baby = true;
-        let request = level_sound_request(&tables(), &event, &stone).unwrap();
+        let request = level_sound_request(&tables(), &event, &stone, None).unwrap();
         assert_eq!(request.position, None);
         assert_eq!(request.pitch.min, BABY_PITCH);
     }
@@ -392,13 +381,16 @@ mod tests {
     #[test]
     fn note_events_unpack_instrument_and_semitone_pitch() {
         let request =
-            level_sound_request(&tables(), &level("note", "", 24 | (4 << 8)), &stone).unwrap();
+            level_sound_request(&tables(), &level("note", "", 24 | (4 << 8)), &stone, None)
+                .unwrap();
         assert_eq!(&*request.name, "note.bassattack");
         assert!((request.pitch.min - 2.0).abs() < 1e-6);
-        let low = level_sound_request(&tables(), &level("note", "", 0), &stone).unwrap();
+        let low = level_sound_request(&tables(), &level("note", "", 0), &stone, None).unwrap();
         assert_eq!(&*low.name, "note.harp");
         assert!((low.pitch.min - 0.5).abs() < 1e-6);
-        assert!(level_sound_request(&tables(), &level("note", "", 26 << 8), &stone).is_none());
+        assert!(
+            level_sound_request(&tables(), &level("note", "", 26 << 8), &stone, None).is_none()
+        );
     }
 
     #[test]
@@ -447,8 +439,8 @@ mod tests {
             ..event
         };
         assert!(level_event_request(&tables(), &unknown, 0.0).is_none());
-        let destroy = destroy_block_request(&tables(), 2001, [0.0; 3], 7, &stone).unwrap();
+        let destroy = destroy_block_request(&tables(), 2001, [0.0; 3], 7, &stone, None).unwrap();
         assert_eq!(&*destroy.name, "dig.stone");
-        assert!(destroy_block_request(&tables(), 2002, [0.0; 3], 7, &stone).is_none());
+        assert!(destroy_block_request(&tables(), 2002, [0.0; 3], 7, &stone, None).is_none());
     }
 }

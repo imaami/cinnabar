@@ -590,37 +590,21 @@ fn maintain_attacks(
     }
 }
 
-/// Whether `actor` is a mob, which every player is.
-pub(crate) fn is_mob(actor: &client_world::ActorSnapshot) -> bool {
-    match actor.kind {
-        protocol::ActorKind::Player { .. } => true,
-        protocol::ActorKind::Entity { .. } => gameplay::melee::is_mob(&actor.entity_fact),
-    }
-}
-
-/// The local attack sound for an actor attack sent this frame, chosen from the player's
-/// latest completed tick. Without local physics the player counts as standing.
+/// The local attack sound for an actor attack sent this frame.
 pub(crate) fn attack_cue(
     context: &MeleeContext,
     target_runtime_id: u64,
 ) -> client_audio::audio::predicted::LocalAttackCue {
-    let target_is_mob = context
+    let target = context
         .client_world
         .stream()
-        .and_then(|stream| stream.authority().actor(target_runtime_id))
-        .is_none_or(is_mob);
-    let physics = context.physics.as_deref();
-    let state = physics.and_then(|physics| physics.state());
-    let attacker = gameplay::melee::AttackerState {
-        effects: context.effects.melee_effects(),
-        fall_distance: state.map_or(0.0, |state| state.fall_distance()),
-        on_ground: state.is_none_or(|state| state.on_ground),
-        on_climbable: state.is_some_and(|state| state.on_climbable_block()),
-        in_water: physics.is_some_and(|physics| physics.in_water()),
-        riding: physics.is_some_and(|physics| physics.mode() == sim::MovementMode::Riding),
-    };
+        .and_then(|stream| stream.authority().actor(target_runtime_id));
     client_audio::audio::predicted::LocalAttackCue {
-        event: gameplay::melee::attack_sound(attacker, target_is_mob).event(),
+        event: gameplay::melee::attack_event(
+            context.physics.as_deref().map(|physics| &**physics),
+            context.effects.melee_effects(),
+            target,
+        ),
     }
 }
 

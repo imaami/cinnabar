@@ -16,7 +16,7 @@ fn frame(world: &mut World) {
     let (time, settings, engine, device) = state.get_mut(world).expect("audio frame resources");
     pump_audio(
         time,
-        super::super::engine::Listener {
+        Listener {
             position: [0.0; 3],
             right: [1.0, 0.0, 0.0],
         },

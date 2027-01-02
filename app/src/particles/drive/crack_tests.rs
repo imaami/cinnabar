@@ -105,7 +105,7 @@ fn route(stream: &WorldStream, event_id: i32, data: i32) -> ParticleSystem {
     route_level_event(
         &mut system,
         &routing,
-        &mut client_audio::audio::EchoLedger::default(),
+        &mut sound_routing::EchoLedger::default(),
         &protocol::LevelParticleEvent {
             event_id,
             position: [8.5; 3],

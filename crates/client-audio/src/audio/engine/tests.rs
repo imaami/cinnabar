@@ -1,12 +1,13 @@
 use super::*;
 use crate::audio::voice::Pcm;
 use assets::{
-    AudioAlternative, AudioDefinition, RuntimeAudioCatalog, SoundEventTables,
+    AudioAlternative, AudioDefinition, FloatRange, RuntimeAudioCatalog, SoundEventTables,
     sound_bank::SoundBankIndex,
 };
 
 use assets::audio_category::AudioCategory;
 mod actor_ambience;
+mod block_breaks;
 mod notifications;
 mod polyphony;
 mod weather;

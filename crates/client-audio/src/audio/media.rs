@@ -2,15 +2,12 @@
 //! The source resamples the 48 kHz stream to the device rate, scaled by the drift-correction
 //! ratio, and publishes the PTS at its read head as the device clock.
 
-use super::{
-    engine::Listener,
-    settings::AudioSettings,
-    voice::{attenuation, pan_for},
-};
+use super::{settings::AudioSettings, voice::attenuation};
 use assets::audio_category::AudioCategory;
 use crossbeam_queue::ArrayQueue;
 use rodio::Source;
 use server_experience::media::{MAX_PCM_FRAMES, SAMPLE_RATE, clock::Correction, frames::PcmBlock};
+use sound_routing::{Listener, pan_for};
 use std::{
     sync::{
         Arc,

@@ -3,7 +3,6 @@ use bevy::prelude::IntoScheduleConfigs;
 use bevy::prelude::{App, Local, MessageReader, Real, Res, ResMut, Time, Update};
 use client_audio::audio::{
     AudioSettings,
-    local::{ElytraMotion, LocalMotion},
     systems::{IngestState, UiSoundCue, ambience::AmbientState},
 };
 use client_audio::audio_ingress::SequencedAudioEvent;
@@ -13,6 +12,7 @@ use launcher::menu::audio_output::{
     HELP_URL, OutageNotice, UNAVAILABLE_MESSAGE, UNAVAILABLE_TITLE,
 };
 use render_scene::{ParticleSimulation, RuntimeStage, RuntimeStageProfiler};
+use sound_routing::{ElytraMotion, LocalMotion};
 use std::{collections::HashSet, sync::Arc};
 use {
     super::predicted::{
@@ -298,8 +298,7 @@ pub(crate) fn pump_audio(
         // Built-in cues have already queued. Mod playback never occupies a UI slot.
         for sound in hosts.take_sounds() {
             engine.enqueue(
-                client_audio::audio::engine::SoundRequest::new(sound.name)
-                    .scaled(sound.volume, sound.pitch),
+                sound_routing::SoundRequest::new(sound.name).scaled(sound.volume, sound.pitch),
             );
         }
         if hosts.has_sound_handlers() {

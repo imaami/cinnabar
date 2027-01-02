@@ -31,7 +31,7 @@ closes_when = "A capture matches retail."
 [[gap]]
 id = "audio-jukebox-range"
 kind = "unverified"
-paths = ["crates/client-audio/src/audio/route.rs", "crates/client-audio/src/audio/server.rs"]
+paths = ["crates/sound-routing/src/start.rs", "crates/client-audio/src/audio/engine.rs", "crates/client-audio/src/audio/server.rs"]
 summary = "Whether jukebox records pass the 16-block start gate is unverified."
 closes_when = "A retail capture settles it."
 
@@ -80,7 +80,7 @@ closes_when = "Both play as native."
 [[gap]]
 id = "audio-block-sounds"
 kind = "defect"
-paths = ["crates/client-audio/src/audio/bank.rs", "crates/client-audio/src/audio/route.rs"]
+paths = ["crates/client-audio/src/audio/bank.rs", "crates/sound-routing/src/route.rs"]
 summary = "Per-permutation block sound components are missing, and the stone fallback for unnamed blocks is unqualified."
 closes_when = "Permutations select their sound and the fallback matches native."
 
@@ -94,7 +94,7 @@ closes_when = "The crackle plays."
 [[gap]]
 id = "audio-motion-cue-timing"
 kind = "provisional"
-paths = ["crates/client-audio/src/audio/local.rs"]
+paths = ["crates/sound-routing/src/motion.rs"]
 summary = "Footstep and swim distances and landing speed are unmeasured."
 closes_when = "Native values replace them."
 
@@ -122,7 +122,7 @@ closes_when = "One finished food burps once."
 [[gap]]
 id = "audio-ambient-intervals"
 kind = "provisional"
-paths = ["crates/client-audio/src/audio/ambient.rs", "crates/client-audio/src/audio/route.rs"]
+paths = ["crates/client-audio/src/audio/ambient.rs", "crates/sound-routing/src/route.rs"]
 summary = "Cave mood and Nether addition intervals and baby pitch are unmeasured."
 closes_when = "Native values replace them."
 

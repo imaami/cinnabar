@@ -27,6 +27,7 @@ inventory = { path = "../inventory" }
 protocol = { path = "../protocol" }
 semantic-input = { path = "../input" }
 sim = { path = "../sim" }
+sound-routing = { path = "../sound-routing" }
 world = { path = "../world" }
 
 [dev-dependencies]

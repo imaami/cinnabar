@@ -263,8 +263,8 @@ fn spawn_block_break(system: &mut ParticleSystem, block: [i32; 3], found: BlockT
 fn route_block_break(
     system: &mut ParticleSystem,
     routing: &Routing<'_, '_>,
-    echoes: &mut client_audio::audio::EchoLedger,
-    origin: client_audio::audio::EchoOrigin,
+    echoes: &mut sound_routing::EchoLedger,
+    origin: sound_routing::EchoOrigin,
     runtime_id: i32,
     block: [i32; 3],
     now: f64,
@@ -288,8 +288,8 @@ fn route_block_break(
 
 /// Pairs only destruction effects that have a renderable texture with their server echo.
 fn admit_break_echo(
-    echoes: &mut client_audio::audio::EchoLedger,
-    origin: client_audio::audio::EchoOrigin,
+    echoes: &mut sound_routing::EchoLedger,
+    origin: sound_routing::EchoOrigin,
     block: [i32; 3],
     now: f64,
     renderable: bool,
@@ -298,8 +298,8 @@ fn admit_break_echo(
         && echoes.admit(
             origin,
             "break",
-            client_audio::audio::EchoSubject::Cell(block),
-            client_audio::audio::BLOCK_ECHO_SECONDS,
+            sound_routing::EchoSubject::Cell(block),
+            sound_routing::BLOCK_ECHO_SECONDS,
             now,
         )
 }
@@ -369,7 +369,7 @@ fn spawn_item_icon_by_id(
 fn route_level_event(
     system: &mut ParticleSystem,
     routing: &Routing<'_, '_>,
-    break_echoes: &mut client_audio::audio::EchoLedger,
+    break_echoes: &mut sound_routing::EchoLedger,
     event: &protocol::LevelParticleEvent,
     now: f64,
     sequence: u64,
@@ -406,7 +406,7 @@ fn route_level_event(
                 system,
                 routing,
                 break_echoes,
-                client_audio::audio::EchoOrigin::Packet,
+                sound_routing::EchoOrigin::Packet,
                 runtime_id,
                 floor_cell(position),
                 now,
@@ -605,7 +605,7 @@ fn route_fishing(
 fn feed_scatters_crumbs(consumption: assets::item_use::ItemConsumption, local: bool) -> bool {
     let drink = actor_animation::consumables::consume_animation(consumption)
         == Some(actor_animation::consumables::ConsumeAnimation::Drink);
-    !drink && !(local && client_audio::audio::predicted::predicts_bites(consumption))
+    !drink && !(local && sound_routing::predicts_bites(consumption))
 }
 
 /// How far ahead of and below the first-person camera the local player's crumbs scatter, so
@@ -731,7 +731,7 @@ fn drive_particles(
         '_,
         '_,
     >,
-    mut break_echoes: Local<client_audio::audio::EchoLedger>,
+    mut break_echoes: Local<sound_routing::EchoLedger>,
     mut ambient: Local<AmbientParticles>,
     (
         cave,
@@ -774,7 +774,7 @@ fn drive_particles(
     );
     if *session != identity {
         *session = identity;
-        *break_echoes = client_audio::audio::EchoLedger::default();
+        *break_echoes = sound_routing::EchoLedger::default();
         system.clear();
         inbox.retain_identity(identity);
         ambient.reset();
@@ -830,7 +830,7 @@ fn drive_particles(
             &mut system,
             &routing,
             &mut break_echoes,
-            client_audio::audio::EchoOrigin::Client,
+            sound_routing::EchoOrigin::Client,
             block_runtime_id,
             position,
             time.elapsed_secs_f64(),

@@ -2,6 +2,7 @@
 
 use bevy::prelude::{Local, Res, ResMut, Time};
 use sim::PaletteWorld;
+use sound_routing::{SoundRequest, submersion_request};
 use std::sync::Arc;
 
 use super::super::{
@@ -9,7 +10,7 @@ use super::super::{
         ADDITIONS_INTERVAL, IntervalTimer, MOOD_INTERVAL, MusicScheduler, dimension_ambience,
         music_key,
     },
-    engine::{AudioEngine, LoopSpec, SoundRequest},
+    engine::{AudioEngine, LoopSpec},
 };
 use super::is_water;
 
@@ -142,12 +143,7 @@ pub fn drive_ambience(
         _ => false,
     };
     if underwater != state.underwater {
-        let name = if underwater {
-            "ambient.underwater.enter"
-        } else {
-            "ambient.underwater.exit"
-        };
-        engine.enqueue(SoundRequest::new(name));
+        engine.enqueue(submersion_request(underwater));
         state.underwater = underwater;
     }
     let loop_spec = |name: &str| {

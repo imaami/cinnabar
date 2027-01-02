@@ -1,5 +1,7 @@
 //! Client-predicted local-player motion sounds.
 
+use crate::water;
+
 /// Blocks walked between footsteps; needs native measurement.
 const STEP_STRIDE: f64 = 1.6;
 /// Blocks swum between swim sounds; needs native measurement.
@@ -7,6 +9,8 @@ const SWIM_STRIDE: f64 = 2.0;
 /// Downward speed (blocks/tick) that makes a landing audible; needs native measurement.
 const LAND_MIN_SPEED: f64 = 0.15;
 const TELEPORT_BLOCKS: f64 = 8.0;
+/// How far below the feet the ground is looked for.
+const GROUND_BELOW: f64 = 0.2;
 
 /// The player's latest tick positions drive the wind, independent of camera interpolation.
 #[derive(Clone, Copy, Debug)]
@@ -17,7 +21,7 @@ pub struct ElytraMotion {
 
 impl ElytraMotion {
     /// The loop smooths squared distance once per audio update, including between ticks.
-    pub(super) fn volume(self, previous: f32) -> f32 {
+    pub fn volume(self, previous: f32) -> f32 {
         let [x, y, z] = self.displacement;
         let target = ((z * z + y * y + x * x) * 0.25).clamp(0.0, 1.0);
         0.05 * target + 0.95 * previous
@@ -43,6 +47,14 @@ pub struct MotionSample {
     pub on_ground: bool,
     pub sneaking: bool,
     pub in_water: bool,
+}
+
+impl MotionSample {
+    /// The cell of the block that steps on it sound like.
+    pub fn ground(&self) -> [i32; 3] {
+        let [x, y, z] = self.position;
+        [x, y - GROUND_BELOW, z].map(|axis| axis.floor() as i32)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -71,10 +83,7 @@ impl LocalMotion {
         }
         if sample.in_water && !previous.in_water {
             cues.push(LocalCue::Splash {
-                volume: super::water::motion_volume(
-                    sample.entry_velocity,
-                    super::water::SPLASH_SCALE,
-                ),
+                volume: water::motion_volume(sample.entry_velocity, water::SPLASH_SCALE),
             });
         }
         if sample.in_water {
@@ -82,7 +91,7 @@ impl LocalMotion {
             if self.walked >= SWIM_STRIDE {
                 self.walked = 0.0;
                 cues.push(LocalCue::Swim {
-                    volume: super::water::motion_volume(sample.movement, super::water::SWIM_SCALE),
+                    volume: water::motion_volume(sample.movement, water::SWIM_SCALE),
                 });
             }
             return cues;
@@ -110,5 +119,4 @@ impl LocalMotion {
 }
 
 #[cfg(test)]
-#[path = "local/tests.rs"]
 mod tests;

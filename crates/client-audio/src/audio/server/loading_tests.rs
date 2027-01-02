@@ -202,7 +202,7 @@ fn admitted_custom_sound_reaches_the_output_mixer() {
         assert!(pcm.samples.iter().any(|sample| *sample != 0));
     }
     let mut engine = crate::audio::AudioEngine::new(Some(bank));
-    engine.enqueue(crate::audio::engine::SoundRequest::new(event));
+    engine.enqueue(sound_routing::SoundRequest::new(event));
     let sources = engine.pump(None, 0.0, &crate::audio::AudioSettings::default());
     assert!(!sources.is_empty());
     let (mut device, mixer) = crate::named_audio::AudioDevice::memory_mixer();
@@ -306,7 +306,8 @@ fn custom_layers_preserve_unrelated_routes_and_choose_the_highest_waveform() {
 
 #[test]
 fn custom_effects_play_even_without_an_optional_local_sound_bank() {
-    use crate::audio::{AudioEngine, AudioSettings, engine::SoundRequest};
+    use crate::audio::{AudioEngine, AudioSettings};
+    use sound_routing::SoundRequest;
     let wav = super::tests::wav(1, 48000, &[42; 8]);
     let pack = ServerSoundPack::from_view(&view(&[
         ("sounds/hit.wav", &wav),

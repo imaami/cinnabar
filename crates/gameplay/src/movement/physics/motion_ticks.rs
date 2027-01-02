@@ -16,6 +16,14 @@ pub struct PhysicsMotionSample {
     pub walks: bool,
 }
 
+impl PhysicsMotionSample {
+    /// Where the feet were, below the network position.
+    pub fn feet(&self) -> [f64; 3] {
+        let [x, y, z] = self.position.map(f64::from);
+        [x, y - f64::from(protocol::PLAYER_NETWORK_OFFSET), z]
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct CompletedMotionTick {
     sample: PhysicsMotionSample,
