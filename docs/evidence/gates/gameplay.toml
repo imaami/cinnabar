@@ -119,6 +119,14 @@ summary = "Placement and bridging with a held item's mismatched block state lack
 closes_when = "A matched retail run verifies those predictions and transactions."
 
 [[gap]]
+id = "gameplay-clicks-with-a-block"
+kind = "unverified"
+gate = "P5.5-INTERACTION-COMBAT-INVENTORY"
+paths = ["crates/gameplay/src/block_use.rs"]
+summary = "That frames and signs take every click of a standing player follows Dragonfly without a matched retail run, and a click with a block on a jukebox, composter, decorated pot, campfire, ripe berry bush or dragon egg shows a placement until the server takes it back."
+closes_when = "A matched retail run settles which clicks these blocks take, and Cinnabar predicts the same."
+
+[[gap]]
 id = "gameplay-held-liquid-uses"
 kind = "defect"
 gate = "P5.5-INTERACTION-COMBAT-INVENTORY"

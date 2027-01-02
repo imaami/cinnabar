@@ -302,6 +302,27 @@ fn a_full_set_of_candles_refuses_another_from_above() {
     }
 }
 
+/// A click puts the held block into a frame or opens a sign for writing, so nothing is built
+/// against either unless the player sneaks.
+#[test]
+fn frames_and_signs_take_the_click_of_a_held_block() {
+    let block = verified(network_item(2, 77));
+    let survival = GameModeCapabilities::for_mode(PlayerGameMode::Survival);
+    for name in [
+        "minecraft:frame",
+        "minecraft:glow_frame",
+        "minecraft:standing_sign",
+        "minecraft:spruce_wall_sign",
+        "minecraft:oak_hanging_sign",
+    ] {
+        let mut around = surroundings(name, "minecraft:air");
+        let click = |around: &_| LocalUse::resolve(&block, [2, 63, 0], 1, around, &survival);
+        assert_eq!(click(&around), LocalUse::Interact, "{name}");
+        around.sneaking = true;
+        assert_eq!(click(&around), LocalUse::Place, "{name}");
+    }
+}
+
 /// A lectern is interactive and needs the open-containers ability, so a use press aimed at
 /// it places a held book instead of opening the book's own screen.
 #[test]

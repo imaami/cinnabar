@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/df-mc/dragonfly/server"
+	"github.com/df-mc/dragonfly/server/block/cube"
 	"github.com/df-mc/dragonfly/server/player"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/go-gl/mathgl/mgl64"
@@ -31,6 +32,23 @@ func (h *localPlayerHandler) HandleItemUseOnEntity(ctx *player.Context, e world.
 	if h.host != nil {
 		h.host.EntityInteraction(ctx.Player(), e, false)
 	}
+}
+
+// HandleItemUseOnBlock tells clients what really became of the blocks around a click. They build
+// before the server answers, and Dragonfly stays silent when the clicked block takes the click or
+// something is in the way.
+func (h *localPlayerHandler) HandleItemUseOnBlock(ctx *player.Context, pos cube.Pos, face cube.Face, _ mgl64.Vec3) {
+	beside := pos.Side(face)
+	ctx.Tx.Defer(func(tx *world.Tx) {
+		for _, p := range []cube.Pos{pos, beside, beside.Side(cube.FaceUp)} {
+			if p.OutOfBounds(tx.Range()) {
+				continue
+			}
+			for _, v := range tx.Viewers(p.Vec3Centre()) {
+				v.ViewBlockUpdate(p, tx.Block(p), 0)
+			}
+		}
+	})
 }
 
 // HandleTeleport applies authoritative teleports through the host's session fence.

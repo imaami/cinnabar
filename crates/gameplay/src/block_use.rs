@@ -31,13 +31,19 @@ enum Interaction {
     Other,
 }
 
+/// A click puts the held item into a frame or turns what hangs there, and opens a sign for writing.
+const FRAMES_AND_SIGNS: T = T::FRAME
+    .union(T::STANDING_SIGN)
+    .union(T::WALL_SIGN)
+    .union(T::HANGING_SIGN);
+
 /// Selects the ability gate from the compiled interaction traits.
 fn interaction(fact: BlockFact) -> Option<Interaction> {
     if fact.traits.contains(T::TOGGLES_BY_HAND) {
         Some(Interaction::Switch)
     } else if fact.traits.contains(T::OPENS_CONTAINER) {
         Some(Interaction::Container)
-    } else if fact.traits.contains(T::USES_LOCALLY) {
+    } else if fact.traits.intersects(T::USES_LOCALLY | FRAMES_AND_SIGNS) {
         Some(Interaction::Other)
     } else {
         None
