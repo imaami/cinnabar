@@ -4,6 +4,10 @@
 use crate::celestial::unit;
 use world::weather::{Precipitation, classify_precipitation};
 
+mod fog;
+
+pub use fog::WeatherFog;
+
 /// Rain level change per second while the server target moves.
 /// Vanilla weather approaches its targets by this amount per tick.
 pub const PRECIPITATION_LEVEL_PER_TICK: f32 = 0.01;

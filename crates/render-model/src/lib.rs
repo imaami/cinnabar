@@ -136,6 +136,7 @@ pub mod block_entity;
 pub mod celestial;
 pub mod hand;
 pub mod lightmap;
+mod lightning;
 
 pub mod native_trig;
 pub mod spawner;
@@ -222,13 +223,18 @@ pub use hand::{
 };
 pub use lightmap::{LIGHTMAP_SIDE, LightmapInputs, darkness_pulse, native_lightmap_texels};
 
+pub use lightning::{
+    BoltRecord, BoltSegment, LIGHTNING_FLASH_SECONDS, LIGHTNING_HEIGHT, MAX_BOLT_RECORDS,
+    MAX_LIGHTNING_BOLTS, lightning_bolt_segments, lightning_flash_level, lightning_flash_tint,
+    push_bolt_records,
+};
 pub use viewmodel::{ViewmodelGeometry, ViewmodelSkin};
 pub use weather::{
     ColumnSample, LAYERS_PER_KIND, MAX_PRECIPITATION_LAYERS, OCCLUSION_BLOCKED, OCCLUSION_OPEN,
     OCCLUSION_SIDE, OcclusionGrid, PARTICLE_BOX, PARTICLE_MESH_QUADS, PARTICLE_POOL,
     PRECIPITATION_LEVEL_PER_SECOND, PRECIPITATION_LEVEL_PER_TICK, PRECIPITATION_SAMPLE_OFFSETS,
     PRECIPITATION_TICKS_PER_SECOND, PrecipitationLayerRecord, PrecipitationMix,
-    PrecipitationParams, PrecipitationSim, RAIN_PARAMS, SNOW_PARAMS, approach_level,
+    PrecipitationParams, PrecipitationSim, RAIN_PARAMS, SNOW_PARAMS, WeatherFog, approach_level,
     average_precipitation, column_heights, particle_mesh, particles_per_layer, pick_rain_splashes,
     precipitation_forward_offset,
 };

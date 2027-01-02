@@ -3,6 +3,7 @@
 mod cues;
 mod echo;
 mod motion;
+mod rain;
 mod request;
 mod route;
 mod start;
@@ -15,6 +16,7 @@ pub use cues::{
 };
 pub use echo::{ACTOR_ECHO_SECONDS, BLOCK_ECHO_SECONDS, EchoLedger, EchoOrigin, EchoSubject};
 pub use motion::{ElytraMotion, LocalCue, LocalMotion, MotionSample};
+pub use rain::{RAIN_SOUND, RainColumn, RainSoundScheduler};
 pub use request::SoundRequest;
 pub use route::{
     SPLASH_EVENT, destroy_block_request, from_actor_route, level_event_request,

@@ -115,7 +115,8 @@ pub(super) fn observe(
                 .weather
                 .as_deref()
                 .map_or(0.0, |weather| weather.current_rain_level);
-            physics.in_water() || riptide::in_rain(stream, position, physics.body_size()[1], rain)
+            physics.in_water()
+                || particle_routing::in_rain(stream, position, physics.body_size()[1], rain)
         });
         gameplay::item_use::selection::riptide_use(player_runtime, stream.authority(), wet, hand)
     };

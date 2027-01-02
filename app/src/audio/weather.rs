@@ -1,13 +1,14 @@
 //! Borrows loaded precipitation columns for the presentation rain scheduler.
 
 use bevy::prelude::{Local, Query, Res, ResMut, Transform, With};
-use client_audio::audio::{AudioEngine, weather::RainSoundScheduler};
+use client_audio::audio::AudioEngine;
 use client_presentation::environment::{WorldClock, weather::WeatherTickFrame};
 use client_presentation::{
     camera::{FlyCamera, ServerCameraView},
     local_player::LocalViewPose,
 };
 use launcher::menu::settings_options::SettingId;
+use sound_routing::RainSoundScheduler;
 
 use session_world::ClientWorld;
 

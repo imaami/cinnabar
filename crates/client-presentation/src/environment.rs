@@ -11,7 +11,6 @@ mod numeric;
 mod profile_lookup;
 pub mod renderer_clock;
 pub mod weather;
-mod weather_fog;
 mod world_clocks;
 
 use numeric::finite_nonnegative;

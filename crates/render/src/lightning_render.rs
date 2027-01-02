@@ -31,7 +31,8 @@ use bevy::{
     },
 };
 
-use render_scene::{BoltRecord, LightningScene, MAX_BOLT_RECORDS};
+use render_model::{BoltRecord, MAX_BOLT_RECORDS};
+use render_scene::LightningScene;
 
 const LIGHTNING_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("c2a4d7e0-91b3-4f6a-8d15-6e0b7f3a9c42");

@@ -2,10 +2,11 @@
 
 use bevy::prelude::Resource;
 use meshing::CameraMedium;
-use render_model::{PRECIPITATION_LEVEL_PER_TICK, approach_level};
-use render_scene::lightning_flash_level;
+use render_model::{
+    PRECIPITATION_LEVEL_PER_TICK, WeatherFog, approach_level, lightning_flash_level,
+};
 
-use super::{WeatherState, weather_fog::WeatherFog};
+use super::WeatherState;
 
 const MAX_FRAME_STEP_SECONDS: f64 = 1.0;
 

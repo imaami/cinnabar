@@ -1,10 +1,16 @@
 //! Lightning bolt geometry and flash envelope. Shape and timing constants are provisional
 //! and need native calibration.
 
+use crate::celestial::lerp;
+
 /// Seconds a strike lights the world.
 pub const LIGHTNING_FLASH_SECONDS: f32 = 0.25;
 /// Height of a bolt above its strike point.
 pub const LIGHTNING_HEIGHT: f32 = 100.0;
+
+/// How far a full flash pulls the sky toward its own colour.
+const FLASH_SKY_PULL: f32 = 0.6;
+const FLASH_COLOUR: [f32; 3] = [0.85, 0.87, 1.0];
 
 const TRUNK_SEGMENTS: usize = 16;
 const BRANCH_SEGMENTS: usize = 5;
@@ -38,20 +44,6 @@ pub struct BoltRecord {
     pub intensity: f32,
 }
 
-/// Bolt ribbons for the render world; rebuilt every frame.
-#[derive(
-    bevy::prelude::Resource,
-    bevy::render::extract_resource::ExtractResource,
-    Clone,
-    Debug,
-    Default,
-    PartialEq,
-)]
-#[extract_app(bevy::render::RenderApp)]
-pub struct LightningScene {
-    pub records: Vec<BoltRecord>,
-}
-
 /// Appends a bright core and a wide faint halo ribbon for each segment.
 pub fn push_bolt_records(segments: &[BoltSegment], intensity: f32, out: &mut Vec<BoltRecord>) {
     for segment in segments {
@@ -76,6 +68,13 @@ pub fn lightning_flash_level(age_seconds: f32) -> f32 {
         return 0.0;
     }
     1.0 - age_seconds / LIGHTNING_FLASH_SECONDS
+}
+
+/// The linear-space `colour` of the sky or the fog while a flash of this `level` lights it.
+#[must_use]
+pub fn lightning_flash_tint(colour: [f32; 3], level: f32) -> [f32; 3] {
+    let pull = level * FLASH_SKY_PULL;
+    std::array::from_fn(|channel| lerp(colour[channel], FLASH_COLOUR[channel], pull))
 }
 
 /// A jagged trunk from the sky to `strike` plus a few shorter branches, fixed by `seed`.

@@ -161,7 +161,7 @@ closes_when = "Clouds and shader packs follow the active fog."
 id = "rendering-positional-weather-fog"
 kind = "defect"
 gate = "P2.7-ATMOSPHERE"
-paths = ["crates/client-presentation/src/environment/weather_fog.rs"]
+paths = ["crates/render-model/src/weather/fog.rs"]
 summary = "Weather fog's mixed-biome rain and snow counters wait for positional temperature."
 closes_when = "Positional temperature feeds the counters in native order."
 
@@ -230,7 +230,7 @@ closes_when = "A matched native capture passes for rain and snow."
 id = "rendering-lightning-presentation"
 kind = "provisional"
 gate = "P2.7-ATMOSPHERE"
-paths = ["crates/render-scene/src/atmosphere.rs", "crates/render-scene/src/lightning.rs", "crates/render/src/lightning.wesl"]
+paths = ["crates/render-model/src/lightning.rs", "crates/particle-routing/src/weather.rs", "crates/render/src/lightning.wesl"]
 summary = "The lightning flash's sky pull and colour, bolt tint and bolt lifetime are uncalibrated."
 closes_when = "Native captures set each value."
 

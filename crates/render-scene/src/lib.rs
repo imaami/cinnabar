@@ -15,7 +15,6 @@ pub mod formats;
 pub mod gpu_times;
 pub mod hand_rig;
 pub mod lighting;
-pub mod lightning;
 pub mod media_screen;
 pub mod mod_scene;
 pub mod model_resources;
@@ -94,11 +93,6 @@ pub use far_terrain::{FarTerrainCapacity, FarTerrainResidency, FarTerrainScene};
 pub use gpu_times::GpuFrameTimes;
 pub use hand_rig::HandRigScene;
 pub use lighting::{WorldFullbright, WorldLighting, WorldPointLight, WorldPointLightSource};
-pub use lightning::{
-    BoltRecord, BoltSegment, LIGHTNING_FLASH_SECONDS, LIGHTNING_HEIGHT, LightningScene,
-    MAX_BOLT_RECORDS, MAX_LIGHTNING_BOLTS, lightning_bolt_segments, lightning_flash_level,
-    push_bolt_records,
-};
 pub use media_screen::{
     MAX_MEDIA_SCREENS, MediaFrame, MediaScreen, MediaScreenScene, media_screen_axes,
 };
@@ -140,7 +134,8 @@ pub use visibility_diagnostics::{
     VisibilityDiagnosticsInput,
 };
 pub use weather::{
-    PrecipitationMixResource, PrecipitationScene, RainSplashQueue, WeatherTextureAssets,
+    LightningScene, PrecipitationMixResource, PrecipitationScene, RainSplashQueue,
+    WeatherTextureAssets,
 };
 
 pub use formats::{SCENE_BGRA_FORMAT, SCENE_COLOR_FORMAT, SCENE_FORMATS, SCENE_HDR_FORMAT};

@@ -2,7 +2,7 @@ use bevy::{
     prelude::{Deref, DerefMut, Resource},
     render::extract_resource::ExtractResource,
 };
-use render_model::{OcclusionGrid, PrecipitationLayerRecord};
+use render_model::{BoltRecord, OcclusionGrid, PrecipitationLayerRecord};
 use std::sync::Arc;
 
 /// Current rain and snow intensities shared by weather presentation systems.
@@ -69,6 +69,13 @@ pub struct PrecipitationScene {
     pub occlusion: Arc<OcclusionGrid>,
     /// Bumped whenever `occlusion` changes, so the GPU copy uploads only then.
     pub occlusion_generation: u64,
+}
+
+/// Bolt ribbons for the render world; rebuilt every frame.
+#[derive(Resource, ExtractResource, Clone, Debug, Default, PartialEq)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct LightningScene {
+    pub records: Vec<BoltRecord>,
 }
 
 /// Main-world queue of splash positions for the particle system to drain each frame.

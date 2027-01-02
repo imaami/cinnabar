@@ -486,7 +486,7 @@ test_support_features = ["test-support"]
 [[crates]]
 name = "particle-routing"
 path = "crates/particle-routing"
-allowed_dependencies = ["actor-animation", "assets", "block-transform", "chunk-pipeline", "client-world", "gameplay", "meshing", "particles", "protocol", "protocol-ids", "render-api", "sim", "simulation-clock", "sound-routing", "test-alloc", "test-time", "world"]
+allowed_dependencies = ["actor-animation", "assets", "block-transform", "chunk-pipeline", "client-world", "gameplay", "meshing", "particles", "protocol", "protocol-ids", "render-api", "render-model", "sim", "simulation-clock", "sound-routing", "test-alloc", "test-time", "world"]
 forbidden_dependencies = ["asset-compiler", "bevy", "wgpu"]
 forbidden_transitive_dependencies = ["app", "cinnabar", "asset-compiler", "client-audio", "client-presentation", "client-session", "render", "bevy", "bevy_*", "wgpu*"]
 
@@ -494,7 +494,7 @@ forbidden_transitive_dependencies = ["app", "cinnabar", "asset-compiler", "clien
 [[crates]]
 name = "sound-routing"
 path = "crates/sound-routing"
-allowed_dependencies = ["actor-animation", "assets", "client-world", "protocol", "sim"]
+allowed_dependencies = ["actor-animation", "assets", "client-world", "protocol", "sim", "world"]
 forbidden_dependencies = ["asset-compiler", "bevy", "rodio", "wgpu"]
 forbidden_transitive_dependencies = ["app", "cinnabar", "asset-compiler", "client-audio", "client-presentation", "client-session", "render", "bevy", "bevy_*", "wgpu*"]
 

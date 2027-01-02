@@ -5,34 +5,35 @@
 //! mixed-biome f32 addition order remains incomplete until positional temperature
 //! is available. No base-temperature classification is substituted here.
 
-use render_model::PRECIPITATION_SAMPLE_OFFSETS;
+use super::PRECIPITATION_SAMPLE_OFFSETS;
 
 const RAIN_SAMPLE_WEIGHT: f32 = 0.5;
 const FOG_COUNTER_WEIGHT: f32 = 0.2;
 const PREVIOUS_FOG_WEIGHT: f32 = 0.99;
 const TARGET_FOG_WEIGHT: f32 = 0.01;
 
+/// How much of its fog the weather has drawn over the world so far.
 #[derive(Debug, Default)]
-pub(super) struct WeatherFog {
+pub struct WeatherFog {
     precipitation_count: usize,
     smoothed: f32,
 }
 
 impl WeatherFog {
     /// Bounds the admitted lattice count, treating unavailable samples as empty.
-    pub(super) fn set_precipitation_count(&mut self, count: Option<usize>) {
+    pub fn set_precipitation_count(&mut self, count: Option<usize>) {
         self.precipitation_count = count.unwrap_or(0).min(PRECIPITATION_SAMPLE_OFFSETS.len());
     }
 
     /// Weather and the player’s weather renderer start with zeroed smoothing state.
-    pub(super) fn reset_session(&mut self) {
+    pub fn reset_session(&mut self) {
         self.smoothed = 0.0;
     }
 
     /// Called once per renderer tick, not once per rendered frame and not
     /// gated by doWeatherCycle. Vanilla's rain update reads rain at alpha
     /// zero (the previous tick), multiplies by .5, then accumulates each cell.
-    pub(super) fn tick(&mut self, previous_rain: f32, dimension: i32) {
+    pub fn tick(&mut self, previous_rain: f32, dimension: i32) {
         // The built-in Overworld admits weather.
         // Custom dimension weather admission is not represented by our protocol.
         let rain = if dimension == 0 && previous_rain.is_finite() {
@@ -49,7 +50,7 @@ impl WeatherFog {
     }
 
     /// Returns the retained fog level only in weather-admitting dimensions.
-    pub(super) fn level(&self, dimension: i32) -> f32 {
+    pub fn level(&self, dimension: i32) -> f32 {
         if dimension == 0 { self.smoothed } else { 0.0 }
     }
 }

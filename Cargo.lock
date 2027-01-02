@@ -7289,6 +7289,7 @@ dependencies = [
  "protocol",
  "protocol-ids",
  "render-api",
+ "render-model",
  "sim",
  "simulation-clock",
  "sound-routing",
@@ -9031,6 +9032,7 @@ dependencies = [
  "protocol",
  "serde_json",
  "sim",
+ "world",
 ]
 
 [[package]]

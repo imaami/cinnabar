@@ -132,6 +132,40 @@ pub fn storm_tint(colour: [f32; 3], rain: f32, thunder: f32) -> [f32; 3] {
     colour
 }
 
+/// The gamma-space sky colour under precipitation fog, which vanilla mixes in before thunder.
+/// Thunder already darkened `shaded` with [`storm_tint`].
+#[must_use]
+pub fn rain_sky_colour(
+    shaded: [f32; 3],
+    angle: f32,
+    rain: f32,
+    fog_weather: f32,
+    thunder: f32,
+) -> [f32; 3] {
+    let fog = unit(fog_weather);
+    if !angle.is_finite() || unit(rain) <= 0.2 || fog <= 0.0 {
+        return shaded;
+    }
+    let grey = 0.5 * day_plateau(angle);
+    // Thunder is a linear gamma-space transform already applied to `shaded`.
+    // Applying it to the target too commutes with the native preceding rain mix.
+    let target = storm_tint([grey; 3], 0.0, thunder);
+    let weight = (fog * 4.0).clamp(0.0, 1.0);
+    std::array::from_fn(|channel| lerp(shaded[channel], target[channel], weight))
+}
+
+/// Vanilla Overworld fog colour; unlike cloud colour, fog uses full cosf.
+#[must_use]
+pub fn fog_multipliers(angle: f32) -> [f32; 3] {
+    let angle = if angle.is_finite() { angle } else { 0.0 };
+    let brightness = ((angle * TAU).cos() * 2.0 + 0.5).clamp(0.0, 1.0);
+    [
+        brightness * 0.94 + 0.06,
+        brightness * 0.94 + 0.06,
+        brightness * 0.91 + 0.09,
+    ]
+}
+
 pub fn srgb_to_linear(value: f32) -> f32 {
     let value = value.clamp(0.0, 1.0);
     if value <= 0.040_45 {
@@ -339,5 +373,26 @@ mod tests {
         let rainy = storm_tint(colour, 1.0, 0.0);
         let stormy = storm_tint(colour, 1.0, 1.0);
         assert!(rainy[2] < colour[2] && stormy[2] < rainy[2]);
+    }
+
+    #[test]
+    fn rain_greys_the_sky_once_it_is_steady_and_has_drawn_some_fog() {
+        let blue = [0.47, 0.65, 1.0];
+        let noon = celestial_angle(6_000.0);
+        assert_eq!(rain_sky_colour(blue, noon, 0.2, 1.0, 0.0), blue);
+        assert_eq!(rain_sky_colour(blue, noon, 1.0, 0.0, 0.0), blue);
+        let hazy = rain_sky_colour(blue, noon, 1.0, 0.125, 0.0);
+        assert!((hazy[2] - 0.75).abs() < 1.0e-6, "halfway to grey: {hazy:?}");
+        assert_eq!(rain_sky_colour(blue, noon, 1.0, 0.25, 0.0), [0.5; 3]);
+        let midnight = celestial_angle(18_000.0);
+        assert_eq!(rain_sky_colour(blue, midnight, 1.0, 1.0, 0.0), [0.0; 3]);
+        let thunder = rain_sky_colour(storm_tint(blue, 0.0, 1.0), noon, 1.0, 1.0, 1.0);
+        assert_eq!(thunder, storm_tint([0.5; 3], 0.0, 1.0));
+    }
+
+    #[test]
+    fn fog_has_a_separate_blue_night_floor() {
+        assert_eq!(fog_multipliers(0.5), [0.06, 0.06, 0.09]);
+        assert_eq!(fog_multipliers(0.0), [1.0; 3]);
     }
 }

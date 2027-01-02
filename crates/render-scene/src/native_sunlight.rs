@@ -1,7 +1,7 @@
 //! Camera-facing colour terms from the classic Bedrock atmosphere callers.
 
 use render_model::celestial;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 
 use bevy::{prelude::Resource, render::extract_resource::ExtractResource};
 
@@ -46,16 +46,8 @@ impl AtmosphereViewInputs {
 
     /// Vanilla sky colour: precipitation fog first, then thunder.
     pub fn sky_colour(self, shaded: [f32; 3], angle: f32, thunder: f32) -> [f32; 3] {
-        let fog = celestial::unit(self.fog_weather_level);
-        if !angle.is_finite() || celestial::unit(self.current_rain_level) <= 0.2 || fog <= 0.0 {
-            return shaded;
-        }
-        let grey = 0.5 * celestial::day_plateau(angle);
-        // Thunder is a linear gamma-space transform already applied to `shaded`.
-        // Applying it to the target too commutes with the native preceding rain mix.
-        let target = celestial::storm_tint([grey; 3], 0.0, thunder);
-        let weight = (fog * 4.0).clamp(0.0, 1.0);
-        std::array::from_fn(|channel| celestial::lerp(shaded[channel], target[channel], weight))
+        let (rain, fog) = (self.current_rain_level, self.fog_weather_level);
+        celestial::rain_sky_colour(shaded, angle, rain, fog, thunder)
     }
 
     pub fn fog_colour(self, shaded: [f32; 3], angle: f32) -> [f32; 3] {
@@ -66,17 +58,6 @@ impl AtmosphereViewInputs {
             (celestial::lerp(shaded[channel], sunrise[channel], weight) - subtract).clamp(0.0, 1.0)
         })
     }
-}
-
-/// Vanilla Overworld fog colour; unlike cloud colour, fog uses full cosf.
-pub fn fog_multipliers(angle: f32) -> [f32; 3] {
-    let angle = if angle.is_finite() { angle } else { 0.0 };
-    let brightness = ((angle * TAU).cos() * 2.0 + 0.5).clamp(0.0, 1.0);
-    [
-        brightness * 0.94 + 0.06,
-        brightness * 0.94 + 0.06,
-        brightness * 0.91 + 0.09,
-    ]
 }
 
 #[cfg(test)]
@@ -114,9 +95,7 @@ mod tests {
     }
 
     #[test]
-    fn fog_has_a_separate_blue_night_floor_and_broad_sunrise_threshold() {
-        assert_eq!(fog_multipliers(0.5), [0.06, 0.06, 0.09]);
-        assert_eq!(fog_multipliers(0.0), [1.0; 3]);
+    fn fog_has_a_broad_sunrise_threshold() {
         let towards = AtmosphereViewInputs {
             forward: [-1.0, 0.0, 0.0],
             ..Default::default()

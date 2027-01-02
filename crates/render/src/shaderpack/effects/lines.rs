@@ -9,8 +9,7 @@ use super::frame::EffectCamera;
 use super::vertices::{FULL_BRIGHT, Mesh, Vertex};
 use crate::shaderpack::uniforms::GL_NEAR;
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
-use render_model::BlockEntityVertex;
-use render_scene::BoltRecord;
+use render_model::{BlockEntityVertex, BoltRecord};
 use std::collections::HashSet;
 
 /// Java's block outline colour (`0x66000000`).

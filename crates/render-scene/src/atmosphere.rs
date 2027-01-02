@@ -1,5 +1,4 @@
-use crate::native_sunlight;
-use render_model::celestial;
+use render_model::{celestial, lightning_flash_tint};
 use std::sync::Arc;
 
 use assets::{FogDistance, FogDistanceMode, FogMedium, ResolvedFog, RuntimeAtmosphereAssets};
@@ -46,9 +45,6 @@ const AIR_FOG_FRACTIONS: [f32; 2] = [0.92, 1.0];
 const WEATHER_FOG_FRACTIONS: [f32; 2] = [0.23, 0.7];
 /// Temperature of the plains biome, used until the camera biome is known.
 const DEFAULT_SKY_TEMPERATURE: f32 = 0.8;
-/// Provisional lightning-flash sky pull; needs native calibration.
-const PROVISIONAL_FLASH_SKY_PULL: f32 = 0.6;
-const PROVISIONAL_FLASH_COLOUR: [f32; 3] = [0.85, 0.87, 1.0];
 /// Provisional vision-effect responses; need native calibration.
 const BLINDNESS_FOG_END: f32 = 5.0;
 const DARKNESS_FOG_END_SCALE: f32 = 0.4;
@@ -381,18 +377,13 @@ impl AtmosphereFrame {
         }
         self.sky_extra.z = flash;
         self.sun_direction_daylight.w = celestial::lerp(self.daylight(), 1.0, flash);
-        let pull = flash * PROVISIONAL_FLASH_SKY_PULL;
         for record in [
             &mut self.sky_zenith_rain,
             &mut self.sky_horizon_thunder,
             &mut self.fog_color_start,
         ] {
-            *record = Vec4::new(
-                celestial::lerp(record.x, PROVISIONAL_FLASH_COLOUR[0], pull),
-                celestial::lerp(record.y, PROVISIONAL_FLASH_COLOUR[1], pull),
-                celestial::lerp(record.z, PROVISIONAL_FLASH_COLOUR[2], pull),
-                record.w,
-            );
+            let [r, g, b] = lightning_flash_tint([record.x, record.y, record.z], flash);
+            *record = Vec4::new(r, g, b, record.w);
         }
         self
     }
@@ -499,7 +490,7 @@ impl AtmosphereFrame {
         };
         let mut gamma = fog.rgb;
         if self.sky_kind() == SkyKind::Overworld {
-            let factors = native_sunlight::fog_multipliers(self.celestial_angle());
+            let factors = celestial::fog_multipliers(self.celestial_angle());
             gamma = std::array::from_fn(|channel| gamma[channel] * factors[channel]);
         }
         let colour = celestial::rgb_to_linear(gamma);
@@ -819,7 +810,7 @@ fn overworld_fog_colour(
     weather: [f32; 3],
     fog_weather_level: f32,
 ) -> [f32; 3] {
-    let factors = native_sunlight::fog_multipliers(angle);
+    let factors = celestial::fog_multipliers(angle);
     let gamma = mix3(air, weather, fog_weather_level);
     celestial::rgb_to_linear(std::array::from_fn(|channel| {
         gamma[channel] * factors[channel]

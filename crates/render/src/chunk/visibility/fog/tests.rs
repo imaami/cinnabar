@@ -4,7 +4,7 @@ use bevy::{
     ecs::system::RunSystemOnce,
     prelude::{Transform, World},
 };
-use render_scene::BoltRecord;
+use render_model::BoltRecord;
 
 use super::*;
 
