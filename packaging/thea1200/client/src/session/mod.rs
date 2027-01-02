@@ -8,6 +8,7 @@ pub mod client;
 pub mod core_process;
 pub mod death;
 mod hand;
+mod hearing;
 pub mod interact;
 mod interact_blocks;
 mod interact_items;

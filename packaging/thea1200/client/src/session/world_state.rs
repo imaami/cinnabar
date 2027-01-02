@@ -1,12 +1,12 @@
 //! Active Bedrock world state: ingress routing, 20 Hz vanilla simulation and interaction ticks.
 
-use crate::audio::SoundEffect;
 use crate::gles::textures::GpuTerrainTextures;
 use crate::mesh_expand::expand_chunk_mesh;
 use crate::session::backdrop::Place;
 use crate::session::death::Death;
 use crate::session::hand;
-use crate::session::interact::{InteractionCue, InteractionState, PackDestroy, TickScene};
+use crate::session::hearing::Hearing;
+use crate::session::interact::{InteractionState, PackDestroy, TickScene};
 use crate::session::items::PlayerItems;
 use crate::session::tick_clock::TickClock;
 use crate::world_renderer::WorldRenderer;
@@ -88,7 +88,7 @@ pub struct ActiveWorld {
     pub walk_bob: f32,
     /// The player's arm as it takes up another item.
     pub arm: EquipAnimation,
-    last_step_bucket: i32,
+    pub hearing: Hearing,
     last_sequence: u64,
     chat_sequence: u64,
 }
@@ -216,7 +216,7 @@ impl ActiveWorld {
             daylight_cycle: true,
             walk_bob: 0.0,
             arm: EquipAnimation::default(),
-            last_step_bucket: 0,
+            hearing: Hearing::default(),
             last_sequence: 0,
             chat_sequence: 0,
         })
@@ -412,7 +412,9 @@ impl ActiveWorld {
                 let immediate = self.items.ui.immediate_respawn();
                 self.death.get_or_insert_with(|| Death::new(immediate));
                 self.interactions.suspend();
+                self.hearing.woes.push("death");
             }
+            CommittedControlEvent::LocalHurt { .. } => self.hearing.woes.push("hurt"),
             CommittedControlEvent::Respawn { .. } if !nonspatial => {
                 self.death = None;
             }
@@ -491,7 +493,6 @@ impl ActiveWorld {
             | CommittedControlEvent::LocalActorMotion { .. }
             | CommittedControlEvent::LocalActorMove { .. }
             | CommittedControlEvent::LocalMovementBoost { .. }
-            | CommittedControlEvent::LocalHurt { .. }
             | CommittedControlEvent::PlayerListChanged { .. }
             | CommittedControlEvent::DimensionChangeAck { .. }
             | CommittedControlEvent::Respawn { .. }
@@ -522,15 +523,14 @@ impl ActiveWorld {
         leaves
     }
 
-    /// Runs one vanilla 20 Hz simulation + interaction tick and returns any new sound cues.
+    /// Runs one vanilla 20 Hz simulation + interaction tick.
     pub fn step_tick(
         &mut self,
         actions: &ActionSnapshot,
         drop_item: Option<bool>,
         menu_open: bool,
         net: &NetworkHandle<usize>,
-    ) -> Result<Vec<SoundEffect>> {
-        let mut sounds = Vec::new();
+    ) -> Result<()> {
         self.sim_time += TICK_DURATION;
         if self.daylight_cycle {
             self.world_time_ticks = self.world_time_ticks.wrapping_add(1);
@@ -678,7 +678,7 @@ impl ActiveWorld {
         );
         self.curr_eye = self.current_eye();
 
-        // Update gentle walking view-bob and soft footsteps.
+        // The view bobs gently along with the player's steps.
         let horiz = Vec3::new(
             self.curr_eye.x - self.prev_eye.x,
             0.0,
@@ -688,11 +688,6 @@ impl ActiveWorld {
         let on_ground = self.physics.state().is_some_and(|s| s.on_ground);
         if on_ground && horiz > 0.02 {
             self.walk_bob += horiz * 1.4;
-            let bucket = (self.walk_bob / std::f32::consts::PI).floor() as i32;
-            if bucket != self.last_step_bucket {
-                self.last_step_bucket = bucket;
-                sounds.push(SoundEffect::Step);
-            }
         }
 
         // 3. Post-movement attack & mining attached to the exact stepped tick.
@@ -765,19 +760,9 @@ impl ActiveWorld {
             }
             interactions.finish(&scene);
         }
-        for cue in self.interactions.take_cues() {
-            sounds.push(match cue {
-                InteractionCue::BlockBreak => SoundEffect::BlockBreak,
-                InteractionCue::BlockPlace => SoundEffect::BlockPlace,
-                InteractionCue::Swing => SoundEffect::Swing,
-                InteractionCue::Bite => SoundEffect::Bite,
-                InteractionCue::Gulp => SoundEffect::Gulp,
-                InteractionCue::Burp => SoundEffect::Burp,
-            });
-        }
         hand::tick(&mut self.arm, &self.items);
         self.stream.advance_actor_interpolation_ticks(1);
-        Ok(sounds)
+        Ok(())
     }
 
     /// What the interactions of one tick work with, beside themselves.

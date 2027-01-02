@@ -2,7 +2,7 @@
 
 use assets::carriers::{self, Carrier};
 
-const READ: [&Carrier; 14] = [
+const READ: [&Carrier; 15] = [
     &carriers::WORLD,
     &carriers::HUD,
     &carriers::ICON,
@@ -12,6 +12,7 @@ const READ: [&Carrier; 14] = [
     &carriers::ATMOSPHERE,
     &carriers::WEATHER,
     &carriers::AUDIO_BANK,
+    &carriers::AUDIO,
     &carriers::UI,
     &carriers::LANG,
     &carriers::EQUIPMENT,

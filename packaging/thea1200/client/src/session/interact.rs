@@ -5,6 +5,7 @@ use super::{interact_blocks, interact_items};
 use actor_animation::LocalSwingProgress;
 use anyhow::Result;
 use assets::compiled::block_destroy::{BlockDestroyFacts, builtin_destroy_facts};
+use assets::item_use::ItemConsumption;
 use chunk_pipeline::WorldStream;
 use client_session::NetworkHandle;
 use client_world::WorldAuthority;
@@ -14,8 +15,8 @@ use gameplay::{
     item_use::ItemUseRuntime,
     melee::{
         AttackEffects, AttackFrame, Crosshair, HeldBreakFrame, MeleeRuntime, PressContext,
-        SwingTracker, TargetRange, admit_attack_frame, classify_block_hit, pick_actor,
-        press_admission, swing_duration, trim_actor_pick,
+        SwingTracker, TargetRange, admit_attack_frame, attack_event, classify_block_hit,
+        pick_actor, press_admission, swing_duration, trim_actor_pick,
     },
     mining::{
         FrozenMiningFrame, FrozenMiningRay, FrozenMiningSelection, creative_reach,
@@ -26,7 +27,7 @@ use gameplay::{
         PhysicsCollisionRegistries,
     },
     survival_mining::{
-        BlockBreakingAuthority, DestroyTarget, SurvivalMiningRuntime, mining_active,
+        BlockBreakCue, BlockBreakingAuthority, DestroyTarget, SurvivalMiningRuntime, mining_active,
         target::{DestroyCatalog, DestroyContext, DestroyObservation, DiggerQuery},
     },
 };
@@ -38,15 +39,15 @@ use semantic_input::{Action, ActionSnapshot};
 use sim::{Aabb, BlockHit, PaletteWorld, Vec3};
 use std::time::Duration;
 
-/// Audio cues emitted by local interactions so SDL2 audio responds immediately.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// What the player did that sounds at once, before the server knows of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InteractionCue {
-    BlockBreak,
-    BlockPlace,
-    Swing,
-    Bite,
-    Gulp,
-    Burp,
+    /// Broke the block with this number.
+    Break { position: [i32; 3], block: u32 },
+    /// Struck someone, which sounds like this event of a player.
+    Strike(&'static str),
+    /// Took a bite or a gulp.
+    Consume(ItemConsumption),
 }
 
 /// One tick's view ray and ticked feet position used for reach trimming.
@@ -370,10 +371,6 @@ impl InteractionState {
             _ => {}
         }
 
-        if attack.is_some() {
-            self.cues.push(InteractionCue::Swing);
-        }
-
         let authority = Self::breaking_authority(scene);
         let now_millis = scene.now_millis();
         let local_runtime_id = scene.world().local_player_runtime_id();
@@ -407,9 +404,10 @@ impl InteractionState {
         if !admitted.mining.is_empty() {
             admitted.mining.settle_inventory(inventory.ledger_mut());
         }
-        let break_cues = self.mining.take_break_cues();
-        if !break_cues.is_empty() || !broken.is_empty() {
-            self.cues.push(InteractionCue::BlockBreak);
+        if let Some(hit) = admitted.actor_attack {
+            let target = scene.world().actor(hit.runtime_id);
+            let event = attack_event(Some(scene.physics), effects.melee_effects(), target);
+            self.cues.push(InteractionCue::Strike(event));
         }
         let air = scene.stream.air_block_id();
         for position in broken {
@@ -425,7 +423,20 @@ impl InteractionState {
 
     /// Keeps the tick's swing for drawing and its view for the presses of the next tick.
     pub fn finish(&mut self, scene: &TickScene<'_>) {
-        interact_items::hear_meal(self, scene);
+        let breaks = self.mining.take_break_cues();
+        self.cues.extend(breaks.into_iter().map(
+            |BlockBreakCue::Break {
+                 position,
+                 block_runtime_id,
+             }| InteractionCue::Break {
+                position,
+                block: block_runtime_id as u32,
+            },
+        ));
+        if let Some(step) = self.item_use.take_consume_step() {
+            let item = scene.world().item_use_profile(step.network_id);
+            self.cues.push(InteractionCue::Consume(item.consumption));
+        }
         self.swing = self
             .swings
             .published_progress(scene.ticker.completed_tick());
@@ -510,7 +521,6 @@ impl InteractionState {
             },
         );
         if let Some(position) = broken {
-            self.cues.push(InteractionCue::BlockBreak);
             let air = scene.stream.air_block_id();
             scene.predict_block(position, 0, air)?;
         }

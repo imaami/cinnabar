@@ -8,7 +8,7 @@ use client_world::{ConsumeStep, WorldAuthority};
 use sim::PaletteWorld;
 use sound_routing::{
     ACTOR_ECHO_SECONDS, BLOCK_ECHO_SECONDS, EchoOrigin, EchoSubject, HIT_INTERVAL, SoundRequest,
-    attack_request, block_request, consume_request, fishing_bite_request, predicts_bites,
+    block_request, consume_request, fishing_bite_request, player_request, predicts_bites,
     status_sound,
 };
 
@@ -223,7 +223,7 @@ pub fn drive_attack_cues(
     let requests: Vec<SoundRequest> = match engine.bank() {
         Some(bank) if !silent => cues
             .read()
-            .filter_map(|cue| attack_request(bank.tables(), cue.event, position.into()))
+            .filter_map(|cue| player_request(bank.tables(), cue.event, position.into()))
             .collect(),
         _ => {
             cues.clear();

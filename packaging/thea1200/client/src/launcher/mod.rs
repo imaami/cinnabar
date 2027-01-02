@@ -3,7 +3,7 @@
 mod draw;
 mod state;
 
-use crate::audio::{SoundEffect, SoundMixer};
+use crate::audio::SoundMixer;
 use crate::cli::LocalWorldOptions;
 use crate::gles::sky::{Backdrop, SkyArtwork, SkyRenderer};
 use crate::gles::terrain::TerrainPipeline;
@@ -34,11 +34,11 @@ pub fn run_launcher(
     assets_dir: Option<&Path>,
     server_override: Option<&Path>,
     initial_notice: Option<String>,
+    audio: &mut SoundMixer,
 ) -> Result<LauncherChoice> {
     let mut sky =
         SkyRenderer::new(gl, &SkyArtwork::load(assets_dir)).map_err(anyhow::Error::msg)?;
     let mut ui = Ui2dRenderer::new(gl).map_err(anyhow::Error::msg)?;
-    let mut audio = SoundMixer::load(assets_dir);
     let mut input = InputHost::default();
     let mut events = Vec::new();
     let mut launcher = LauncherState::new(default_worlds_root(), initial_notice);
@@ -53,9 +53,10 @@ pub fn run_launcher(
         }
         match launcher.handle_events(&input.menu_events, window.size) {
             StepAction::None => {}
-            StepAction::ClickSound => audio.play(SoundEffect::UiClick, 0.8),
+            StepAction::ClickSound => audio.click(),
             StepAction::Launch(entry) => {
-                audio.play(SoundEffect::UiClick, 0.9);
+                audio.click();
+                audio.pump(window, Instant::now());
                 let detail = format!("LOADING {}", entry.name.to_ascii_uppercase());
                 pipeline.clear_frame(gl, window.size, [0.10, 0.14, 0.18]);
                 ui.begin(gl, window.size);
@@ -106,7 +107,7 @@ pub fn run_launcher(
             input.mouse_pointer_visible,
         );
         ui.end(gl);
-        audio.pump(window);
+        audio.pump(window, Instant::now());
         window.swap();
     };
 

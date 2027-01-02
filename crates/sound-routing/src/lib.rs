@@ -9,8 +9,8 @@ mod start;
 mod water;
 
 pub use cues::{
-    HIT_INTERVAL, StatusSound, attack_request, block_request, consume_event, consume_request,
-    drop_request, fishing_bite_request, motion_request, predicts_bites, status_sound,
+    HIT_INTERVAL, StatusSound, block_request, consume_event, consume_request, drop_request,
+    fishing_bite_request, motion_request, player_request, predicts_bites, status_sound,
     submersion_request,
 };
 pub use echo::{ACTOR_ECHO_SECONDS, BLOCK_ECHO_SECONDS, EchoLedger, EchoOrigin, EchoSubject};

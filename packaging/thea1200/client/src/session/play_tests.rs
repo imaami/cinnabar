@@ -1,11 +1,13 @@
 //! Plays whole ticks of a world over a network whose packets the test reads.
 
+mod sound_tests;
+
 use super::backdrop::Place;
 use super::objects::HandView;
 use super::test_world::{PLAYER, air_column, block_change, receive, sleep, wire_id};
 use super::world_state::{ActiveWorld, BootstrapParams};
 use super::{hand, item_facts};
-use crate::audio::SoundEffect;
+use crate::audio::SoundOrder;
 use crate::input::{InputHost, MenuEvent};
 use crate::screens::tests::local_assets;
 use assets::equipment::CompiledItemUseOverlay;
@@ -61,8 +63,11 @@ struct Play {
     actions: ActionSnapshot,
     registry: ItemRegistryEvent,
     inventory_events: u64,
-    /// What the last ticks sounded like.
-    sounds: Vec<SoundEffect>,
+    /// Whether the next tick drops one item or the whole stack.
+    drop_item: Option<bool>,
+    ticks_per_frame: u32,
+    /// The names of all sounds that were not checked yet.
+    sounds: Vec<Arc<str>>,
 }
 
 impl Play {
@@ -118,6 +123,8 @@ impl Play {
             actions: InputHost::default().sample(0.05).0,
             registry,
             inventory_events: 0,
+            drop_item: None,
+            ticks_per_frame: 1,
             sounds: Vec::new(),
         };
         play.receive(air_column(&play.world.stream));
@@ -300,9 +307,11 @@ impl Play {
 
     /// Runs `ticks`, whose input the server acknowledges, and returns what was sent.
     fn tick(&mut self, ticks: u32) -> Vec<Sent> {
-        self.sounds.clear();
-        for _ in 0..ticks {
+        for tick in 1..=ticks {
             self.step();
+            if tick % self.ticks_per_frame == 0 {
+                self.hear();
+            }
         }
         self.sent.drain().iter().filter_map(Sent::read).collect()
     }
@@ -310,11 +319,10 @@ impl Play {
     fn step(&mut self) {
         let sequence = self.actions.frame_sequence.get() + 1;
         self.actions.frame_sequence = InputSequence::new(sequence);
-        let sounds = self
-            .world
-            .step_tick(&self.actions, None, false, &self.net)
+        let drop_item = self.drop_item.take();
+        self.world
+            .step_tick(&self.actions, drop_item, false, &self.net)
             .unwrap();
-        self.sounds.extend(sounds);
         for phase in &mut self.actions.phases {
             phase.pressed = false;
             phase.released = false;
@@ -332,6 +340,23 @@ impl Play {
                 ..identity
             })
         });
+    }
+
+    /// Adds what the player hears by now.
+    fn hear(&mut self) {
+        for order in self.world.hear(&sound_tests::TABLES, 0.0) {
+            let SoundOrder::Start(request) = order else {
+                panic!("{order:?}");
+            };
+            self.sounds.push(request.name);
+        }
+    }
+
+    /// Holds the key that walks ahead, or lets go of it.
+    fn walk(&mut self, ahead: bool) {
+        let movement = [0.0, f32::from(u8::from(ahead))];
+        self.actions.movement = movement;
+        self.actions.raw_movement = movement;
     }
 
     /// Presses a button for a single tick.
@@ -439,13 +464,7 @@ fn a_hungry_player_eats_while_the_button_is_down() {
     assert!(play.is_using());
     assert_eq!(play.tick(MEAL - 2), []);
     // The server takes the bread at the second use, which ends the meal.
-    assert!(play.sounds.len() > 2, "{:?}", play.sounds);
-    assert!(play.sounds.iter().all(|&sound| sound == SoundEffect::Bite));
     assert_eq!(play.tick(3), [Sent::UseInAir]);
-    assert!(
-        play.sounds
-            .ends_with(&[SoundEffect::Bite, SoundEffect::Burp])
-    );
 }
 
 #[test]

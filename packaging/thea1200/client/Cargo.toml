@@ -34,6 +34,7 @@ launcher = { path = "../../../crates/launcher" }
 libloading = "0.8"
 meshing = { path = "../../../crates/meshing" }
 oreui = { path = "../../../crates/oreui" }
+pack-json = { path = "../../../crates/pack-json" }
 pack-runtime = { path = "../../../crates/pack-runtime" }
 player-state = { path = "../../../crates/player-state" }
 protocol = { path = "../../../crates/protocol" }
@@ -45,6 +46,7 @@ semantic-input = { path = "../../../crates/input" }
 sim = { path = "../../../crates/sim" }
 serde_json = "1"
 simulation-clock = { path = "../../../crates/simulation-clock" }
+sound-routing = { path = "../../../crates/sound-routing" }
 tempfile = "3"
 tokio.workspace = true
 ui = { path = "../../../crates/ui" }

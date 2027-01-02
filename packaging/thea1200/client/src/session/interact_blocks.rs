@@ -1,6 +1,6 @@
 //! Block placement, interactive block toggling and actor right-click use.
 
-use super::interact::{AimTarget, InteractionCue, InteractionState, TickScene};
+use super::interact::{AimTarget, InteractionState, TickScene};
 use anyhow::{Result, bail};
 use gameplay::{
     block_use::{
@@ -362,9 +362,6 @@ fn click_block(
         let attempted = std::mem::replace(&mut state.swings, before);
         state.swings.defer_unadmitted_attempt(&attempted);
         return Ok(());
-    }
-    if plan.outcome == LocalUse::Place {
-        state.cues.push(InteractionCue::BlockPlace);
     }
     if plan.server_decides {
         state.blocks.leave_press_to_server();

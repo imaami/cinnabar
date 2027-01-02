@@ -1,7 +1,6 @@
 //! Using the held item in the air: eating, drinking, throwing, shooting and putting on armor.
 
-use super::interact::{Aim, AimTarget, InteractionCue, InteractionState, TickScene};
-use assets::item_use::ItemConsumption;
+use super::interact::{Aim, AimTarget, InteractionState, TickScene};
 use gameplay::{
     block_use::block_takes_use_press,
     item_use::{
@@ -91,20 +90,6 @@ fn publish_using(state: &mut InteractionState, scene: &mut TickScene<'_>) {
     if let Some(using) = state.item_use.take_local_using_item() {
         scene.physics.write_local_using_item(using);
     }
-}
-
-/// Adds the sound of a bite or gulp that was due in this tick.
-pub(super) fn hear_meal(state: &mut InteractionState, scene: &TickScene<'_>) {
-    let Some(step) = state.item_use.take_consume_step() else {
-        return;
-    };
-    let cues = match scene.world().item_use_profile(step.network_id).consumption {
-        ItemConsumption::Eat if step.finishes => &[InteractionCue::Bite, InteractionCue::Burp][..],
-        ItemConsumption::Eat => &[InteractionCue::Bite],
-        ItemConsumption::Drink | ItemConsumption::Honey => &[InteractionCue::Gulp],
-        ItemConsumption::Unresolved | ItemConsumption::None => &[],
-    };
-    state.cues.extend(cues);
 }
 
 fn admit_use(state: &mut InteractionState, scene: &mut TickScene<'_>, held: bool) {

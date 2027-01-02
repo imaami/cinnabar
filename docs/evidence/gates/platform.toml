@@ -75,6 +75,13 @@ summary = "cinnabar-thea1200 does not know when it rains, so a riptide trident w
 closes_when = "cinnabar-thea1200 follows the weather and a riptide trident also works in rain."
 
 [[gap]]
+id = "platform-thea1200-sounds"
+kind = "defect"
+paths = ["packaging/thea1200/client/src/audio/mod.rs", "packaging/thea1200/client/src/session/hearing.rs"]
+summary = "cinnabar-thea1200 plays no music, records, weather, moods of caves, sounds of server packs, or sounds that go on, such as the hum under water and the wind of elytra."
+closes_when = "cinnabar-thea1200 plays everything that the desktop client plays."
+
+[[gap]]
 id = "platform-browser-client"
 kind = "defect"
 paths = ["crates/session-scope", "web/client"]

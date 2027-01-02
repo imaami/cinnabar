@@ -68,8 +68,8 @@ fn motion_position(cue: LocalCue, sample: &MotionSample) -> [f32; 3] {
     position.map(|axis| axis as f32)
 }
 
-/// The player's sound for an attack `event`, such as `attack.strong`, at `position`.
-pub fn attack_request(
+/// What the player at `position` sounds like at an `event`, such as `attack.strong` or `hurt`.
+pub fn player_request(
     tables: &SoundEventTables,
     event: &str,
     position: [f32; 3],
@@ -114,8 +114,7 @@ pub fn consume_request(
     consumption: ItemConsumption,
     position: [f32; 3],
 ) -> Option<SoundRequest> {
-    let route = tables.entity(PLAYER, consume_event(consumption)?, None)?;
-    Some(SoundRequest::from(route).at(position))
+    player_request(tables, consume_event(consumption)?, position)
 }
 
 /// An actor's cry, and how to tell the server's copy of it.
@@ -476,10 +475,10 @@ mod tests {
                     "attack.strong": "game.player.attack.strong"}}}}}),
             &serde_json::json!({}),
         );
-        let request = attack_request(&tables, "attack.critical", [1.0, 65.62, 1.0]).unwrap();
+        let request = player_request(&tables, "attack.critical", [1.0, 65.62, 1.0]).unwrap();
         assert_eq!(&*request.name, "game.player.attack.critical");
         assert_eq!(request.position, Some([1.0, 65.62, 1.0]));
-        assert!(attack_request(&tables, "attack.nodamage", [0.0; 3]).is_none());
+        assert!(player_request(&tables, "attack.nodamage", [0.0; 3]).is_none());
     }
 
     #[test]

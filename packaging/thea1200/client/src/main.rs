@@ -29,6 +29,7 @@ mod worlds;
 
 use anyhow::{Context, Result};
 use assets::RuntimeAssets;
+use audio::SoundMixer;
 use cli::{ClientArgs, ParseOutcome, RunMode, RunTarget};
 use gles::terrain::TerrainPipeline;
 use gles::textures::GpuTerrainTextures;
@@ -123,6 +124,7 @@ fn run(args: ClientArgs) -> Result<()> {
         DESKTOP_VBO_BUDGET_BYTES
     };
     let mut renderer = WorldRenderer::new(vbo_budget);
+    let mut audio = SoundMixer::load(assets_dir.as_deref());
 
     let outcome = match args.target {
         RunTarget::Offline => {
@@ -158,6 +160,7 @@ fn run(args: ClientArgs) -> Result<()> {
                     assets_dir.as_deref(),
                     server_bin.as_deref(),
                     launcher_notice.take(),
+                    &mut audio,
                 )? {
                     LauncherChoice::Quit => break Ok(()),
                     LauncherChoice::Play(opts) => {
@@ -174,11 +177,13 @@ fn run(args: ClientArgs) -> Result<()> {
                             args.render_distance,
                             assets_dir.clone(),
                             false,
+                            &mut audio,
                         ) {
                             eprintln!("session ended with error: {err:#}");
                             launcher_notice = Some(format!("WORLD FAILED: {err:#}"));
                         }
                         renderer.clear(&gl);
+                        audio.leave_world();
                     }
                 }
             }
@@ -196,6 +201,7 @@ fn run(args: ClientArgs) -> Result<()> {
             args.render_distance,
             assets_dir,
             args.mode == RunMode::Smoke,
+            &mut audio,
         ),
         RunTarget::Address(address) => {
             let core = OwnedCore::spawn_for_address(
@@ -220,6 +226,7 @@ fn run(args: ClientArgs) -> Result<()> {
                     smoke: args.mode == RunMode::Smoke,
                     local: None,
                 },
+                &mut audio,
             )
         }
         RunTarget::SocketDir(dir) => run_live(
@@ -238,6 +245,7 @@ fn run(args: ClientArgs) -> Result<()> {
                 smoke: args.mode == RunMode::Smoke,
                 local: None,
             },
+            &mut audio,
         ),
     };
 

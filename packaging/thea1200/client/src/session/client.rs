@@ -1,6 +1,6 @@
 //! Live Bedrock session loop: sky, terrain, entities, held block, HUD, menus, and SDL2 audio.
 
-use crate::audio::{SoundEffect, SoundMixer};
+use crate::audio::SoundMixer;
 use crate::cli::{LocalGameMode, LocalWorldOptions};
 use crate::gles::WorldView;
 use crate::gles::screens::ScreenPainter;
@@ -16,6 +16,7 @@ use crate::screens::{self, Devices, Screens};
 use crate::sdl::Window;
 use crate::session::artwork::{self, Artwork};
 use crate::session::core_process::{CoreConnection, OwnedCore};
+use crate::session::hearing::Hearing;
 use crate::session::items::PlayerItems;
 use crate::session::lighting::{EyeBrightness, WorldLight};
 use crate::session::local_server::OwnedLocalServer;
@@ -23,7 +24,7 @@ use crate::session::objects::Objects;
 use crate::session::painter::{Moment, Terrain, WorldPainter};
 use crate::session::tick_input::TickInput;
 use crate::session::world_state::{ActiveWorld, BootstrapParams};
-use crate::session::{apply_look_delta, backdrop, camera_view_proj, item_facts};
+use crate::session::{apply_look_delta, backdrop, camera_from_world, camera_view_proj, item_facts};
 use crate::skin;
 use crate::world_renderer::WorldRenderer;
 use crate::worlds::{WorldEntry, device_profile_file, open_world, save_world};
@@ -36,6 +37,7 @@ use meshing::CameraMedium;
 use protocol::{ClientRandomId, LoginSettings, PlayerInputMode};
 use protocol_ids::Effect;
 use simulation_clock::identity::SessionGeneration;
+use sound_routing::{Listener, SoundRequest};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -94,6 +96,7 @@ pub fn run_local_world(
     render_distance: u8,
     assets_dir: Option<PathBuf>,
     smoke: bool,
+    audio: &mut SoundMixer,
 ) -> Result<()> {
     let saved = open_world(opts);
     let server = OwnedLocalServer::spawn(opts.server.as_deref(), &saved, render_distance)?;
@@ -121,6 +124,7 @@ pub fn run_local_world(
             smoke,
             local: Some(LocalWorld { server, saved }),
         },
+        audio,
     )
 }
 
@@ -135,12 +139,12 @@ pub fn run_live(
     runtime_assets: Arc<RuntimeAssets>,
     core: CoreConnection,
     mut config: LiveSessionConfig,
+    audio: &mut SoundMixer,
 ) -> Result<()> {
     let sky_artwork = SkyArtwork::load(config.assets_dir.as_deref());
     let mut ui_renderer = Ui2dRenderer::new(gl).map_err(anyhow::Error::msg)?;
     let mut screen_painter = ScreenPainter::new(gl).map_err(anyhow::Error::msg)?;
     let mut hud_assets = HudAssets::load(gl, &ui_renderer, config.assets_dir.as_deref());
-    let mut audio = SoundMixer::load(config.assets_dir.as_deref());
     let player_skin = skin::load(config.assets_dir.as_deref());
     let assets_dir = config.assets_dir.as_deref();
     let item_facts = assets_dir.and_then(item_facts::load);
@@ -224,7 +228,6 @@ pub fn run_live(
     let started = Instant::now();
     let mut last_frame = started;
     let mut show_debug = false;
-    let mut was_underwater = false;
     let mut shown_light = None;
     let mut eye_brightness = EyeBrightness::default();
     let mut smoothed_fps = 50.0f32;
@@ -257,7 +260,7 @@ pub fn run_live(
             let mut toggle_inventory = false;
             if input.toggle_pause_requested && !config.smoke {
                 menu.toggle_pause();
-                audio.play(SoundEffect::UiClick, 0.8);
+                audio.click();
                 set_paused(config.local.as_mut(), world.as_mut(), menu.is_open());
             } else if input.toggle_inventory_requested && !config.smoke {
                 if menu.is_open() {
@@ -282,7 +285,7 @@ pub fn run_live(
             };
             let pointer = input.mouse_pointer_visible.then_some(input.mouse_pos);
             if let Some(cmd) = menu.update(&input.menu_events, pointer, window.size, view) {
-                audio.play(SoundEffect::UiClick, 0.85);
+                audio.click();
                 match cmd {
                     MenuCommand::Resume => {
                         set_paused(config.local.as_mut(), world.as_mut(), false);
@@ -336,7 +339,7 @@ pub fn run_live(
                 && let Some(chosen) =
                     death.drive(&input.menu_events, pointer, |at| screens.menu_button_at(at))
             {
-                audio.play(SoundEffect::UiClick, 0.85);
+                audio.click();
                 if chosen == MenuAction::OpenDeathGameMenu {
                     menu.toggle_pause();
                     set_paused(config.local.as_mut(), world.as_mut(), true);
@@ -485,8 +488,8 @@ pub fn run_live(
                     }
                     _ => {}
                 }
-                for (name, volume, _) in client_ui::sound_requests::take_sounds() {
-                    audio.play_named(&name, volume);
+                for (name, volume, pitch) in client_ui::sound_requests::take_sounds() {
+                    audio.start(&SoundRequest::new(name).scaled(volume, pitch));
                 }
                 active.interactions.advance_visuals(dt);
                 active.stream.advance_block_cracks(dt);
@@ -509,6 +512,8 @@ pub fn run_live(
                 for control in active.stream.take_committed_controls() {
                     if active.apply_control(control, &network) {
                         renderer.clear(gl);
+                        audio.leave_world();
+                        active.hearing = Hearing::default();
                     }
                 }
                 for ui_event in active.stream.take_committed_ui() {
@@ -526,12 +531,7 @@ pub fn run_live(
                 {
                     death.respawn();
                 }
-                for audio_ev in active.stream.take_committed_audio() {
-                    audio.play_server_event(&audio_ev.event);
-                }
-                let _ = active.stream.take_committed_particles();
                 let _ = active.stream.take_committed_camera();
-                let _ = active.stream.take_actor_status_notices();
                 let _ = active.stream.take_actor_clip_effects();
                 let _ = active.stream.take_equipment_notices();
                 let _ = active.stream.take_local_server_swings();
@@ -550,15 +550,7 @@ pub fn run_live(
                 }
                 for _ in 0..active.clock.take_due(Instant::now()) {
                     let (actions, drop_item) = presses.take(&actions);
-                    let cues = active.step_tick(&actions, drop_item, occupied, &network)?;
-                    for cue in cues {
-                        let vol = match cue {
-                            SoundEffect::Step => 0.35,
-                            SoundEffect::Swing => 0.30,
-                            _ => 0.75,
-                        };
-                        audio.play(cue, vol);
-                    }
+                    active.step_tick(&actions, drop_item, occupied, &network)?;
                 }
                 network.flush_frame();
 
@@ -584,10 +576,14 @@ pub fn run_live(
                 let place = active.place(camera_pos, brightness);
                 backdrop = backdrop::behind(&place, sky_artwork.atmosphere.as_ref(), view_blocks);
                 underwater = place.medium == CameraMedium::Water;
-                if underwater && !was_underwater {
-                    audio.play(SoundEffect::Splash, 0.7);
+                audio.listener = Listener {
+                    position: camera_pos.to_array(),
+                    right: camera_from_world(rotation).row(0).to_array(),
+                };
+                let roll = audio.roll();
+                for order in active.hear(&audio.tables(), roll) {
+                    audio.follow(&order);
                 }
-                was_underwater = underwater;
 
                 let input_mode = match actions.input_mode {
                     semantic_input::InputMode::GamePad => PlayerInputMode::GamePad,
@@ -735,7 +731,7 @@ pub fn run_live(
                 ui_renderer.end(gl);
             }
 
-            audio.pump(window);
+            audio.pump(window, now);
 
             if config.smoke && draws > 0 {
                 let pixel = pipeline
