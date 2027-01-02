@@ -28,9 +28,9 @@ closes_when = "A physical THEA1200 plays a local world and joins a remote Bedroc
 [[gap]]
 id = "platform-thea1200-block-entities"
 kind = "defect"
-paths = ["packaging/thea1200/client/src/session/block_entities.rs"]
-summary = "cinnabar-thea1200 draws no beacon beams, no plants in flower pots, and no items in item frames or on campfires."
-closes_when = "cinnabar-thea1200 draws the same parts of these blocks as the desktop client."
+paths = ["packaging/thea1200/client/src/session/block_entities.rs", "packaging/thea1200/client/src/session/objects/items.rs"]
+summary = "cinnabar-thea1200 draws no maps in item frames, and shows shields and trimmed armor there as their plain pictures."
+closes_when = "cinnabar-thea1200 draws everything that item frames hold like the desktop client."
 
 [[gap]]
 id = "platform-thea1200-objects"

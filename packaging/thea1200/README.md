@@ -144,8 +144,9 @@ into `assets/` beside `run.sh`:
 - `vanilla-v2259.mcbea` (block/terrain textures)
 - `vanilla-v1.mcbehud` (HUD hearts, hunger, armor, hotbar)
 - `vanilla-v1.mcbeico` (item & block icons)
-- `vanilla-v1.mcbeben` and `vanilla-v1.mcbeent` (chests, beds, signs, banners and heads in the world,
-  which are invisible without them, and which items look like blocks in the hand)
+- `vanilla-v1.mcbeben` and `vanilla-v1.mcbeent` (chests, beds, signs, banners, heads, End portals,
+  beacon beams and what item frames and campfires hold, all invisible without them, and which items
+  look like blocks in the hand)
 - `vanilla-v1.mcbeact` (arrows, firework rockets, End crystals, wind charges and experience orbs)
 - `vanilla-v1.mcbeatm` (sun, moon, clouds and the colors of fog, without which the Nether is black)
 - `vanilla-v1.mcbewth` (the sky of the End)

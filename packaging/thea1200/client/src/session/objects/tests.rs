@@ -2,23 +2,29 @@
 
 use super::draws::FLASH;
 use super::*;
-use crate::gles::objects::Draw;
+use crate::gles::objects::{Draw, Light};
 use crate::loader::Loader;
 use crate::model::Model;
 use crate::screens::tests::{icons, local_assets};
 use crate::session::artwork;
 use crate::session::test_world::{PLAYER, TestWorld, wire_id};
 use assets::{IconEntry, IconSprite, RuntimeIconCatalog, encode_icon_catalog};
+use block_entity_presentation::describe::{HeldItem, PlantBlock};
+use block_entity_presentation::placed_items::{cooking, framed, potted};
 use protocol::{
     ActorEvent, ActorMetadata, ActorMetadataValue, ActorSpawnEvent, ItemRegistryEntry,
     ItemRegistryEvent, NetworkItemStack, WorldEvent,
 };
 use protocol_ids::ActorDataKey;
+use render_model::{ItemFrameModel, StaticItemPlacement};
 use std::sync::Arc;
 use test_time::eventually;
 
 const EYE: [f32; 3] = [8.5, 8.0, 8.5];
 const AHEAD: [f32; 3] = [8.5, 8.0, 10.5];
+/// Where a frame hangs, and the side that it shows its item to.
+const FRAME: [i32; 3] = [8, 8, 11];
+const NORTH: u8 = 2;
 const POTION: &str = "minecraft:potion";
 const SPLASH_POTION: &str = "minecraft:splash_potion";
 const SWIFTNESS: u32 = 14;
@@ -148,8 +154,34 @@ impl Scene {
     /// What a frame draws, and the simple figures in it.
     fn frame(&mut self) -> (Vec<Draw>, usize) {
         let around = around(&self.world, &self.assets);
-        let draws = self.objects.frame(&around).to_vec();
+        let draws = self.objects.frame(&around, &[]).to_vec();
         (draws, figures(&around).count())
+    }
+
+    /// How an item that lies on a block shows, if it does.
+    fn on_block(&mut self, item: StaticItemPlacement) -> Option<Draw> {
+        let around = around(&self.world, &self.assets);
+        let draws = self.objects.frame(&around, &[item]);
+        assert!(draws.len() < 2, "{draws:?}");
+        draws.first().cloned()
+    }
+
+    /// How `identifier` shows in a frame that hangs on a wall ahead.
+    fn framed(&mut self, identifier: &str, metadata: u32, glow: bool) -> Option<Draw> {
+        let frame = ItemFrameModel {
+            glow,
+            outward: NORTH,
+            full_face: false,
+            map: None,
+        };
+        let item = framed(
+            &contents(identifier, metadata),
+            FRAME,
+            &frame,
+            0.0,
+            &self.world.stream,
+        );
+        self.on_block(item.expect("no map"))
     }
 
     /// The only thing that a frame draws.
@@ -177,6 +209,25 @@ impl Scene {
         let hand = HandView { item, pose, sway };
         self.objects.hand(&around, &hand)
     }
+}
+
+/// An item as the record of a block keeps it.
+fn contents(identifier: &str, metadata: u32) -> HeldItem {
+    HeldItem {
+        identifier: identifier.into(),
+        metadata,
+        shield_pattern: None,
+        trim: None,
+    }
+}
+
+/// The corners of the box that `draw` fills, seen from the eye.
+fn corners(draw: &Draw) -> [Vec3; 2] {
+    let positions = draw.model.vertices.iter().map(|vertex| vertex.position);
+    let points = positions.map(|position| draw.pose.transform_point3(position.into()));
+    points.fold([Vec3::MAX, Vec3::MIN], |[low, high], point| {
+        [low.min(point), high.max(point)]
+    })
 }
 
 fn around<'a>(world: &'a TestWorld, assets: &'a RuntimeAssets) -> Around<'a> {
@@ -304,6 +355,108 @@ fn a_large_stack_is_a_pile_of_one_model() {
     // A new model every frame would have to travel to the GPU every frame.
     let (next, _) = scene.frame();
     assert!(Arc::ptr_eq(&pile[0].model, &next[0].model));
+}
+
+#[test]
+fn a_framed_item_hangs_in_front_of_the_wall_and_turns_its_picture_to_the_room() {
+    let mut scene = Scene::new(colors(&[
+        (POTION, SWIFTNESS, BLUE),
+        (POTION, STRENGTH, RED),
+    ]));
+    for (kind, color) in [(SWIFTNESS, BLUE), (STRENGTH, RED)] {
+        let draw = scene.framed(POTION, kind, false).expect("a picture");
+        assert_eq!(draw.model.pictures, color.repeat(4));
+        let [low, high] = corners(&draw).map(|corner| corner + Vec3::from_array(EYE));
+        let (middle, size) = ((low + high) / 2.0, high - low);
+        let wall = Vec3::new(8.5, 8.5, FRAME[2] as f32 + 1.0);
+        assert!(
+            (middle - wall)
+                .abs()
+                .cmple(Vec3::new(0.01, 0.01, 0.1))
+                .all(),
+            "{middle}"
+        );
+        assert!((0.4..0.9).contains(&size.x) && size.x == size.y, "{size}");
+        assert!(draw.pose.transform_vector3(Vec3::Z).z < 0.0);
+    }
+    // A frame sheds no light, but what is in a glowing one is never dark.
+    let light = |draw: Option<Draw>| draw.unwrap().light;
+    assert_eq!(
+        light(scene.framed(POTION, STRENGTH, true)),
+        Light::Item((15, 15))
+    );
+    let dim = scene
+        .world
+        .stream
+        .light_level_at(FRAME.map(|axis| axis as f32 + 0.5));
+    assert_eq!(
+        light(scene.framed(POTION, STRENGTH, false)),
+        Light::Item(dim)
+    );
+}
+
+#[test]
+fn an_item_on_a_far_block_or_without_a_picture_does_not_show() {
+    let mut scene = Scene::new(colors(&[(POTION, SWIFTNESS, BLUE)]));
+    let on_fire = |block| {
+        let food = [Some(contents(POTION, SWIFTNESS)), None, None, None];
+        cooking(&food, block, 0.0).next().unwrap()
+    };
+    assert!(scene.on_block(on_fire([8, 8, 11])).is_some());
+    assert!(scene.on_block(on_fire([8, 8, 99])).is_none());
+    assert!(scene.framed("minecraft:stick", 0, false).is_none());
+}
+
+#[test]
+fn a_frame_shows_blocks_as_small_cubes_and_a_pot_shows_its_plant() {
+    let Some(mut scene) = Scene::real() else {
+        return;
+    };
+    let size = |draw: &Draw| {
+        let [low, high] = corners(draw);
+        high - low
+    };
+    for block in ["cobblestone", "grass_block", "tnt"] {
+        let draw = scene
+            .framed(&format!("minecraft:{block}"), 0, false)
+            .unwrap();
+        let size = size(&draw);
+        assert!(
+            (size - Vec3::splat(size.x)).length() < 0.01,
+            "{block}: {size}"
+        );
+        assert!((0.2..0.4).contains(&size.x), "{block}: {size}");
+    }
+    // Only whole blocks do. A campfire shows even those as pictures.
+    for item in ["oak_stairs", "chest", "diamond_sword"] {
+        let draw = scene
+            .framed(&format!("minecraft:{item}"), 0, false)
+            .unwrap();
+        let size = size(&draw);
+        assert!(size.z < size.x / 8.0 && size.x > 0.3, "{item}: {size}");
+    }
+
+    let plants = ["poppy", "dandelion", "stone"].map(|name| {
+        let plant = PlantBlock {
+            identifier: format!("minecraft:{name}").into(),
+            states: Default::default(),
+        };
+        let plant = potted(&plant, FRAME, &scene.world.registries)?;
+        scene.on_block(plant)
+    });
+    let [poppy, dandelion, stone] = plants;
+    for plant in [&poppy, &dandelion] {
+        let [low, high] = corners(plant.as_ref().unwrap()).map(|at| at + Vec3::from_array(EYE));
+        let pot = Vec3::from_array(FRAME.map(|axis| axis as f32));
+        let inside = low.cmpge(pot).all() && high.cmple(pot + Vec3::ONE).all();
+        assert!(inside, "{low} {high}");
+        assert!(high.y > pot.y + 0.5, "{high}");
+    }
+    assert_ne!(
+        poppy.unwrap().model.pictures,
+        dandelion.unwrap().model.pictures
+    );
+    assert!(stone.is_none());
 }
 
 #[test]

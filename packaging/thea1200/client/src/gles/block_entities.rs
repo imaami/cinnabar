@@ -52,6 +52,11 @@ void main() {
     gl_Position = u_view_proj * vec4(relative, 1.0);
     v_uv = a_uv;
     v_color = a_color;
+    if (beam) {
+        // Only beams come in linear light.
+        v_color.rgb = mix(a_color.rgb * 12.92, 1.055 * pow(a_color.rgb, vec3(1.0 / 2.4)) - 0.055,
+            step(0.0031308, a_color.rgb));
+    }
     v_tile = beam ? a_normal.xy : vec2(0.0);
     v_fog = 0.0;
     if (lit) {

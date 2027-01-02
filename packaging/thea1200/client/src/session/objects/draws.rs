@@ -1,7 +1,10 @@
 //! Gathers what a frame draws.
 
 use super::cache::Cache;
-use super::items::{HeldItem, ItemArtwork, ItemLook, LyingItem, Supplies, item_sprite, stand_in};
+use super::items::{
+    HeldItem, ItemArtwork, ItemLook, LyingItem, OnBlock, PlacedItem, Supplies, item_sprite,
+    stand_in,
+};
 use super::thrown::{self, Flight, Look};
 use super::{Around, HAND_VISUALS, HandView, ObjectArtwork};
 use crate::gles::objects::{Draw, Light};
@@ -13,6 +16,7 @@ use client_world::{BlockEntityCandidate, BlockEntityKind, DroppedItemView};
 use glam::{Mat4, Vec3};
 use protocol::ITEM_ACTOR_NETWORK_OFFSET;
 use protocol_ids::ActorDataKey;
+use render_model::StaticItemPlacement;
 use render_model::dropped_item::{
     DroppedItemModel, DroppedItemSpawnPose, dropped_item_transform, falling_light_position,
     native_dropped_item_transform,
@@ -38,6 +42,7 @@ pub struct Objects {
     complete: bool,
     held: Cache<ItemLook, HeldItem>,
     lying: Cache<ItemLook, LyingItem>,
+    placed: Cache<OnBlock, Option<PlacedItem>>,
     cards: Cache<ItemLook, Arc<Model>>,
     blocks: Cache<Option<u32>, Arc<Model>>,
     /// The player's own arm.
@@ -63,6 +68,7 @@ impl Objects {
             complete: false,
             held: Cache::default(),
             lying: Cache::default(),
+            placed: Cache::default(),
             cards: Cache::default(),
             blocks: Cache::default(),
             arm,
@@ -74,11 +80,13 @@ impl Objects {
         }
     }
 
-    /// Everything around the eye except the hand. Copies of a model follow each other.
-    pub fn frame(&mut self, around: &Around<'_>) -> &[Draw] {
+    /// Everything around the eye except the hand, with the items that lie `on_blocks`. Copies of
+    /// a model follow each other.
+    pub fn frame(&mut self, around: &Around<'_>, on_blocks: &[StaticItemPlacement]) -> &[Draw] {
         self.next_frame();
         self.draws.clear();
         self.lay_items(around);
+        self.place_items(around, on_blocks);
         self.drop_blocks(around);
         self.throw_things(around);
         self.draws
@@ -91,11 +99,13 @@ impl Objects {
             self.complete = true;
             self.held.clear();
             self.lying.clear();
+            self.placed.clear();
             self.cards.clear();
             self.blocks.clear();
         }
         self.held.next_frame();
         self.lying.next_frame();
+        self.placed.next_frame();
         self.cards.next_frame();
         self.blocks.next_frame();
         self.spawns.next_frame();
@@ -138,6 +148,35 @@ impl Objects {
                     overlay: [0; 4],
                 });
             }
+        }
+    }
+
+    fn place_items(&mut self, around: &Around<'_>, on_blocks: &[StaticItemPlacement]) {
+        let artwork = self.artwork.loaded().map(|artwork| &artwork.items);
+        let supplies = supplies(around, self.icons.as_deref());
+        for item in on_blocks {
+            let shown = self.placed.get(item.into(), |shown| {
+                with_artwork(artwork, |artwork| artwork.placed(shown, &supplies))
+            });
+            let Some(PlacedItem { model, is_cube }) = shown else {
+                continue;
+            };
+            let cube = item.world_from_block.filter(|_| *is_cube);
+            let rows = cube.unwrap_or(item.world_from_item);
+            let position = rows.map(|row| row[3]);
+            let Some(at) = near(around, position) else {
+                continue;
+            };
+            let light = item.light;
+            let light = light.unwrap_or_else(|| around.stream.light_level_at(position));
+            let mut pose = matrix(rows);
+            pose.w_axis = at.extend(1.0);
+            self.draws.push(Draw {
+                model: Arc::clone(model),
+                pose,
+                light: Light::Item(light),
+                overlay: [0; 4],
+            });
         }
     }
 

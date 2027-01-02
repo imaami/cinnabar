@@ -1,16 +1,24 @@
-//! The chests, beds, signs and other block entities around the player, as they look right now.
+//! The chests, beds, signs and other block entities around the player, as they look right now, and
+//! the items on them.
 
 use anyhow::{Context, Result};
+use assets::beacon::{BeaconMedium, beacon_medium};
 use assets::carriers;
-use assets::{RuntimeBlockEntityAssets, RuntimeEntityAssets, RuntimeFontCatalog};
+use assets::{
+    BeaconTintCatalog, NetworkIdMode, RuntimeBlockEntityAssets, RuntimeEntityAssets,
+    RuntimeFontCatalog,
+};
 use block_entity_presentation::{
+    beacon_beams::{beam, pyramid_is_built},
     bell_rings::{BELL_RING_EVENT_TYPE, BellRings, bell_elapsed, prune_bell_rings},
     books::{TableBooks, book_readers},
+    cells::{self, PaletteCells},
     containers::{ContainerKind, ContainerLids, cue_is_open},
     cracks::{cracks_on_blocks, layers_at},
     describe::{Template, describe},
     light::light,
     piston_arms::{self, PistonMotions},
+    placed_items::{cooking, framed, potted},
     routed::{ColumnEntity, routed_entities},
     sign_text::{SignTextSpec, rasterize},
     state::BlockInfo,
@@ -21,8 +29,9 @@ use gameplay::movement::PhysicsCollisionRegistries;
 use glam::Vec3;
 use render_model::block_entity::PreparedHeldBlockModels;
 use render_model::{
-    BellModel, BlockEntityFrame, BlockEntityKind, BlockEntityScene, BlockEntitySubmission,
-    ChestPair, ConduitModel, CrackInstance, CrackShapeCache, SceneClock, SignFace, SignModel,
+    BeaconModel, BellModel, BlockEntityFrame, BlockEntityKind, BlockEntityScene,
+    BlockEntitySubmission, ChestPair, ConduitModel, CrackInstance, CrackShapeCache, SceneClock,
+    SignFace, SignModel, StaticItemPlacement,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -32,6 +41,9 @@ use world::{BlockEntityKey, BlockEntityNbt, Chunk, ChunkKey, SUB_CHUNK_SIDE, Sub
 
 /// How far from the eye block entities show.
 const RADIUS_BLOCKS: f32 = 64.0;
+
+/// How many models a frame shows at most. A single sub-chunk can be full of portals.
+const MAX_MODELS: usize = 4_096;
 
 /// Laid-out sign texts to keep, and their size in memory.
 const SIGN_LAYOUTS: (usize, usize) = (256, 2 << 20);
@@ -50,11 +62,16 @@ pub struct Surroundings<'a> {
     pub frame_seconds: f32,
 }
 
-/// A column's block entities, valid while its blocks and their records stay the same.
+/// What a column shows, valid while its blocks and their records stay the same.
+#[derive(Default)]
 struct Column {
     sub_chunks: Weak<BTreeMap<i32, Arc<SubChunk>>>,
     records: Weak<BTreeMap<BlockEntityKey, Arc<BlockEntityNbt>>>,
+    /// The blocks that show a model without a record.
+    cells: PaletteCells,
     entities: Vec<ColumnEntity>,
+    /// Of the beacons that were lit in view.
+    beams: HashMap<[i32; 3], BeaconModel>,
 }
 
 impl Column {
@@ -72,16 +89,36 @@ struct Motion {
     bells: BellRings,
 }
 
+/// What is known about the blocks that a server numbers.
+#[derive(Default)]
+struct Blocks(HashMap<u32, Option<Arc<BlockInfo>>>);
+
+impl Blocks {
+    fn info(
+        &mut self,
+        registries: &PhysicsCollisionRegistries,
+        mode: NetworkIdMode,
+        block: u32,
+    ) -> Option<Arc<BlockInfo>> {
+        let look_up = || BlockInfo::of(registries, mode, block).map(Arc::new);
+        self.0.entry(block).or_insert_with(look_up).clone()
+    }
+}
+
 /// Turns the block entities of a world into models.
 pub struct BlockEntities {
     scene: BlockEntityScene,
     /// The world and dimension that the fields below describe.
     place: Option<(u64, i32)>,
     columns: BTreeMap<ChunkKey, Column>,
-    blocks: HashMap<u32, Option<Arc<BlockInfo>>>,
+    blocks: Blocks,
     motion: Motion,
     shapes: CrackShapeCache,
     sign_layouts: TextLayoutCache,
+    /// The colors that blocks give to light, which the first beacon asks for.
+    tints: Option<BeaconTintCatalog>,
+    /// What the last frame found on blocks.
+    items: Vec<StaticItemPlacement>,
 }
 
 impl BlockEntities {
@@ -109,11 +146,18 @@ impl BlockEntities {
             scene,
             place: None,
             columns: BTreeMap::new(),
-            blocks: HashMap::new(),
+            blocks: Blocks::default(),
             motion: Motion::default(),
             shapes: CrackShapeCache::default(),
             sign_layouts: TextLayoutCache::new(layouts, layout_bytes),
+            tints: None,
+            items: Vec::new(),
         }
+    }
+
+    /// What lay in the frames and pots and on the campfires around the eye in the last frame.
+    pub fn items(&self) -> &[StaticItemPlacement] {
+        &self.items
     }
 
     /// The models around the eye. An unchanged scene keeps its revision.
@@ -126,7 +170,7 @@ impl BlockEntities {
         if self.place != Some(place) {
             self.place = Some(place);
             self.columns.clear();
-            self.blocks.clear();
+            self.blocks = Blocks::default();
             self.motion = Motion::default();
         }
         self.scan(around);
@@ -136,20 +180,40 @@ impl BlockEntities {
         };
         self.motion.lids.begin();
         self.motion.books.begin(clock.ticks);
-        let columns = std::mem::take(&mut self.columns);
+        self.items.clear();
+        let mut columns = std::mem::take(&mut self.columns);
         let mut submissions = Vec::new();
-        for entity in columns.values().flat_map(|column| &column.entities) {
-            let Some(template) = &entity.template else {
-                continue;
-            };
-            let block = entity.key.position();
+        let near = |block: [i32; 3]| {
             let center = Vec3::from_array(block.map(|axis| axis as f32 + 0.5));
-            if center.distance_squared(around.eye) > RADIUS_BLOCKS * RADIUS_BLOCKS {
-                continue;
-            }
-            if let Some(kind) = self.resolve(template, block, around) {
+            center.distance_squared(around.eye) <= RADIUS_BLOCKS * RADIUS_BLOCKS
+        };
+        let mut show = |block, kind| {
+            if submissions.len() < MAX_MODELS {
                 let light = light(&kind, block, |position| stream.light_level_at(position));
                 submissions.push(BlockEntitySubmission { block, light, kind });
+            }
+        };
+        for column in columns.values_mut() {
+            for (block, kind) in column.cells.iter().filter(|(block, _)| near(*block)) {
+                show(*block, kind.clone());
+            }
+            for entity in &column.entities {
+                let block = entity.key.position();
+                let Some(template) = entity.template.as_ref().filter(|_| near(block)) else {
+                    continue;
+                };
+                let kind = match template {
+                    &Template::Beacon { levels_reported } => {
+                        let beam = self.beam(&mut column.beams, block, levels_reported, around);
+                        beam.map(BlockEntityKind::Beacon)
+                    }
+                    _ => self.resolve(template, block, around),
+                };
+                match kind {
+                    // The cells have them, whatever the records say.
+                    None | Some(BlockEntityKind::EndPortal | BlockEntityKind::EndGateway) => {}
+                    Some(kind) => show(block, kind),
+                }
             }
         }
         self.columns = columns;
@@ -163,7 +227,7 @@ impl BlockEntities {
         self.scene.update(clock, &cracks, &submissions)
     }
 
-    /// Finds the block entities of every column near the eye whose blocks changed.
+    /// Looks through every column near the eye whose blocks changed.
     fn scan(&mut self, around: &Surroundings<'_>) {
         let stream = around.stream;
         let store = stream.collision_store();
@@ -173,6 +237,7 @@ impl BlockEntities {
             let column = |edge: f32| (edge / SUB_CHUNK_SIDE as f32).floor() as i32;
             column(center - RADIUS_BLOCKS)..=column(center + RADIUS_BLOCKS)
         };
+        let mut info = |block| self.blocks.info(around.registries, mode, block);
         let mut previous = std::mem::take(&mut self.columns);
         for x in reach(around.eye.x) {
             for z in reach(around.eye.z) {
@@ -180,38 +245,62 @@ impl BlockEntities {
                 let Some(chunk) = store.chunk(key) else {
                     continue;
                 };
-                let known = previous.remove(&key);
-                let column = match known {
-                    Some(column) if column.is_current(chunk) => column,
-                    stale => {
-                        let blocks = &mut self.blocks;
-                        let known = stale.map_or_else(Vec::new, |column| column.entities);
-                        let entities = routed_entities(chunk, known, |id, block, nbt, position| {
-                            let info = blocks
-                                .entry(block)
-                                .or_insert_with(|| {
-                                    BlockInfo::of(around.registries, mode, block).map(Arc::new)
-                                })
-                                .as_ref()?;
-                            describe(
-                                id,
-                                info.backing?,
-                                &info.name,
-                                &info.state,
-                                &nbt.parse()?,
-                                position,
-                            )
-                        });
-                        Column {
-                            sub_chunks: Arc::downgrade(&chunk.shared_sub_chunks()),
-                            records: Arc::downgrade(&chunk.shared_block_entities()),
-                            entities,
-                        }
-                    }
-                };
+                let mut column = previous.remove(&key).unwrap_or_default();
+                if !column.is_current(chunk) {
+                    let sub_chunks = chunk.shared_sub_chunks();
+                    column.sub_chunks = Arc::downgrade(&sub_chunks);
+                    column.records = Arc::downgrade(&chunk.shared_block_entities());
+                    column.beams.clear();
+                    column.cells.refresh(
+                        key,
+                        &sub_chunks,
+                        |block| cells::resting(info(block)?.as_ref()),
+                        |cells| cells::settle(cells, key, store),
+                    );
+                    let known = std::mem::take(&mut column.entities);
+                    column.entities = routed_entities(chunk, known, |id, block, nbt, position| {
+                        let info = info(block)?;
+                        let (name, state) = (&info.name, &info.state);
+                        describe(id, info.backing?, name, state, &nbt.parse()?, position)
+                    });
+                }
                 self.columns.insert(key, column);
             }
         }
+    }
+
+    /// The beam of the beacon at `block`, if it is lit. `known` are those of its column.
+    fn beam(
+        &mut self,
+        known: &mut HashMap<[i32; 3], BeaconModel>,
+        block: [i32; 3],
+        levels_reported: bool,
+        around: &Surroundings<'_>,
+    ) -> Option<BeaconModel> {
+        let stream = around.stream;
+        let store = stream.collision_store();
+        let dimension = stream.current_dimension();
+        let mode = stream.network_id_mode();
+        if !levels_reported && !pyramid_is_built(store, dimension, mode, block) {
+            return None;
+        }
+        let range = stream.authority().dimension_range(dimension)?;
+        let sub_chunks = range.base_sub_chunk_y + range.sub_chunk_count as i32;
+        let tints = self.tints.get_or_insert_with(BeaconTintCatalog::pinned);
+        let beam = known.entry(block).or_insert_with(|| {
+            let top = sub_chunks * SUB_CHUNK_SIDE as i32;
+            beam(store, dimension, block, top, |_, above| {
+                let Some(above) = above else {
+                    return BeaconMedium::Clear;
+                };
+                let info = self.blocks.info(around.registries, mode, above);
+                let name = info.as_ref().map_or("", |info| &info.name);
+                let light = stream.runtime_assets().resolve(mode, above);
+                let filter = light.light_properties().filter();
+                beacon_medium(name, tints.get(mode, above), filter)
+            })
+        });
+        Some(beam.clone())
     }
 
     /// The model `template` shows this frame. Lids, books and heads move on toward their goals.
@@ -270,7 +359,26 @@ impl BlockEntities {
                     now,
                 ),
             }),
-            Template::ItemFrame { model, .. } => BlockEntityKind::ItemFrame(*model),
+            Template::ItemFrame {
+                model,
+                item,
+                rotation_degrees,
+                ..
+            } => {
+                let item = item.as_ref();
+                let item =
+                    item.and_then(|item| framed(item, block, model, *rotation_degrees, stream));
+                self.items.extend(item);
+                BlockEntityKind::ItemFrame(*model)
+            }
+            Template::FlowerPot { plant } => {
+                self.items.extend(potted(plant, block, around.registries));
+                return None;
+            }
+            Template::Campfire { yaw_degrees, items } => {
+                self.items.extend(cooking(items, block, *yaw_degrees));
+                return None;
+            }
             Template::Sign { mount, front, back } => {
                 let font = around.font?;
                 let (scene, layouts) = (&mut self.scene, &mut self.sign_layouts);
@@ -289,10 +397,8 @@ impl BlockEntities {
                     back: face(back),
                 })
             }
-            Template::Beacon { .. }
-            | Template::FlowerPot { .. }
-            | Template::Campfire { .. }
-            | Template::OverlayItems(_) => return None,
+            // The caller knows the first, and the local server has no others.
+            Template::Beacon { .. } | Template::OverlayItems(_) => return None,
         })
     }
 

@@ -1,5 +1,6 @@
 //! A small world for tests, changed by the packets a server would send.
 
+use assets::RuntimeAssets;
 use chunk_pipeline::WorldStream;
 use gameplay::movement::PhysicsCollisionRegistries;
 use protocol::{
@@ -7,6 +8,7 @@ use protocol::{
     WorldEvent,
 };
 use protocol_ids::SEQUENTIAL_AIR_NETWORK_ID;
+use std::sync::Arc;
 use test_time::eventually;
 
 pub const AIR: &str = "minecraft:air";
@@ -20,14 +22,19 @@ pub struct TestWorld {
 }
 
 impl TestWorld {
+    /// A world of blocks without looks.
     pub fn new(eye: [f32; 3]) -> Self {
+        Self::with_assets(eye, Arc::new(RuntimeAssets::diagnostic()))
+    }
+
+    pub fn with_assets(eye: [f32; 3], assets: Arc<RuntimeAssets>) -> Self {
         let registry = assets::pinned_block_registry_bytes();
         let version = assets::active_content_registry_protocol();
         let records = assets::read_registry_for_protocol(registry, version).unwrap();
         let physics = include_bytes!("../../../../../crates/assets/data/block-physics-v2259.bin");
         let registries =
             PhysicsCollisionRegistries::from_assets(registry, &records, physics, version).unwrap();
-        let stream = WorldStream::new(WorldBootstrap {
+        let bootstrap = WorldBootstrap {
             dimension: 0,
             local_player_runtime_id: PLAYER,
             local_player_unique_id: PLAYER as i64,
@@ -35,7 +42,8 @@ impl TestWorld {
             world_spawn_position: [0; 3],
             air_network_id: SEQUENTIAL_AIR_NETWORK_ID,
             block_network_ids_are_hashes: false,
-        });
+        };
+        let stream = WorldStream::new_with_assets(bootstrap, assets, eye, None);
         let mut world = Self {
             stream,
             registries,
@@ -128,23 +136,39 @@ fn varint(mut value: u32, out: &mut Vec<u8>) {
 pub enum Field<'a> {
     Int(i32),
     Text(&'a str),
+    Fields(&'a [(&'a str, Field<'a>)]),
 }
 
 /// The record of a block entity as it travels over the network.
 pub fn record(id: &str, fields: &[(&str, Field<'_>)]) -> Vec<u8> {
-    let string = |value: &str, out: &mut Vec<u8>| {
-        varint(value.len() as u32, out);
-        out.extend_from_slice(value.as_bytes());
-    };
     let mut nbt = vec![10, 0];
-    for (name, value) in std::iter::once(&("id", Field::Text(id))).chain(fields) {
-        nbt.push(if matches!(value, Field::Int(_)) { 3 } else { 8 });
-        string(name, &mut nbt);
-        match value {
-            Field::Int(value) => varint(((value << 1) ^ (value >> 31)) as u32, &mut nbt),
-            Field::Text(value) => string(value, &mut nbt),
-        }
+    write_field("id", &Field::Text(id), &mut nbt);
+    for (name, value) in fields {
+        write_field(name, value, &mut nbt);
     }
     nbt.push(0);
     nbt
+}
+
+fn write_field(name: &str, value: &Field<'_>, nbt: &mut Vec<u8>) {
+    let string = |value: &str, nbt: &mut Vec<u8>| {
+        varint(value.len() as u32, nbt);
+        nbt.extend_from_slice(value.as_bytes());
+    };
+    nbt.push(match value {
+        Field::Int(_) => 3,
+        Field::Text(_) => 8,
+        Field::Fields(_) => 10,
+    });
+    string(name, nbt);
+    match value {
+        Field::Int(value) => varint(((value << 1) ^ (value >> 31)) as u32, nbt),
+        Field::Text(value) => string(value, nbt),
+        Field::Fields(fields) => {
+            for (name, value) in *fields {
+                write_field(name, value, nbt);
+            }
+            nbt.push(0);
+        }
+    }
 }

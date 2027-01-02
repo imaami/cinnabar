@@ -3,19 +3,22 @@
 use crate::hud::item_accent_color;
 use crate::model::Model;
 use assets::facts::{DroppedItemPresentation, VanillaItem, dropped_item_presentation};
+use assets::gui_item::full_cube_model_quads;
 use assets::item::grip::builtin_item_grip;
 use assets::{
-    ItemVisualAlias, ItemVisualDefinition, ItemVisualKey, ItemVisualRoute, NetworkIdMode,
-    RuntimeAssets, RuntimeEntityAssets, RuntimeIconCatalog, VisualKind,
+    BlockVisualId, ItemVisualAlias, ItemVisualDefinition, ItemVisualKey, ItemVisualRoute,
+    NetworkIdMode, RuntimeAssets, RuntimeEntityAssets, RuntimeIconCatalog, VisualKind,
 };
 use chunk_pipeline::WorldStream;
 use client_world::{CanonicalItemStack, ItemVisuals};
 use inventory::held_animation_frame;
 use render_model::block_entity::PreparedHeldBlockModels;
-use render_model::dropped_item::{DroppedItemModel, DroppedItemShape};
+use render_model::dropped_item::{DroppedItemModel, DroppedItemShape, template_model};
 use render_model::equipment::FirstPersonShape;
 use render_model::equipment::blocks::{dropped_model, face_rects, prepare_held_block};
-use render_model::{DroppedItemSprite, held_sprite_vertices, textured_cube_vertices};
+use render_model::{
+    DroppedItemSprite, StaticItemPlacement, held_sprite_vertices, textured_cube_vertices,
+};
 use std::sync::Arc;
 
 const BOW: &str = VanillaItem::Bow.identifier();
@@ -104,6 +107,38 @@ pub struct HeldItem {
 pub struct LyingItem {
     pub model: Arc<Model>,
     pub shape: DroppedItemShape,
+}
+
+/// What a block shows on itself.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OnBlock {
+    /// A block that grows in a pot.
+    Plant(u32),
+    /// Blocks that lie in frames look `solid`. Everything else is flat.
+    Item { look: ItemLook, solid: bool },
+}
+
+impl From<&StaticItemPlacement> for OnBlock {
+    fn from(item: &StaticItemPlacement) -> Self {
+        item.potted_block.map_or_else(
+            || Self::Item {
+                look: ItemLook {
+                    identifier: Arc::clone(&item.identifier),
+                    metadata: item.metadata,
+                    block_runtime_id: 0,
+                },
+                solid: item.allow_block_models,
+            },
+            Self::Plant,
+        )
+    }
+}
+
+/// An item that lies on a block.
+pub struct PlacedItem {
+    pub model: Arc<Model>,
+    /// Frames turn and size cubes unlike pictures.
+    pub is_cube: bool,
 }
 
 /// Which items look like blocks, and the models of those that are more than a block.
@@ -235,6 +270,39 @@ impl ItemArtwork {
             shape,
         }
     }
+
+    /// How `shown` looks on a block. What has neither a picture nor grows in pots does not show.
+    pub fn placed(&self, shown: &OnBlock, supplies: &Supplies<'_>) -> Option<PlacedItem> {
+        let assets = supplies.assets;
+        let (model, is_cube) = match shown {
+            OnBlock::Plant(block) => {
+                let template = assets.potted_model_template(NetworkIdMode::Sequential, *block)?;
+                let plant = template_model(assets, template, 0)?;
+                (DroppedItemModel::Block(plant), false)
+            }
+            OnBlock::Item { look, solid } => {
+                let cube = match self.route(look) {
+                    ItemVisualRoute::BlockItem(block) if *solid && is_cube(assets, block.0) => {
+                        carried_block(look, block.0, supplies)
+                    }
+                    _ => None,
+                };
+                let is_cube = cube.is_some();
+                let picture = || item_sprite(look, supplies.icons?).map(DroppedItemModel::Sprite);
+                (cube.or_else(picture)?, is_cube)
+            }
+        };
+        Some(PlacedItem {
+            model: Arc::new(Model::of_item(&model)?),
+            is_cube,
+        })
+    }
+}
+
+/// Whether the block `visual` fills its whole cell.
+fn is_cube(assets: &RuntimeAssets, visual: u32) -> bool {
+    assets.resolve(NetworkIdMode::Sequential, visual).kind() == VisualKind::Cube
+        || full_cube_model_quads(assets, BlockVisualId(visual)).is_some()
 }
 
 /// The picture of `look` in the inventory.

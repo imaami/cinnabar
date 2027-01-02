@@ -122,7 +122,9 @@ impl WorldPainter {
             yaw: world.rotation[1],
             partial_tick: moment.partial_tick,
         };
-        let objects = self.objects.frame(&around);
+        let block_entities = self.block_entities.loaded();
+        let on_blocks = block_entities.map_or(&[][..], |block_entities| block_entities.items());
+        let objects = self.objects.frame(&around, on_blocks);
         self.object_renderer.draw(gl, textures, view, objects);
         self.entities.draw_figures(gl, view, figures(&around));
 
