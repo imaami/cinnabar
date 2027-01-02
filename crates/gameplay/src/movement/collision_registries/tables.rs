@@ -61,6 +61,8 @@ pub(super) struct State {
 pub(super) struct States {
     scratch: Vec<u8>,
     pub(super) rows: Vec<State>,
+    /// The first row of each canonical state, whose strings all later ones share.
+    first: hashbrown::HashMap<Arc<str>, usize>,
 }
 
 impl States {
@@ -70,13 +72,16 @@ impl States {
         record: &RegistryRecord,
         fields: &serde_json::Map<String, serde_json::Value>,
     ) {
-        let canonical: Arc<str> = record.canonical_state.as_ref().into();
-        self.scratch.clear();
-        serde_json::to_writer(&mut self.scratch, fields).expect("state fields serialize");
-        let key = if self.scratch == canonical.as_bytes() {
-            Arc::clone(&canonical)
-        } else {
-            Arc::from(std::str::from_utf8(&self.scratch).expect("JSON is UTF-8"))
+        let (canonical, key, values) = match self.first.get(record.canonical_state.as_ref()) {
+            Some(&row) => {
+                let state = &self.rows[row];
+                (
+                    Arc::clone(&state.canonical),
+                    Arc::clone(&state.key),
+                    state.values.clone(),
+                )
+            }
+            None => self.read(record, fields),
         };
         let facts = assets::facts::BlockFact {
             traits: record.traits,
@@ -85,9 +90,27 @@ impl States {
         self.rows.push(State {
             canonical,
             key,
-            values: mining::native_states(Some(fields)),
+            values,
             bed_rotation: sleeping::rotation(fields),
             second_part: multipart::second_part_offset(facts, fields),
         });
+    }
+
+    /// The strings of a canonical state that the next row is the first to have.
+    fn read(
+        &mut self,
+        record: &RegistryRecord,
+        fields: &serde_json::Map<String, serde_json::Value>,
+    ) -> (Arc<str>, Arc<str>, Option<protocol::DiggerStates>) {
+        let canonical: Arc<str> = record.canonical_state.as_ref().into();
+        self.first.insert(Arc::clone(&canonical), self.rows.len());
+        self.scratch.clear();
+        serde_json::to_writer(&mut self.scratch, fields).expect("state fields serialize");
+        let key = if self.scratch == canonical.as_bytes() {
+            Arc::clone(&canonical)
+        } else {
+            Arc::from(std::str::from_utf8(&self.scratch).expect("JSON is UTF-8"))
+        };
+        (canonical, key, mining::native_states(Some(fields)))
     }
 }

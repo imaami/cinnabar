@@ -285,20 +285,34 @@ impl PhysicsCollisionRegistries {
                 }
                 .into());
             }
+            // Nearly all states of a block follow each other.
+            let sibling = bindings
+                .last()
+                .filter(|last: &&InteractionBlock| *last.identifier == *record.name);
             let binding = InteractionBlock {
                 custom_state: None,
-                identifier: Arc::from(record.name.as_ref()),
+                identifier: sibling.map_or_else(
+                    || Arc::from(record.name.as_ref()),
+                    |last| Arc::clone(&last.identifier),
+                ),
                 facts: block_facts.get(record.sequential_id),
                 full_cube,
                 build_intention: shapes
                     .flags
                     .contains(assets::block_shapes::ShapeFlags::BUILD_INTENTION),
                 shape_flags: shapes.flags,
-                tags: shapes
-                    .tags
-                    .iter()
-                    .map(|tag| Arc::from(tag.as_ref()))
-                    .collect(),
+                tags: sibling
+                    .filter(|last| {
+                        let tags = last.tags.iter().map(AsRef::as_ref);
+                        tags.eq(shapes.tags.iter().map(AsRef::as_ref))
+                    })
+                    .map_or_else(
+                        || {
+                            let tags = shapes.tags.iter();
+                            tags.map(|tag| Arc::from(tag.as_ref())).collect()
+                        },
+                        |last| Arc::clone(&last.tags),
+                    ),
                 states: state.values,
                 connections: Some(ConnectionFacts {
                     family: record.model_family,
@@ -425,6 +439,7 @@ impl PhysicsCollisionRegistries {
                 vanilla_runs.push((key, Arc::from(name), record.sequential_id));
             }
         }
+        sequential.share_equal_blocks();
         let build_sequential = modes.contains(&assets::NetworkIdMode::Sequential);
         let hashes = modes
             .contains(&assets::NetworkIdMode::Hashed)

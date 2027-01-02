@@ -29,6 +29,9 @@ mod multipart;
 #[path = "tests/session_replacement.rs"]
 mod session_replacement;
 
+#[path = "tests/sharing.rs"]
+mod sharing;
+
 #[path = "tests/sleeping.rs"]
 mod sleeping;
 

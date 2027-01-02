@@ -70,6 +70,7 @@ jobs:
       - name: Run THEA1200 unit, localserver, runner and installer tests
         run: |
           cargo test --locked -p cinnabar-thea1200 -p thea1200
+          cargo test --locked -p gameplay --test carrier_memory
           (cd tools/localserver && GOWORK=off go vet ./... && GOWORK=off go test .)
           sh tools/thea1200/tests/runner.sh
           sh packaging/thea1200/tests/install.sh
