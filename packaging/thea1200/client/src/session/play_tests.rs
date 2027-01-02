@@ -10,11 +10,11 @@ use crate::input::{InputHost, MenuEvent};
 use crate::screens::tests::local_assets;
 use assets::equipment::CompiledItemUseOverlay;
 use assets::{
-    EquipmentItemFacts, RuntimeAssets, RuntimeEquipmentCatalog, carriers,
-    encode_equipment_catalog_with_use_profiles,
+    EquipmentItemFacts, LangEntry, RuntimeAssets, RuntimeEquipmentCatalog, RuntimeLangCatalog,
+    carriers, encode_equipment_catalog_with_use_profiles,
 };
 use client_session::{CapturedPackets, NetworkHandle};
-use client_world::{CommittedControlEvent, ResolvedServerPosition};
+use client_world::{CommittedControlEvent, CommittedUiEvent, ResolvedServerPosition};
 use inventory::inventory_ledger::{InventoryTarget, PlayerInventorySlot};
 use launcher::menu::MenuAction;
 use meshing::CameraMedium;
@@ -26,8 +26,8 @@ use protocol::{
     ContainerIdentity, DeathRules, GameModeUpdate, InventoryAuthority, InventoryContentEvent,
     InventoryEvent, ItemRegistryEvent, NETHER_DIMENSION_ID, NetworkItemStack,
     OVERWORLD_DIMENSION_ID, OpenSignEvent, PLAYER_INVENTORY_SLOTS, PLAYER_INVENTORY_WINDOW_ID,
-    Packet, PhysicsSendIdentity, PlayerGameMode, RespawnEvent, WorldBootstrap, WorldEvent,
-    session_wire,
+    Packet, PhysicsSendIdentity, PlayerGameMode, RespawnEvent, TextCategory, TextEvent, TextKind,
+    UiEvent, WorldBootstrap, WorldEvent, session_wire,
 };
 use protocol_ids::Effect;
 use semantic_input::{Action, ActionPhase, ActionSnapshot, identity::InputSequence};
@@ -763,4 +763,52 @@ fn a_sign_closes_before_the_server_refuses_it() {
     play.world.apply_control(death, &play.net);
     assert_eq!(play.sent_signs(), []);
     assert!(!play.world.items.screen_open());
+}
+
+#[test]
+fn messages_of_the_server_arrive_translated() {
+    let mut play = Play::new(PlayerGameMode::Survival);
+    let words = [
+        ("multiplayer.player.joined", "%s joined the game"),
+        ("record.nowPlaying", "Now playing: %s"),
+        ("tile.bed.noSleep", "You can only sleep at night"),
+    ];
+    let words = words.map(|(key, value)| LangEntry {
+        key: key.into(),
+        value: value.into(),
+    });
+    let file = assets::encode_lang_catalog([1; 32], [1; 32], &words).unwrap();
+    let words = RuntimeLangCatalog::decode(&file).unwrap();
+    let items = &mut play.world.items;
+    items.ui.set_lang_catalog(Arc::new(words));
+    let now = Instant::now();
+    let told = [
+        (TextKind::Translation, "§7%tile.bed.noSleep§r", None),
+        (
+            TextKind::Translation,
+            "%multiplayer.player.joined",
+            Some("Kim"),
+        ),
+        (TextKind::JukeboxPopup, "%record.nowPlaying", Some("C418")),
+        (TextKind::System, "100%", None),
+    ];
+    for (sequence, (kind, message, parameter)) in (1_000..).zip(told) {
+        let event = UiEvent::Text(TextEvent {
+            category: TextCategory::MessageOnly,
+            kind,
+            needs_translation: kind != TextKind::System,
+            source: None,
+            message: message.into(),
+            parameters: parameter.into_iter().map(Arc::from).collect(),
+            xuid: "".into(),
+            platform_chat_id: "".into(),
+            filtered_message: None,
+        });
+        items.commit_ui_event(CommittedUiEvent::Ui { sequence, event }, now);
+    }
+    let feed: Vec<_> = items.chat_lines.iter().map(|(line, _)| line).collect();
+    let wanted = ["You can only sleep at night", "Kim joined the game", "100%"];
+    assert_eq!(feed, wanted);
+    let (banner, _) = items.action_bar.as_ref().unwrap();
+    assert_eq!(banner, "Now playing: C418");
 }

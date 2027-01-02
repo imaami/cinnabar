@@ -5,7 +5,7 @@ use assets::facts::ItemFacts;
 use chunk_pipeline::WorldStream;
 use client_session::{NetworkHandle, PacketSendError};
 use client_ui::ui_runtime::{
-    SequencedLocalAttributes, SequencedUiEvent, UiRuntime, flush_inventory_send,
+    SequencedLocalAttributes, SequencedUiEvent, UiApplyOutcome, UiRuntime, flush_inventory_send,
 };
 use client_world::{CommittedUiEvent, WorldAuthority};
 use inventory::inventory_ledger::InventoryTarget;
@@ -14,6 +14,8 @@ use protocol::{HOTBAR_SLOT_COUNT, InventoryEvent, PlayerGameMode, TextKind, Titl
 use protocol_ids::Effect;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
+use ui::{HudStore, TimedText};
+use ui_screens::text::resolve_chat_line;
 
 const MAX_CHAT_LINES: usize = 6;
 const CHAT_TTL: Duration = Duration::from_secs(10);
@@ -307,7 +309,7 @@ impl PlayerItems {
                 Ok(())
             }
             CommittedUiEvent::Ui { sequence, event } => {
-                self.note_text(&event, now);
+                let place = TextPlace::of(&event);
                 let envelope = SequencedUiEvent {
                     session_id: session,
                     fifo_sequence: sequence,
@@ -315,7 +317,11 @@ impl PlayerItems {
                     server_tick: None,
                     event,
                 };
-                self.ui.apply(&mut self.player, envelope).map(|_| ())
+                let outcome = self.ui.apply(&mut self.player, envelope);
+                if let (Some(place), Ok(UiApplyOutcome::Applied)) = (place, &outcome) {
+                    self.show_text(place, now);
+                }
+                outcome.map(|_| ())
             }
             CommittedUiEvent::LocalAttributes {
                 sequence,
@@ -347,41 +353,24 @@ impl PlayerItems {
         };
     }
 
-    /// Shows a server text in the chat feed or above the hotbar.
-    fn note_text(&mut self, event: &UiEvent, now: Instant) {
-        match event {
-            UiEvent::Text(text) => {
-                let body = strip_formatting(&text.message);
-                let line = match text.source.as_deref().filter(|s| !s.is_empty()) {
-                    Some(src) if matches!(text.kind, TextKind::Chat | TextKind::Whisper) => {
-                        format!("<{}> {body}", strip_formatting(src))
-                    }
-                    _ => body,
-                };
-                if line.trim().is_empty() {
-                    return;
-                }
-                if matches!(
-                    text.kind,
-                    TextKind::Tip | TextKind::Popup | TextKind::JukeboxPopup
-                ) {
-                    self.action_bar = Some((line, now));
-                } else {
-                    self.push_chat(line, now);
-                }
+    /// Shows the text that the shared UI has just translated and put in `place`.
+    fn show_text(&mut self, place: TextPlace, now: Instant) {
+        let text = match place {
+            TextPlace::Chat => {
+                let words = self.ui.translator();
+                let row = self.ui.chat().messages().back();
+                row.map(|row| strip_formatting(&resolve_chat_line(row, |key| words.lookup(key))))
             }
-            UiEvent::Title(title)
-                if matches!(
-                    title.action,
-                    TitleAction::ActionBar | TitleAction::ActionBarJson
-                ) =>
-            {
-                let clean = strip_formatting(&title.text);
-                if !clean.trim().is_empty() {
-                    self.action_bar = Some((clean, now));
-                }
-            }
-            _ => {}
+            TextPlace::Banner(of) => of(self.ui.hud()).map(|shown| strip_formatting(&shown.text)),
+        };
+        // A banner has a line for a title, which stays empty.
+        let text = text.as_deref().map_or("", str::trim).to_owned();
+        if text.is_empty() {
+            return;
+        }
+        match place {
+            TextPlace::Chat => self.push_chat(text, now),
+            TextPlace::Banner(_) => self.action_bar = Some((text, now)),
         }
     }
 
@@ -437,6 +426,35 @@ impl PlayerItems {
             points += defense as f32;
         }
         self.armor = points.min(20.0);
+    }
+}
+
+/// Where the shared UI keeps a text of the server.
+#[derive(Clone, Copy)]
+enum TextPlace {
+    Chat,
+    /// Above the hotbar.
+    Banner(fn(&HudStore) -> Option<&TimedText>),
+}
+
+impl TextPlace {
+    fn of(event: &UiEvent) -> Option<Self> {
+        let kind = match event {
+            UiEvent::Text(text) => text.kind,
+            UiEvent::RawText(raw) => raw.text.kind,
+            UiEvent::Title(title) => {
+                let bars = [TitleAction::ActionBar, TitleAction::ActionBarJson];
+                let bar = Self::Banner(HudStore::actionbar_request);
+                return bars.contains(&title.action).then_some(bar);
+            }
+            _ => return None,
+        };
+        Some(match kind {
+            TextKind::Tip => Self::Banner(HudStore::tip_request),
+            TextKind::Popup => Self::Banner(HudStore::popup_request),
+            TextKind::JukeboxPopup => Self::Banner(HudStore::jukebox_popup_request),
+            _ => Self::Chat,
+        })
     }
 }
 
