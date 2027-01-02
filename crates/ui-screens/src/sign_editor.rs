@@ -17,6 +17,11 @@ use ui_engine::engine::{
 use crate::regions::window_rect;
 
 pub const SIGN_SCREEN: &str = "sign.sign_screen";
+/// The edit boxes of a standing and of a hanging sign. The screen takes one through a variable.
+pub const SIGN_TEXT_BOXES: [&str; 2] = [
+    "sign.regular_sign_text_multiline",
+    "sign.hanging_sign_text_multiline",
+];
 /// The edit box caret's on and off time.
 const CARET_BLINK_MILLIS: u64 = 500;
 
@@ -66,11 +71,7 @@ impl SignScreen {
         input: SignInput<'_>,
         frame: &mut PaintFrame<'_>,
     ) -> Result<(), PaintError> {
-        let multiline = if input.hanging {
-            "sign.hanging_sign_text_multiline"
-        } else {
-            "sign.regular_sign_text_multiline"
-        };
+        let multiline = SIGN_TEXT_BOXES[usize::from(input.hanging)];
         // Vanilla sign screen variables: the wood's art and edit box.
         let context = engine
             .context()

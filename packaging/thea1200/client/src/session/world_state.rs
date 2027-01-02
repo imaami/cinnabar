@@ -263,7 +263,9 @@ impl ActiveWorld {
     /// Opens the inventory, or closes the open screen.
     pub fn toggle_inventory(&mut self) {
         let PlayerItems { player, ui, .. } = &mut self.items;
-        if !ui.inventory_open() || ui.commit_book(false) {
+        if ui.sign_editor().is_open() {
+            ui.sign_editor_mut().request_finish();
+        } else if !ui.inventory_open() || ui.commit_book(false) {
             ui.toggle_inventory(player, Some(self.stream.authority().inventory_ui()));
         }
     }

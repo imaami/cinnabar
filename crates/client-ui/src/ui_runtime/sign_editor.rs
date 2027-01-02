@@ -366,7 +366,7 @@ impl SignEditor {
     }
 
     /// Asks the input pass to finish the edit as Escape would.
-    pub fn close_on_hurt(&mut self) {
+    pub fn request_finish(&mut self) {
         self.finish_requested = self.active.is_some();
     }
 

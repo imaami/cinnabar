@@ -17,14 +17,14 @@ use client_session::{CapturedPackets, NetworkHandle};
 use client_world::CommittedControlEvent;
 use inventory::inventory_ledger::{InventoryTarget, PlayerInventorySlot};
 use meshing::CameraMedium;
-use protocol::test_support::packets::swing;
+use protocol::test_support::packets::{sign_edit, swing};
 use protocol::test_support::transactions::{ItemUseAction, TransactionBody, observe_transaction};
 use protocol::{
     ARMOR_SLOTS, ARMOR_WINDOW_ID, ActorAttribute, ActorEffectAction, ActorEffectEvent, ActorEvent,
     ActorKind, ActorSpawnEvent, ActorUseAction, BaseGameVersion, ChangeDimensionEvent,
     ContainerIdentity, GameModeUpdate, InventoryAuthority, InventoryContentEvent, InventoryEvent,
     ItemRegistryEvent, NETHER_DIMENSION_ID, NetworkItemStack, OVERWORLD_DIMENSION_ID,
-    PLAYER_INVENTORY_SLOTS, PLAYER_INVENTORY_WINDOW_ID, Packet, PhysicsSendIdentity,
+    OpenSignEvent, PLAYER_INVENTORY_SLOTS, PLAYER_INVENTORY_WINDOW_ID, Packet, PhysicsSendIdentity,
     PlayerGameMode, WorldBootstrap, WorldEvent, session_wire,
 };
 use protocol_ids::Effect;
@@ -33,6 +33,7 @@ use simulation_clock::{PhysicsTick, identity::SessionGeneration};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
+use world::BlockEntityNbt;
 
 const SESSION: u64 = 1;
 /// The eye of a player who stands on the floor, whose top is at y = 1.
@@ -202,6 +203,22 @@ impl Play {
         };
         let facts = &mut self.world.items.player.facts;
         assert!(facts.apply_hunger_attribute(&hunger));
+    }
+
+    /// Lets the server ask for the front of the sign at `position`.
+    fn ask_for_sign(&mut self, position: [i32; 3]) {
+        self.receive(WorldEvent::OpenSign(OpenSignEvent {
+            dimension: 0,
+            position,
+            front: true,
+        }));
+        self.world.follow_sign(&self.net);
+    }
+
+    /// Runs a frame and returns the positions and records of the signs that go to the server.
+    fn sent_signs(&mut self) -> Vec<([i32; 3], Vec<u8>)> {
+        self.world.follow_sign(&self.net);
+        self.sent.drain().iter().filter_map(sign_edit).collect()
     }
 
     /// Gives the player `effect` or takes it away.
@@ -629,4 +646,58 @@ fn bread_goes_to_the_mouth_while_the_player_eats() {
     play.release(Action::Use);
     play.tick(1);
     assert_eq!(play.hand().pose.consume, None);
+}
+
+#[test]
+fn a_sign_opens_when_the_server_asks_and_goes_back_with_its_text() {
+    let mut play = Play::new(PlayerGameMode::Creative);
+    let position = [8, 1, 10];
+    play.set_block(position, "minecraft:birch_standing_sign");
+    play.world.toggle_inventory();
+    play.ask_for_sign(position);
+    let world = &mut play.world;
+    assert!(
+        !world.items.ui.sign_editor().is_open(),
+        "one screen at a time"
+    );
+    world.toggle_inventory();
+    world.follow_sign(&play.net);
+    let edit = world.items.ui.sign_editor_mut().active_mut().unwrap();
+    assert_eq!(edit.look().texture, "textures/ui/sign_birch");
+    for letter in "Moi".chars() {
+        assert!(edit.insert(letter, |_| true));
+    }
+    assert!(play.sent_signs().is_empty(), "the player still writes");
+    assert!(play.world.items.screen_open());
+
+    // Escape closes whatever screen is open.
+    play.world.toggle_inventory();
+    let [(at, record)] = &play.sent_signs()[..] else {
+        panic!("the sign goes back once");
+    };
+    assert!(!play.world.items.screen_open());
+    assert_eq!(*at, position);
+    let record = BlockEntityNbt::decode_prefix(record).unwrap().0;
+    let record = record.parse().unwrap();
+    let front = record.compound("FrontText").unwrap();
+    assert_eq!(front.string("Text"), Some("Moi"));
+}
+
+/// The bundled server ends the session over a sign that is eight blocks away or that a dead player
+/// wrote on. Water can carry off someone who writes.
+#[test]
+fn a_sign_closes_before_the_server_refuses_it() {
+    for (z, stays_open, goes_back) in [(2, true, 0), (1, false, 1), (0, false, 0)] {
+        let mut play = Play::new(PlayerGameMode::Survival);
+        play.ask_for_sign([8, 1, z]);
+        assert!(play.world.items.screen_open());
+        assert_eq!(play.sent_signs().len(), goes_back, "at z = {z}");
+        assert_eq!(play.world.items.screen_open(), stays_open, "at z = {z}");
+    }
+    let mut play = Play::new(PlayerGameMode::Survival);
+    play.ask_for_sign([8, 1, 10]);
+    let death = CommittedControlEvent::LocalDeath { sequence: 1_000 };
+    play.world.apply_control(death, &play.net);
+    assert_eq!(play.sent_signs(), []);
+    assert!(!play.world.items.screen_open());
 }

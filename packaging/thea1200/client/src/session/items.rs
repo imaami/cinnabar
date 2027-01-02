@@ -161,9 +161,20 @@ impl PlayerItems {
         });
     }
 
+    /// Whether the inventory, a container or a sign is open.
+    pub fn screen_open(&self) -> bool {
+        self.ui.inventory_open() || self.ui.sign_editor().is_open()
+    }
+
+    /// Whether the open screen takes what the keyboard types.
+    pub fn typing(&self) -> bool {
+        self.ui.sign_editor().is_open() || self.ui.screen_state().text_focused()
+    }
+
     /// Closes a screen that cannot be shown, and says so.
     pub fn refuse_screen(&mut self, reason: String, now: Instant) {
         self.ui.close_inventory(&mut self.player);
+        self.ui.sign_editor_mut().request_finish();
         self.action_bar = Some((reason, now));
     }
 

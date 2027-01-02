@@ -485,7 +485,7 @@ impl UiRuntime {
         }
         let host = SceneHost::of(menu, self);
         match self.scenes(player_runtime, host).closes_on_hurt() {
-            Some(Scene::SignEditor) => self.sign_editor_mut().close_on_hurt(),
+            Some(Scene::SignEditor) => self.sign_editor_mut().request_finish(),
             Some(Scene::MobEffects) => self.close_mob_effect_screen(),
             _ => {}
         }

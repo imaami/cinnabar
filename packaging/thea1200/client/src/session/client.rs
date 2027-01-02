@@ -464,7 +464,11 @@ pub fn run_live(
                             seconds: dt,
                         };
                         let PlayerItems { player, ui, .. } = &mut active.items;
-                        screens.drive(player, ui, &devices);
+                        if ui.sign_editor().is_open() {
+                            screens.write_sign(ui, &devices);
+                        } else {
+                            screens.drive(player, ui, &devices);
+                        }
                     }
                     _ => {}
                 }
@@ -497,7 +501,8 @@ pub fn run_live(
                 for ui_event in active.stream.take_committed_ui() {
                     active.items.commit_ui_event(ui_event, now);
                 }
-                if active.items.ui.inventory_open() && screens.wait().is_none() {
+                active.follow_sign(&network);
+                if active.items.screen_open() && screens.wait().is_none() {
                     let file = assets::carriers::UI.output;
                     let reason = format!("THIS SCREEN NEEDS assets/{file}");
                     active.items.refuse_screen(reason, now);
@@ -517,7 +522,7 @@ pub fn run_live(
                 active.flush_sub_chunk_requests(&network)?;
                 active.upload_pending_meshes(gl, renderer, textures)?;
 
-                let occupied = menu.is_open() || active.items.ui.inventory_open();
+                let occupied = menu.is_open() || active.items.screen_open();
                 if occupied {
                     presses = TickInput::default();
                 } else {
@@ -629,7 +634,7 @@ pub fn run_live(
                         "BUILDING TERRAIN...",
                         "GENERATING LOCAL WORLD CHUNKS",
                     );
-                } else if active.items.ui.inventory_open()
+                } else if active.items.screen_open()
                     && !menu.is_open()
                     && let Some(screens) = screens.wait()
                 {
@@ -770,11 +775,11 @@ fn draw_screen(
 
 /// What the devices drive this frame.
 fn input_focus(menu: &MenuState, world: Option<&ActiveWorld>) -> InputFocus {
-    let screen = world.map(|active| &active.items.ui);
-    match screen.filter(|ui| ui.inventory_open()) {
+    let items = world.map(|active| &active.items);
+    match items.filter(|items| items.screen_open()) {
         _ if menu.is_open() => InputFocus::Menu,
-        Some(ui) => InputFocus::Screen {
-            typing: ui.screen_state().text_focused(),
+        Some(items) => InputFocus::Screen {
+            typing: items.typing(),
         },
         None => InputFocus::Game,
     }

@@ -1,7 +1,8 @@
-//! Bedrock's own inventory, crafting and container screens, laid out by the shared UI crates.
+//! Bedrock's own inventory, container and sign screens, laid out by the shared UI crates.
 
 mod pad;
 mod pointer;
+mod sign;
 #[cfg(test)]
 pub(crate) mod tests;
 mod trim;
@@ -27,7 +28,12 @@ use render_model::{UiRebuildCause, UiRenderInput, UiTexturePage};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
+use ui::TextLayoutCache;
 use ui_engine::sources::{ImageWork, RemoteImage, RemoteSource};
+
+/// How many measured lines of a sign stay known, and in how much memory.
+const SIGN_LINES: usize = 16;
+const SIGN_LINE_BYTES: usize = 256 * 1024;
 
 /// Screens show no picture from the network.
 struct NoDownloads;
@@ -82,12 +88,14 @@ impl Devices<'_> {
     }
 }
 
-/// Lays out the open inventory or container screen and applies the player's input to it.
+/// Lays out the open screen and applies the player's input to it.
 pub struct Screens {
     presentation: UiPresentationRuntime,
     font: Arc<RuntimeFontCatalog>,
     /// What the player's figure wears under its armor.
     skin: Arc<[u8]>,
+    /// The lines last measured against the board of a sign.
+    sign_lines: TextLayoutCache,
 }
 
 impl Screens {
@@ -136,6 +144,7 @@ impl Screens {
             presentation,
             font,
             skin,
+            sign_lines: TextLayoutCache::new(SIGN_LINES, SIGN_LINE_BYTES),
         })
     }
 

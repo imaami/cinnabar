@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use ui_screens::container_kinds::{storage_kind, window_kind};
 use ui_screens::containers::ScreenLayout;
+use ui_screens::sign_editor::{SIGN_SCREEN, SIGN_TEXT_BOXES};
 
 /// Textures of up to this many pixels stay even when no kept definition names them, since code
 /// draws some of them and definitions put some of the names together.
@@ -28,7 +29,7 @@ pub fn keep_alphabets(font: &RuntimeFontCatalog) -> RuntimeFontCatalog {
     font.subset(is_kept).repacked()
 }
 
-/// Every screen the console shows: the inventory, each container and the HUD under them.
+/// Every screen the console shows: the inventory, each container, a sign and the HUD under them.
 pub fn shown_screens() -> BTreeSet<&'static str> {
     let book = false;
     let own = [
@@ -46,11 +47,16 @@ pub fn shown_screens() -> BTreeSet<&'static str> {
     own.into_iter()
         .map(|layout| layout.screen().0)
         .chain(windows.chain(storage).map(|kind| kind.screen))
-        .chain(["hud.hud_screen", "hud_crosshair.hud_crosshair_screen"])
+        .chain([
+            SIGN_SCREEN,
+            "hud.hud_screen",
+            "hud_crosshair.hud_crosshair_screen",
+        ])
         .collect()
 }
 
-/// `assets` with only the definitions `screens` lead to and the textures those name.
+/// `assets` with only the definitions `screens` lead to and the textures those name. The text boxes
+/// of signs stay too, since code puts them into their screen.
 ///
 /// Pictures in files of their own go as well. These screens name just one, the bar of a progress
 /// dialog they never open, and it would take two pages of 4 MB.
@@ -60,7 +66,7 @@ pub fn keep_screens(assets: &RuntimeUiAssets, screens: &BTreeSet<&str>) -> Resul
         .context("parse the screen files")?;
     let mut namespaces = BTreeMap::<&str, Map<String, Value>>::new();
     let mut strings = BTreeSet::new();
-    for control in reachable(&catalog, screens) {
+    for control in reachable(&catalog, screens.iter().copied().chain(SIGN_TEXT_BOXES)) {
         let (key, body) = member(control);
         let definitions = namespaces.entry(&control.owner_ns).or_default();
         definitions.insert(key, body);
@@ -102,14 +108,17 @@ pub fn keep_screens(assets: &RuntimeUiAssets, screens: &BTreeSet<&str>) -> Resul
 }
 
 /// The definitions the controls in `roots` lead to, themselves included.
-fn reachable<'a>(catalog: &'a Catalog, roots: &BTreeSet<&'a str>) -> Vec<&'a RawControl> {
+fn reachable<'a>(
+    catalog: &'a Catalog,
+    roots: impl Iterator<Item = &'a str>,
+) -> Vec<&'a RawControl> {
     let mut named = BTreeMap::<&str, Vec<&RawControl>>::new();
     for control in catalog.controls() {
         named.entry(&control.name).or_default().push(control);
     }
     let mut seen = BTreeSet::new();
     let mut found = Vec::new();
-    let mut waiting: Vec<&str> = roots.iter().copied().collect();
+    let mut waiting: Vec<&str> = roots.collect();
     while let Some(text) = waiting.pop() {
         // Any string may name other definitions, as a base, a factory's product or the value of
         // a variable. A name without a namespace belongs to whichever file uses the variable.

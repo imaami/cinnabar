@@ -422,3 +422,13 @@ pub fn swing(packet: &Packet) -> Option<(u64, Option<String>)> {
         )
     })
 }
+
+/// Reads the position and the record of a sign that the player has finished writing on.
+pub fn sign_edit(packet: &Packet) -> Option<([i32; 3], Vec<u8>)> {
+    let packets::Packet::BlockActorData(edit) = &*packet.data else {
+        return None;
+    };
+    let position = &edit.block_position;
+    let position = [position.x.0, position.y.0, position.z.0];
+    Some((position, edit.actor_data_tags.0.to_vec()))
+}

@@ -17,6 +17,7 @@ mod objects;
 mod painter;
 #[cfg(test)]
 mod play_tests;
+mod sign;
 #[cfg(test)]
 mod test_world;
 mod tick_clock;

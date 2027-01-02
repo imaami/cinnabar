@@ -8,6 +8,7 @@ use assets::RuntimeUiAssets;
 use client_ui::test_support::rasterize;
 use client_ui::ui_runtime::presentation::forms::container_screen_reference;
 use client_ui::ui_runtime::presentation::inventory_pointer::InventoryScreen;
+use client_ui::ui_runtime::sign_editor::SignEdit;
 use client_world::WorldAuthority;
 use inventory::inventory_ledger::{
     InventoryTarget, PERSONAL_INVENTORY_WINDOW_TYPE, WORKBENCH_WINDOW_TYPE,
@@ -26,6 +27,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use test_time::eventually;
 use ui_screens::container_actions::{InventoryCellHit, Widget};
+use ui_screens::sign_editor::{SIGN_SCREEN, SIGN_TEXT_BOXES};
+use world::NbtCompound;
 
 const SIZE: [i32; 2] = [1280, 720];
 const SESSION: u64 = 1;
@@ -34,6 +37,8 @@ const POTION: &str = "minecraft:potion";
 const SWIFTNESS: u32 = 14;
 const STRENGTH: u32 = 31;
 const SCANCODE_A: u16 = 0x04;
+const SCANCODE_ENTER: u16 = 0x28;
+const SCANCODE_BACKSPACE: u16 = 0x2a;
 const SCANCODE_CONTROL: u16 = 0xe0;
 const SCANCODE_SHIFT: u16 = 0xe1;
 /// Controller buttons as SDL numbers them.
@@ -257,8 +262,7 @@ impl Game {
 
     /// One frame of the game in which the devices send `events`.
     fn step(&mut self, events: &[SdlEvent]) {
-        let PlayerItems { player, ui, .. } = &mut self.items;
-        let typing = ui.screen_state().text_focused();
+        let typing = self.items.typing();
         self.input
             .ingest_live(events, false, InputFocus::Screen { typing });
         let devices = Devices {
@@ -269,8 +273,13 @@ impl Game {
             now_millis: self.now_millis,
             seconds: FRAME_MILLIS as f32 / 1_000.0,
         };
-        self.screens.drive(player, ui, &devices);
-        if ui.inventory_open() {
+        let PlayerItems { player, ui, .. } = &mut self.items;
+        if ui.sign_editor().is_open() {
+            self.screens.write_sign(ui, &devices);
+        } else {
+            self.screens.drive(player, ui, &devices);
+        }
+        if self.items.screen_open() {
             self.frame();
         }
     }
@@ -348,7 +357,24 @@ impl Game {
 
     /// The name of the open screen in Bedrock's files.
     fn reference(&self) -> &'static str {
-        container_screen_reference(&self.items.player, &self.items.ui).unwrap()
+        let PlayerItems { player, ui, .. } = &self.items;
+        if ui.sign_editor().is_open() {
+            return SIGN_SCREEN;
+        }
+        container_screen_reference(player, ui).unwrap()
+    }
+
+    /// Opens an empty sign, as the server does once `block` stands.
+    fn open_sign(&mut self, block: &str) {
+        let edit = SignEdit::new([0, 64, 0], true, NbtCompound::default());
+        let editor = self.items.ui.sign_editor_mut();
+        editor.open(edit.with_block(Some(block)));
+        self.step(&[]);
+    }
+
+    /// Whether the player has asked to put the sign away since the last call.
+    fn is_done_writing(&mut self) -> bool {
+        self.items.ui.sign_editor_mut().take_finish_request()
     }
 
     fn screen(&self) -> InventoryScreen {
@@ -367,6 +393,11 @@ fn key(scancode: u16) -> SdlEvent {
 fn typed(text: &str) -> SdlEvent {
     SdlEvent::Text(TypedText::of(text))
 }
+
+/// A letter of six pixels.
+const WIDE: &str = "w";
+/// The board of the first is 90 pixels wide, that of the second 60.
+const SIGNS: [&str; 2] = ["minecraft:standing_sign", "minecraft:spruce_hanging_sign"];
 
 /// Whether `cell` belongs to the list beside or above the player's own slots.
 fn is_listed(cell: InventoryCellHit) -> bool {
@@ -592,10 +623,11 @@ fn the_cut_down_files_resolve_every_screen_alike() {
         let files = assets.ui_files().iter();
         json_ui::Catalog::from_files(files.map(|file| (&*file.path, &*file.bytes))).unwrap()
     });
-    let context = ui_screens::menu_screens::retail_context();
+    let context = ui_screens::menu_screens::retail_context()
+        .with_var("sign_text_multiline", SIGN_TEXT_BOXES[0].into());
     for screen in screens {
         let [wanted, found] =
-            [&full, &kept].map(|files| json_ui::resolve_screen(screen, files, &context));
+            [&full, &kept].map(|files| json_ui::resolve(files, screen, &context).control);
         assert!(wanted.is_some(), "{screen}");
         assert!(found == wanted, "{screen} differs");
     }
@@ -633,10 +665,15 @@ fn the_cut_down_files_draw_every_screen_alike() {
         let mut compare = |games: &mut [Box<Game>; 2]| {
             let screen = games[0].reference();
             let [full, kept] = games.each_mut().map(|game| rasterize(&game.frame()));
-            let pixels = full.pixels().zip(kept.pixels());
-            let different = pixels.filter(|(full, kept)| full != kept).count();
             // A pixel on the edge between two texels may round to either.
-            assert!(different < 32, "{different} pixels of {screen} in {mode:?}");
+            let different = kept.enumerate_pixels().filter(|&(x, y, pixel)| {
+                let rows = y.saturating_sub(1)..=y + 1;
+                let mut around =
+                    rows.flat_map(|y| (x.saturating_sub(1)..=x + 1).map(move |x| (x, y)));
+                !around.any(|(x, y)| full.get_pixel_checked(x, y) == Some(pixel))
+            });
+            let different = different.count();
+            assert_eq!(different, 0, "pixels of {screen} in {mode:?}");
             drawn.insert(screen);
         };
         compare(&mut games);
@@ -670,6 +707,13 @@ fn the_cut_down_files_draw_every_screen_alike() {
                 }
             }
         }
+        for sign in SIGNS {
+            for game in &mut games {
+                game.open_sign(sign);
+                game.step(&[typed("Moi")]);
+            }
+            compare(&mut games);
+        }
     }
     let undrawn: Vec<_> = trim::shown_screens().difference(&drawn).copied().collect();
     let needs_more_than_a_window = [
@@ -697,4 +741,55 @@ fn a_workbench_opens_with_its_larger_grid() {
         .iter()
         .filter(|(cell, _)| matches!(cell, InventoryCellHit::Craft(_)));
     assert_eq!(grid.count(), 9);
+}
+
+#[test]
+fn a_sign_takes_four_lines_as_wide_as_its_board() {
+    let Some(dir) = local_assets() else { return };
+    let mut game = Game::new(&dir, PlayerGameMode::Survival);
+    for (sign, letters) in SIGNS.into_iter().zip([15, 10]) {
+        game.open_sign(sign);
+        for line in 0..4 {
+            game.step(&[typed("x"), key(SCANCODE_BACKSPACE)]);
+            for _ in 0..20 {
+                game.step(&[typed(WIDE)]);
+            }
+            assert!(!game.is_done_writing(), "{sign}, line {line}");
+            game.step(&[key(SCANCODE_ENTER)]);
+        }
+        // Enter on the last line ends the writing.
+        assert!(game.is_done_writing());
+        let written = game.items.ui.sign_editor_mut().close().unwrap().text();
+        assert_eq!(written, vec![WIDE.repeat(letters); 4].join("\n"), "{sign}");
+    }
+}
+
+#[test]
+fn a_click_beside_a_sign_ends_the_writing() {
+    let Some(dir) = local_assets() else { return };
+    let mut game = Game::new(&dir, PlayerGameMode::Survival);
+    game.open_sign(SIGNS[0]);
+    let empty = game.frame();
+    game.step(&[typed("Moi")]);
+    assert_ne!(game.frame().vertices, empty.vertices, "the text shows");
+    for (place, ends) in [([640.0, 340.0], false), ([20.0, 20.0], true)] {
+        game.input.mouse_pos = place;
+        game.mouse_button(true);
+        assert_eq!(game.is_done_writing(), ends, "a click at {place:?}");
+        game.mouse_button(false);
+    }
+}
+
+/// The bundled server ends the session over a longer text.
+#[test]
+fn a_sign_takes_no_more_text_than_the_server() {
+    let Some(dir) = local_assets() else { return };
+    let mut game = Game::new(&dir, PlayerGameMode::Survival);
+    game.open_sign(SIGNS[0]);
+    // The key left of 1 on a Nordic keyboard. Formatting takes no room on the board.
+    for _ in 0..200 {
+        game.step(&[typed("§")]);
+    }
+    let text = game.items.ui.sign_editor().active().unwrap().text();
+    assert_eq!(text.len(), 256);
 }

@@ -123,6 +123,9 @@ of them:
 | Change tab | Left click | `LB`/`RB` |
 | Close | `E` or `Esc` | `B`, `Select` or `Start` |
 
+A sign opens for writing when it is placed and with Place/Use. `Enter` starts the next line. `Esc`,
+`B` and a click beside the sign end the writing.
+
 The world stands still while the Game Menu is open. It switches between Creative and Survival, keeps
 it always day (Bedrock's *Always Day*), sets the time of day and the brightness (50% by default, as
 in Bedrock), and saves and quits back to the Title Screen. Each world remembers its mode and *Always
@@ -151,7 +154,7 @@ into `assets/` beside `run.sh`:
 - `vanilla-v1.mcbeatm` (sun, moon, clouds and the colors of fog, without which the Nether is black)
 - `vanilla-v1.mcbewth` (the sky of the End)
 - `vanilla-v1.mcbesnd` (sound bank)
-- `vanilla-v1.mcbeui` and `ui-cinnangles-sans-v1.mcbefont` (inventory, crafting and container
+- `vanilla-v1.mcbeui` and `ui-cinnangles-sans-v1.mcbefont` (inventory, crafting, container and sign
   screens, which do not open without them)
 - `vanilla-v1.mcbelang` (names of items and texts of the screens)
 - `vanilla-v1.mcbeeqp` (what can be eaten, which is nothing without it, and the armor of the

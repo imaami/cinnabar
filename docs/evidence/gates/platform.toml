@@ -54,6 +54,13 @@ summary = "cinnabar-thea1200 shows one fog for all biomes of a dimension, and it
 closes_when = "cinnabar-thea1200 follows the fog of each biome, and matched captures confirm the light of the Nether and the End and the color of water at night."
 
 [[gap]]
+id = "platform-thea1200-sign-limits"
+kind = "unverified"
+paths = ["packaging/thea1200/client/src/screens/sign.rs", "packaging/thea1200/client/src/session/sign.rs"]
+summary = "cinnabar-thea1200 takes at most 256 bytes of text for a sign and closes it seven blocks away, because its bundled server ends the session over more, and the limits of the real client are unknown."
+closes_when = "Both limits follow a matched retail capture, and the bundled server accepts them."
+
+[[gap]]
 id = "platform-thea1200-riptide-rain"
 kind = "defect"
 paths = ["packaging/thea1200/client/src/session/interact_items.rs"]
