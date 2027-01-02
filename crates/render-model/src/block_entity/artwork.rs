@@ -43,6 +43,12 @@ impl PreparedBlockEntityArtwork {
         &self.atlas
     }
 
+    /// Leaves the models and placements alone.
+    pub(super) fn drop_static_pixels(&mut self) {
+        drop(self.atlas.take_static_pixels());
+        Arc::make_mut(&mut self.held).drop_raster();
+    }
+
     /// Refreshes held head geometry while sharing the already prepared static pixels.
     pub(super) fn with_heads(&self, heads: &super::heads::HeadModels) -> Self {
         Self {

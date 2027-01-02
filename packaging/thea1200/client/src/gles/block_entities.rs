@@ -75,6 +75,7 @@ void main() {
 
 const FRAGMENT_SHADER: &str = r#"
 uniform sampler2D u_atlas;
+uniform float u_stretch;
 uniform vec3 u_fog_color;
 uniform float u_cutoff;
 
@@ -87,7 +88,7 @@ out vec4 o_color;
 void main() {
     // A beam repeats one tile of the atlas along its height.
     vec2 uv = v_tile.y > 0.0 ? vec2(v_uv.x, v_tile.x + fract(v_uv.y) * v_tile.y) : v_uv;
-    vec4 texel = v_uv.x < 0.0 ? vec4(1.0) : texture(u_atlas, uv);
+    vec4 texel = v_uv.x < 0.0 ? vec4(1.0) : texture(u_atlas, vec2(uv.x, uv.y * u_stretch));
     float alpha = texel.a * v_color.a;
     if (alpha < u_cutoff) {
         discard;
@@ -133,6 +134,7 @@ void main() {
 
 const PORTAL_FRAGMENT_SHADER: &str = r#"
 uniform sampler2D u_atlas;
+uniform float u_stretch;
 uniform vec3 u_fog_color;
 uniform vec4 u_star_rect;
 
@@ -143,8 +145,9 @@ in float v_fog;
 out vec4 o_color;
 
 void main() {
-    vec3 stars = texture(u_atlas, u_star_rect.xy + fract(v_stars) * u_star_rect.zw).rgb;
-    vec3 tint = texture(u_atlas, v_palette).rgb;
+    vec2 star = u_star_rect.xy + fract(v_stars) * u_star_rect.zw;
+    vec3 stars = texture(u_atlas, vec2(star.x, star.y * u_stretch)).rgb;
+    vec3 tint = texture(u_atlas, vec2(v_palette.x, v_palette.y * u_stretch)).rgb;
     // The bottom layer hides the blocks below; the others only add light.
     o_color = v_phase * 32.0 > 31.0
         ? vec4(u_fog_color * v_fog, 1.0)
@@ -174,10 +177,13 @@ const float SHADE_AMBIENT = {ambient:?};
 /// The position and size of a text or map below the pictures of the models.
 type Cell = ([u32; 2], [u32; 2]);
 
-/// The pictures of all models on the GPU.
+/// The pictures of all models on the GPU, which has the only copy.
 struct Atlas {
     texture: glow::Texture,
-    image: Arc<BlockEntityAtlasImage>,
+    /// The rows of the texture. It has none for texts and maps before there are any.
+    rows: u32,
+    /// The rows that the vertices reckon with.
+    height: u32,
     canvases: HashMap<Cell, Arc<[u8]>>,
 }
 
@@ -207,6 +213,7 @@ impl Layer {
 /// A program that draws the world with the pictures of the models.
 struct Shader {
     program: glow::Program,
+    stretch: Option<glow::UniformLocation>,
     view_proj: Option<glow::UniformLocation>,
     camera: Option<glow::UniformLocation>,
     fog_range: Option<glow::UniformLocation>,
@@ -225,6 +232,7 @@ impl Shader {
             gl.uniform_1_i32(gl.get_uniform_location(program, "u_lightmap").as_ref(), 1);
             Ok(Self {
                 program,
+                stretch: gl.get_uniform_location(program, "u_stretch"),
                 view_proj: gl.get_uniform_location(program, "u_view_proj"),
                 camera: gl.get_uniform_location(program, "u_camera"),
                 fog_range: gl.get_uniform_location(program, "u_fog_range"),
@@ -238,11 +246,12 @@ impl Shader {
         unsafe { gl.get_uniform_location(self.program, name) }
     }
 
-    fn bind(&self, gl: &glow::Context, view: &WorldView) {
+    fn bind(&self, gl: &glow::Context, view: &WorldView, atlas: Option<&Atlas>) {
         let (camera, [red, green, blue]) = (view.camera, view.fog_color);
         // SAFETY: the context is current, and the program is this shader's.
         unsafe {
             gl.use_program(Some(self.program));
+            gl.uniform_1_f32(self.stretch.as_ref(), atlas.map_or(1.0, Atlas::stretch));
             let view_proj = view.view_proj.to_cols_array();
             gl.uniform_matrix_4_f32_slice(self.view_proj.as_ref(), false, &view_proj);
             gl.uniform_3_f32(self.camera.as_ref(), camera.x, camera.y, camera.z);
@@ -293,10 +302,19 @@ impl BlockEntityRenderer {
         })
     }
 
-    /// Takes over what changed in `frame`.
-    pub fn update(&mut self, gl: &glow::Context, frame: &BlockEntityFrame) -> Result<(), String> {
+    /// Takes over what changed in `frame`. The first time, `pictures` are those of all models.
+    pub fn update(
+        &mut self,
+        gl: &glow::Context,
+        frame: &BlockEntityFrame,
+        pictures: &[u8],
+    ) -> Result<(), String> {
         if let Some(image) = &frame.atlas {
-            self.update_atlas(gl, image, &frame.canvases)?;
+            let atlas = match &mut self.atlas {
+                Some(atlas) => atlas,
+                none => none.insert(Atlas::new(gl, image, pictures)?),
+            };
+            atlas.show(gl, image, &frame.canvases)?;
         }
         self.stars = (frame.portal_star_rect, frame.portal_time_seconds);
         self.models.update(gl, &frame.solid);
@@ -307,31 +325,12 @@ impl BlockEntityRenderer {
         Ok(())
     }
 
-    fn update_atlas(
-        &mut self,
-        gl: &glow::Context,
-        image: &Arc<BlockEntityAtlasImage>,
-        canvases: &[DynamicCanvas],
-    ) -> Result<(), String> {
-        let current = |atlas: &Atlas| {
-            atlas.image.identity == image.identity && atlas.image.size == image.size
-        };
-        if !self.atlas.as_ref().is_some_and(current) {
-            self.drop_atlas(gl);
-            self.atlas = Some(Atlas::new(gl, image)?);
-        }
-        if let Some(atlas) = &mut self.atlas {
-            atlas.show(gl, canvases);
-        }
-        Ok(())
-    }
-
     /// Draws the models, what is painted on them, and portals. Translucent terrain belongs after
     /// them.
     pub fn draw_models(&self, gl: &glow::Context, textures: &GpuTerrainTextures, view: &WorldView) {
         self.bind_pictures(gl, textures);
         if !self.models.ring.is_empty() {
-            self.shader.bind(gl, view);
+            self.shader.bind(gl, view, self.atlas.as_ref());
             // SAFETY: plain state changes on the current context.
             unsafe {
                 gl.disable(glow::BLEND);
@@ -347,7 +346,7 @@ impl BlockEntityRenderer {
             }
         }
         if !self.portals.ring.is_empty() {
-            self.portal_shader.bind(gl, view);
+            self.portal_shader.bind(gl, view, self.atlas.as_ref());
             let ([x, y, width, height], seconds) = self.stars;
             // SAFETY: plain state changes on the current context.
             unsafe {
@@ -371,7 +370,7 @@ impl BlockEntityRenderer {
             return;
         }
         self.bind_pictures(gl, textures);
-        self.shader.bind(gl, view);
+        self.shader.bind(gl, view, self.atlas.as_ref());
         // SAFETY: plain state changes on the current context.
         unsafe {
             gl.enable(glow::BLEND);
@@ -405,15 +404,11 @@ impl BlockEntityRenderer {
         }
     }
 
-    fn drop_atlas(&mut self, gl: &glow::Context) {
+    pub fn destroy(&mut self, gl: &glow::Context) {
         if let Some(atlas) = self.atlas.take() {
             // SAFETY: deletes this renderer's own texture once, with the context current.
             unsafe { gl.delete_texture(atlas.texture) };
         }
-    }
-
-    pub fn destroy(&mut self, gl: &glow::Context) {
-        self.drop_atlas(gl);
         for layer in [
             &mut self.models,
             &mut self.decals,
@@ -431,48 +426,41 @@ impl BlockEntityRenderer {
 }
 
 impl Atlas {
-    fn new(gl: &glow::Context, image: &Arc<BlockEntityAtlasImage>) -> Result<Self, String> {
-        let [width, height] = image.size.map(|side| side as i32);
-        // SAFETY: the context is current, and the static pixels fill the static rows.
-        let texture = unsafe {
-            let texture = gl.create_texture()?;
-            gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            for (parameter, value) in [
-                (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
-                (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
-                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-            ] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, value as i32);
-            }
-            gl.tex_storage_2d(glow::TEXTURE_2D, 1, glow::RGBA8, width, height);
-            let error = gl.get_error();
-            if error != glow::NO_ERROR {
-                gl.delete_texture(texture);
-                return Err(format!("block entity atlas {width}x{height}: 0x{error:x}"));
-            }
-            texture
-        };
+    fn new(
+        gl: &glow::Context,
+        image: &BlockEntityAtlasImage,
+        pictures: &[u8],
+    ) -> Result<Self, String> {
+        let size = [image.size[0], image.static_height];
         let atlas = Self {
-            texture,
-            image: Arc::clone(image),
+            texture: atlas_texture(gl, size)?,
+            rows: image.static_height,
+            height: image.size[1],
             canvases: HashMap::new(),
         };
-        atlas.write(
-            gl,
-            [0, 0],
-            [image.size[0], image.static_height],
-            &image.static_rgba8,
-        );
+        atlas.write(gl, [0, 0], size, pictures);
         Ok(atlas)
     }
 
+    /// By how much the texture is lower than the vertices think.
+    fn stretch(&self) -> f32 {
+        self.height as f32 / self.rows as f32
+    }
+
     /// Writes the texts and maps that `canvases` adds or repaints.
-    fn show(&mut self, gl: &glow::Context, canvases: &[DynamicCanvas]) {
+    fn show(
+        &mut self,
+        gl: &glow::Context,
+        image: &BlockEntityAtlasImage,
+        canvases: &[DynamicCanvas],
+    ) -> Result<(), String> {
+        self.height = image.size[1];
         if canvases.is_empty() {
             self.canvases.clear();
-            return;
+            return Ok(());
+        }
+        if self.rows < self.height {
+            self.grow(gl, image)?;
         }
         let mut shown = HashMap::with_capacity(canvases.len());
         for canvas in canvases {
@@ -480,12 +468,39 @@ impl Atlas {
             let held = self.canvases.get(&cell);
             if !held.is_some_and(|held| Arc::ptr_eq(held, &canvas.rgba8)) {
                 let [x, y] = canvas.origin;
-                let origin = [x, self.image.static_height + y];
+                let origin = [x, image.static_height + y];
                 self.write(gl, origin, canvas.size, &canvas.rgba8);
             }
             shown.insert(cell, Arc::clone(&canvas.rgba8));
         }
         self.canvases = shown;
+        Ok(())
+    }
+
+    /// Makes room for all rows of `image`, where the pictures of the models stay the same.
+    fn grow(&mut self, gl: &glow::Context, image: &BlockEntityAtlasImage) -> Result<(), String> {
+        let taller = atlas_texture(gl, image.size)?;
+        let [width, height] = [image.size[0], image.static_height].map(|side| side as i32);
+        // SAFETY: the context is current, and both textures have the rows that are copied.
+        unsafe {
+            let reader = gl.create_framebuffer()?;
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(reader));
+            gl.framebuffer_texture_2d(
+                glow::READ_FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(self.texture),
+                0,
+            );
+            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+            gl.delete_framebuffer(reader);
+            gl.delete_texture(self.texture);
+        }
+        self.texture = taller;
+        self.rows = image.size[1];
+        self.canvases.clear();
+        Ok(())
     }
 
     fn write(&self, gl: &glow::Context, [x, y]: [u32; 2], [w, h]: [u32; 2], rgba8: &[u8]) {
@@ -509,9 +524,104 @@ impl Atlas {
     }
 }
 
+/// An empty texture for an atlas, which it leaves bound.
+fn atlas_texture(gl: &glow::Context, size: [u32; 2]) -> Result<glow::Texture, String> {
+    let [width, height] = size.map(|side| side as i32);
+    // SAFETY: the context is current.
+    unsafe {
+        let texture = gl.create_texture()?;
+        gl.active_texture(glow::TEXTURE0);
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        for (parameter, value) in [
+            (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+            (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        ] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, value as i32);
+        }
+        gl.tex_storage_2d(glow::TEXTURE_2D, 1, glow::RGBA8, width, height);
+        let error = gl.get_error();
+        if error != glow::NO_ERROR {
+            gl.delete_texture(texture);
+            return Err(format!("block entity atlas {width}x{height}: 0x{error:x}"));
+        }
+        Ok(texture)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gles::fake::{self, gpu};
+
+    /// Two rows for models, and more for texts and maps.
+    fn image(height: u32) -> BlockEntityAtlasImage {
+        BlockEntityAtlasImage {
+            identity: [0; 32],
+            size: [4, height],
+            static_height: 2,
+            static_rgba8: Arc::default(),
+        }
+    }
+
+    fn text(origin: [u32; 2], color: u8) -> DynamicCanvas {
+        DynamicCanvas {
+            origin,
+            size: [2, 1],
+            rgba8: [color; 8].into(),
+        }
+    }
+
+    /// The red of every texel of the only texture, row by row.
+    fn rows() -> Vec<Vec<u8>> {
+        gpu(|gpu| {
+            assert_eq!(gpu.textures.len(), 1, "no texture is left behind");
+            let picture = gpu.textures.values().next().unwrap();
+            let [width, height] = picture.size;
+            let row = |y| (0..width).map(|x| picture.texel([x, y])[0]).collect();
+            (0..height).map(row).collect()
+        })
+    }
+
+    #[test]
+    fn texts_get_room_on_the_gpu_once_there_are_any() {
+        let gl = fake::context();
+        let models: Vec<u8> = (1..=8).flat_map(|texel| [texel; 4]).collect();
+        let mut atlas = Atlas::new(&gl, &image(6), &models).unwrap();
+        atlas.show(&gl, &image(6), &[]).unwrap();
+        assert_eq!(rows(), [[1, 2, 3, 4], [5, 6, 7, 8]]);
+        assert_eq!(atlas.stretch(), 3.0);
+
+        let first = text([1, 2], 50);
+        atlas
+            .show(&gl, &image(6), std::slice::from_ref(&first))
+            .unwrap();
+        let blank = [0; 4];
+        let shown = [
+            [1, 2, 3, 4],
+            [5, 6, 7, 8],
+            blank,
+            blank,
+            [0, 50, 50, 0],
+            blank,
+        ];
+        assert_eq!(rows(), shown);
+        assert_eq!(atlas.stretch(), 1.0);
+        assert_eq!(gpu(|gpu| gpu.framebuffer(glow::READ_FRAMEBUFFER)), 0);
+
+        // More texts than fit make it taller again, and a repainted one replaces the old.
+        atlas
+            .show(&gl, &image(7), &[first, text([2, 4], 60)])
+            .unwrap();
+        let mut shown = shown.to_vec();
+        shown.push([0, 0, 60, 60]);
+        assert_eq!(rows(), shown);
+        atlas.show(&gl, &image(7), &[text([1, 2], 70)]).unwrap();
+        shown[4] = [0, 70, 70, 0];
+        assert_eq!(rows(), shown);
+        assert_eq!(gpu(|gpu| gpu.allocations), 3);
+    }
 
     #[test]
     fn the_attributes_cover_a_whole_vertex() {

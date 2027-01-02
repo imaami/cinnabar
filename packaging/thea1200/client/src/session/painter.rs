@@ -110,6 +110,7 @@ impl WorldPainter {
         let crack = world.interactions.mining_crack(&world.stream);
         let mut plain_crack = crack;
         if let Some(block_entities) = self.block_entities.loaded() {
+            let pictures = block_entities.take_pictures();
             let frame = block_entities.frame(&Surroundings {
                 stream: &world.stream,
                 registries: &world.physics_tables,
@@ -119,7 +120,7 @@ impl WorldPainter {
                 now_seconds: f64::from(moment.seconds),
                 frame_seconds: moment.frame_seconds,
             });
-            match self.models.update(gl, frame) {
+            match self.models.update(gl, frame, &pictures) {
                 Ok(()) => plain_crack = None,
                 Err(error) => {
                     eprintln!("chests, beds and signs stay invisible: {error}");

@@ -870,6 +870,28 @@ fn artwork_publication_shares_prepared_static_pixels() {
     assert_eq!(scene.atlas().unwrap().texel("mob/test", 0, 0), Some([7; 4]));
 }
 
+/// A renderer whose texture has the pixels needs no second copy of them in memory.
+#[test]
+fn taken_static_pixels_stay_nowhere_in_the_scene() {
+    let mut scene = scene();
+    let chests = [chest(0, 1.0)];
+    let before = scene.update(SceneClock::default(), &[], &chests).clone();
+    let atlas = before.atlas.unwrap();
+    let pixels = scene.take_static_pixels();
+    assert!(Arc::ptr_eq(&pixels, &atlas.static_rgba8));
+
+    let (size, left) = (atlas.size, Arc::downgrade(&pixels));
+    drop((atlas, pixels));
+    assert!(left.upgrade().is_none());
+    assert!(scene.held_models().unwrap().raster().is_none());
+    assert!(!scene.held_models().unwrap().models().is_empty());
+    let after = scene.update(SceneClock::default(), &[], &chests);
+    let atlas = after.atlas.as_ref().unwrap();
+    assert_eq!((atlas.size, atlas.static_rgba8.len()), (size, 0));
+    assert_eq!(after.solid, before.solid);
+    assert!(scene.take_static_pixels().is_empty());
+}
+
 /// Sixty 60 Hz frames of 400 static chests beside a few animated portals.
 #[test]
 fn instruction_budget_settled_block_entity_frames() {

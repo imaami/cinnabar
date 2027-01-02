@@ -76,6 +76,10 @@ impl PreparedHeldBlockModels {
         self.raster.as_ref()
     }
 
+    pub(in crate::block_entity) fn drop_raster(&mut self) {
+        self.raster = None;
+    }
+
     /// Shares models with stable IDs, so an artwork reload replaces existing rig geometry.
     pub fn models(&self) -> &[(HeldBlockEntity, HeldBlockEntityModel)] {
         &self.models

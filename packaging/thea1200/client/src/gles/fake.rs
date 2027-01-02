@@ -1,4 +1,4 @@
-//! An OpenGL that only keeps buffers in memory, for tests without a GPU.
+//! An OpenGL that only keeps buffers and textures in memory, for tests without a GPU.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -9,9 +9,35 @@ use std::ffi::{CStr, c_void};
 pub struct Gpu {
     names: u32,
     pub buffers: HashMap<u32, Vec<u8>>,
-    /// How often a buffer got memory.
+    pub textures: HashMap<u32, Picture>,
+    /// How often a buffer or a texture got memory.
     pub allocations: usize,
     bound: HashMap<u32, u32>,
+    attached: u32,
+}
+
+/// An RGBA texture.
+pub struct Picture {
+    pub size: [usize; 2],
+    pub rgba8: Vec<u8>,
+}
+
+impl Picture {
+    pub fn texel(&self, [x, y]: [usize; 2]) -> [u8; 4] {
+        let start = (y * self.size[0] + x) * 4;
+        self.rgba8[start..start + 4].try_into().unwrap()
+    }
+
+    /// Where in `rgba8` the rows of a rectangle lie.
+    fn rows(&self, at: [i32; 2], size: [i32; 2]) -> Vec<std::ops::Range<usize>> {
+        let ([x, y], [width, height]) =
+            (at.map(|side| side as usize), size.map(|side| side as usize));
+        assert!(x + width <= self.size[0] && y + height <= self.size[1]);
+        let row = |row| (row * self.size[0] + x) * 4;
+        (y..y + height)
+            .map(|y| row(y)..row(y) + width * 4)
+            .collect()
+    }
 }
 
 thread_local! {
@@ -44,6 +70,9 @@ fn function(name: &CStr) -> *const c_void {
         glGenBuffers glDeleteBuffers glBindBuffer glBufferData glBufferSubData
         glGenVertexArrays glDeleteVertexArrays glBindVertexArray
         glEnableVertexAttribArray glVertexAttribPointer glVertexAttribIPointer
+        glGenTextures glDeleteTextures glActiveTexture glBindTexture glTexParameteri
+        glTexStorage2D glTexSubImage2D glCopyTexSubImage2D
+        glGenFramebuffers glDeleteFramebuffers glBindFramebuffer glFramebufferTexture2D
     }
 }
 
@@ -69,6 +98,13 @@ unsafe fn listed(count: i32, names: *const u32) -> Vec<u32> {
 impl Gpu {
     fn buffer(&mut self, target: u32) -> &mut Vec<u8> {
         self.buffers.entry(self.bound[&target]).or_default()
+    }
+
+    fn picture(&mut self) -> &mut Picture {
+        let name = self.bound[&glow::TEXTURE_2D];
+        self.textures
+            .get_mut(&name)
+            .expect("a texture with storage")
     }
 }
 
@@ -125,3 +161,89 @@ extern "system" fn glBindVertexArray(_: u32) {}
 extern "system" fn glEnableVertexAttribArray(_: u32) {}
 extern "system" fn glVertexAttribPointer(_: u32, _: i32, _: u32, _: u8, _: i32, _: *const c_void) {}
 extern "system" fn glVertexAttribIPointer(_: u32, _: i32, _: u32, _: i32, _: *const c_void) {}
+
+unsafe extern "system" fn glGenTextures(count: i32, names: *mut u32) {
+    // SAFETY: as OpenGL requires.
+    unsafe { name_new(count, names) };
+}
+unsafe extern "system" fn glDeleteTextures(count: i32, names: *const u32) {
+    // SAFETY: as OpenGL requires.
+    let names = unsafe { listed(count, names) };
+    gpu(|gpu| gpu.textures.retain(|name, _| !names.contains(name)));
+}
+extern "system" fn glActiveTexture(_: u32) {}
+extern "system" fn glBindTexture(target: u32, name: u32) {
+    gpu(|gpu| gpu.bound.insert(target, name));
+}
+extern "system" fn glTexParameteri(_: u32, _: u32, _: i32) {}
+extern "system" fn glTexStorage2D(target: u32, _: i32, _: u32, width: i32, height: i32) {
+    gpu(|gpu| {
+        let size = [width as usize, height as usize];
+        let rgba8 = vec![0; size[0] * size[1] * 4];
+        gpu.textures
+            .insert(gpu.bound[&target], Picture { size, rgba8 });
+        gpu.allocations += 1;
+    });
+}
+unsafe extern "system" fn glTexSubImage2D(
+    _: u32,
+    _: i32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    _: u32,
+    _: u32,
+    data: *const c_void,
+) {
+    let bytes = width as usize * height as usize * 4;
+    // SAFETY: as OpenGL requires.
+    let data = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), bytes) };
+    gpu(|gpu| {
+        let picture = gpu.picture();
+        let rows = picture.rows([x, y], [width, height]);
+        for (row, data) in rows.into_iter().zip(data.chunks(width as usize * 4)) {
+            picture.rgba8[row].copy_from_slice(data);
+        }
+    });
+}
+extern "system" fn glCopyTexSubImage2D(
+    _: u32,
+    _: i32,
+    to_x: i32,
+    to_y: i32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) {
+    gpu(|gpu| {
+        let source = &gpu.textures[&gpu.attached];
+        let rows = source.rows([x, y], [width, height]).into_iter();
+        let copied: Vec<_> = rows.map(|row| source.rgba8[row].to_vec()).collect();
+        let picture = gpu.picture();
+        let rows = picture.rows([to_x, to_y], [width, height]);
+        for (row, data) in rows.into_iter().zip(copied) {
+            picture.rgba8[row].copy_from_slice(&data);
+        }
+    });
+}
+
+unsafe extern "system" fn glGenFramebuffers(count: i32, names: *mut u32) {
+    // SAFETY: as OpenGL requires.
+    unsafe { name_new(count, names) };
+}
+extern "system" fn glDeleteFramebuffers(_: i32, _: *const u32) {}
+extern "system" fn glBindFramebuffer(target: u32, name: u32) {
+    gpu(|gpu| gpu.bound.insert(target, name));
+}
+extern "system" fn glFramebufferTexture2D(_: u32, _: u32, _: u32, name: u32, _: i32) {
+    gpu(|gpu| gpu.attached = name);
+}
+
+impl Gpu {
+    /// The framebuffer that drawing goes to or reading comes from, where 0 is the window's.
+    pub fn framebuffer(&self, target: u32) -> u32 {
+        self.bound.get(&target).copied().unwrap_or(0)
+    }
+}

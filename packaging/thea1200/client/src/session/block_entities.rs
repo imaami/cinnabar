@@ -108,6 +108,8 @@ impl Blocks {
 /// Turns the block entities of a world into models.
 pub struct BlockEntities {
     scene: BlockEntityScene,
+    /// Those of the models, until their renderer takes them.
+    pictures: Arc<[u8]>,
     /// The world and dimension that the fields below describe.
     place: Option<(u64, i32)>,
     columns: BTreeMap<ChunkKey, Column>,
@@ -140,9 +142,15 @@ impl BlockEntities {
         self.scene.held_models().cloned()
     }
 
-    fn new(scene: BlockEntityScene) -> Self {
+    /// The pictures of all models for their only upload, and nothing after the first time.
+    pub fn take_pictures(&mut self) -> Arc<[u8]> {
+        std::mem::take(&mut self.pictures)
+    }
+
+    fn new(mut scene: BlockEntityScene) -> Self {
         let (layouts, layout_bytes) = SIGN_LAYOUTS;
         Self {
+            pictures: scene.take_static_pixels(),
             scene,
             place: None,
             columns: BTreeMap::new(),

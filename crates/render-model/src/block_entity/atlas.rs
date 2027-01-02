@@ -181,6 +181,10 @@ impl BlockEntityAtlas {
         &self.static_rgba8
     }
 
+    pub(super) fn take_static_pixels(&mut self) -> Arc<[u8]> {
+        std::mem::take(&mut self.static_rgba8)
+    }
+
     #[must_use]
     pub const fn identity(&self) -> [u8; 32] {
         self.identity

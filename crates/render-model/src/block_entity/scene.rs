@@ -347,6 +347,22 @@ impl BlockEntityScene {
         self.atlas.as_ref()
     }
 
+    /// Hands over the static pixels for their only upload, after which the scene has none. The
+    /// renderer must carry them along when texts or maps make the atlas taller.
+    pub fn take_static_pixels(&mut self) -> Arc<[u8]> {
+        let Some(atlas) = self.atlas.as_mut().map(Arc::make_mut) else {
+            return Arc::default();
+        };
+        let pixels = atlas.take_static_pixels();
+        self.image = Some(Arc::new(BlockEntityAtlasImage::of(atlas)));
+        if let Some(prepared) = &mut self.prepared {
+            prepared.drop_static_pixels();
+        }
+        self.frame.atlas = None;
+        self.reusable = None;
+        pixels
+    }
+
     #[must_use]
     pub const fn rejected_quads(&self) -> u64 {
         self.rejected_quads
