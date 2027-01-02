@@ -311,6 +311,19 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (runErr error
 	if ext != nil {
 		deliverClientPartEvents(ext, srv.Player, host, logger)
 	}
+	stopSaving := func() {}
+	if cfg.autosave > 0 {
+		saver := &autosaver{srv: srv, worlds: worlds, players: conf.PlayerProvider, log: logger}
+		stopSaving = saver.start(cfg.autosave)
+		defer flushDisks()
+		pause := cmds.pause
+		cmds.pause = func(paused bool) {
+			pause(paused)
+			if paused {
+				saver.saveSoon()
+			}
+		}
+	}
 	registerChatCommands()
 	srv.Listen()
 	accepting := make(chan struct{})
@@ -336,6 +349,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (runErr error
 	fmt.Fprintln(stdout, "ready")
 
 	serveCommands(ctx, stdin, cmds)
+	stopSaving()
 	var closeErr error
 	if host != nil {
 		drainCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

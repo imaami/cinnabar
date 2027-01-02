@@ -7,6 +7,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/df-mc/dragonfly/server"
 	"github.com/df-mc/dragonfly/server/world"
@@ -55,8 +56,11 @@ type settings struct {
 	starterKit                              bool
 	chunkWorkers                            int
 	maxChunkRadius                          int
+	// autosave is how often players and worlds are saved, which pausing also does; 0 leaves worlds
+	// to Dragonfly's ten minutes and players to a clean exit.
+	autosave time.Duration
 	// timeOfDay is the time of day every world opens at with its daylight cycle stopped, which
-	// parseTimeOfDay reads; empty keeps the stored time and cycle.
+	// parseTimeOfDay reads, or timeCycles to let it run; empty keeps the stored time and cycle.
 	timeOfDay string
 	// experiences is the directory of server Experience artifacts, empty for none; runtime is the
 	// experience-runtime binary that runs them.
@@ -88,8 +92,9 @@ func parseSettings(args []string, stderr io.Writer) (settings, error) {
 	flags.StringVar(&s.gameMode, "game-mode", "survival", "survival, creative or adventure")
 	flags.StringVar(&s.diff, "difficulty", "normal", "peaceful, easy, normal or hard")
 	flags.StringVar(&s.generator, "generator", "flat", "flat or hills terrain")
-	flags.BoolVar(&s.starterKit, "starter-kit", false, "populate an empty hotbar with starter building blocks on join")
-	flags.StringVar(&s.timeOfDay, "time", "", "freeze every world at this time of day: ticks or "+strings.Join(timeNames(), ", "))
+	flags.BoolVar(&s.starterKit, "starter-kit", false, "give creative players with an empty hotbar building blocks on join")
+	flags.StringVar(&s.timeOfDay, "time", "", "freeze every world at this time of day: ticks or "+strings.Join(timeNames(), ", ")+"; "+timeCycles+" resumes the daylight cycle")
+	flags.DurationVar(&s.autosave, "autosave", 0, "save players and worlds this often and whenever paused; 0 saves players only on exit")
 	flags.IntVar(&s.chunkWorkers, "chunk-workers", defaultChunkWorkers, "background chunk generation workers per dimension (1..16)")
 	flags.IntVar(&s.maxChunkRadius, "max-chunk-radius", 255, "maximum view radius granted to players (2..255)")
 	flags.BoolVar(&s.cameraTest, "camera-test", false, "enable /cameratest tutorial, firstperson, spline, inline, aim and clear fixtures")
@@ -166,10 +171,13 @@ func parseSettings(args []string, stderr io.Writer) (settings, error) {
 	if _, err := s.worldDifficulty(); err != nil {
 		return settings{}, err
 	}
-	if s.timeOfDay != "" {
+	if s.timeOfDay != "" && s.timeOfDay != timeCycles {
 		if _, err := parseTimeOfDay(s.timeOfDay); err != nil {
 			return settings{}, err
 		}
+	}
+	if s.autosave < 0 {
+		return settings{}, errors.New("-autosave must not be negative")
 	}
 	return s, nil
 }
@@ -288,7 +296,11 @@ func (s settings) applyTo(worlds ...*world.World) {
 				w.SetSpawn((&blockGallery{}).DefaultSpawn(w.Dimension()))
 			}
 		}
-		if s.timeOfDay != "" {
+		switch s.timeOfDay {
+		case "":
+		case timeCycles:
+			w.StartTime()
+		default:
 			ticks, _ := parseTimeOfDay(s.timeOfDay)
 			freezeTime(w, ticks)
 		}

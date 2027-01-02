@@ -70,7 +70,7 @@ jobs:
       - name: Run THEA1200 unit, localserver, and runner tests
         run: |
           cargo test --locked -p cinnabar-thea1200 -p thea1200
-          (cd tools/localserver && GOWORK=off go vet ./... && GOWORK=off go test -run 'TestHillsGenerator|TestTerrainFixture' .)
+          (cd tools/localserver && GOWORK=off go vet ./... && GOWORK=off go test .)
           sh tools/thea1200/tests/runner.sh
 
       - name: Build and pack the ARM32 USB bundle

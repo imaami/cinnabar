@@ -285,8 +285,12 @@ func (s settings) configureHillsGenerator(conf *server.Config) {
 	conf.ChunkLoadWorkers = s.chunkWorkers
 }
 
-// giveStarterKit populates an empty hotbar with building blocks and a pickaxe on first join.
+// giveStarterKit populates an empty creative hotbar with building blocks and a pickaxe.
+// Other modes earn their items.
 func giveStarterKit(p *player.Player) {
+	if !p.GameMode().CreativeInventory() {
+		return
+	}
 	inv := p.Inventory()
 	for slot := 0; slot < 9; slot++ {
 		if st, err := inv.Item(slot); err == nil && !st.Empty() {

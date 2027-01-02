@@ -20,6 +20,9 @@ var namedTimes = map[string]int{
 	"midnight": 18000,
 }
 
+// timeCycles is the -time value that restarts a stopped daylight cycle.
+const timeCycles = "cycle"
+
 // parseTimeOfDay reads a time of day: one of namedTimes or a tick count of 0 or more.
 func parseTimeOfDay(s string) (int, error) {
 	if ticks, ok := namedTimes[s]; ok {
