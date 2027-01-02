@@ -59,6 +59,8 @@ type settings struct {
 	// autosave is how often players and worlds are saved, which pausing also does; 0 leaves worlds
 	// to Dragonfly's ten minutes and players to a clean exit.
 	autosave time.Duration
+	// lowMemory gives up speed for a small footprint: see serverConfig.
+	lowMemory bool
 	// timeOfDay is the time of day every world opens at with its daylight cycle stopped, which
 	// parseTimeOfDay reads, or timeCycles to let it run; empty keeps the stored time and cycle.
 	timeOfDay string
@@ -99,6 +101,7 @@ func parseSettings(args []string, stderr io.Writer) (settings, error) {
 	flags.StringVar(&s.timeOfDay, "time", "", "freeze every world at this time of day: ticks or "+strings.Join(timeNames(), ", ")+"; "+timeCycles+" resumes the daylight cycle")
 	flags.StringVar(&s.weather, "weather", "", "hold this weather in every world: clear, rain or thunder; "+weatherCycles+" resumes the weather cycle")
 	flags.DurationVar(&s.autosave, "autosave", 0, "save players and worlds this often and whenever paused; 0 saves players only on exit")
+	flags.BoolVar(&s.lowMemory, "low-memory", false, "keep small database buffers and unload land out of sight within seconds")
 	flags.IntVar(&s.chunkWorkers, "chunk-workers", defaultChunkWorkers, "background chunk generation workers per dimension (1..16)")
 	flags.IntVar(&s.maxChunkRadius, "max-chunk-radius", 255, "maximum view radius granted to players (2..255)")
 	flags.BoolVar(&s.cameraTest, "camera-test", false, "enable /cameratest tutorial, firstperson, spline, inline, aim and clear fixtures")

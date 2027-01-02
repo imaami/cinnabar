@@ -196,6 +196,9 @@ fn server_args(
         ]
         .map(OsString::from),
     );
+    if low_mem {
+        args.push("-low-memory".into());
+    }
     args
 }
 
@@ -278,6 +281,16 @@ mod tests {
         assert_eq!(value(&world, "-weather").as_deref(), Some("cycle"));
         world.weather = false;
         assert_eq!(value(&world, "-weather").as_deref(), Some("clear"));
+    }
+
+    #[test]
+    fn servers_keep_less_in_memory_where_it_is_scarce() {
+        let world = world(LocalGameMode::Survival);
+        let told = |low_mem| {
+            let args = server_args(&world, "unix:/tmp/s", 5, low_mem);
+            args.iter().any(|arg| arg == "-low-memory")
+        };
+        assert!(told(true) && !told(false));
     }
 
     /// Consoles are switched off at the wall, so leaving the world cannot be the only save.

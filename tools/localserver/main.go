@@ -121,7 +121,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (runErr error
 		return err
 	}
 	uc := cfg.userConfig()
-	conf, err := uc.Config(logger)
+	conf, err := cfg.serverConfig(uc, logger)
 	if err != nil {
 		if exps != nil {
 			err = errors.Join(err, exps.closeSupervisors())
@@ -244,6 +244,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) (runErr error
 	}
 	conf.ChunkLoadWorkers = cfg.chunkWorkers
 	configureChunkSending(&conf)
+	if cfg.autosave > 0 {
+		writeSparingly(&conf, logger)
+		// The autosaver does it.
+		conf.SaveInterval = -1
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	cfg.configureLocalPlayers(&conf)
