@@ -174,8 +174,12 @@ Controls (keyboard + mouse, or USB gamepad):
   WASD / Left Stick         Move        Space / A (double-tap)  Jump / Fly
   Mouse / Right Stick       Look        Left Click / RT         Break / Attack
   Right Click / LT          Place/Use   1-9 / Wheel / LB-RB     Hotbar slot
-  E / Select / Y            Block Menu  Esc / Start             Game Menu (Mode/Time/Quit)
+  E / Select / Y            Block Menu  Esc / Start             Game Menu (see below)
   Q                         Drop item   F3                      FPS / coordinates overlay
+
+The Game Menu pauses and saves the world. It switches Creative/Survival, keeps
+it always day, and sets the time of day and the brightness. Open it, or Save
+and Quit, before switching the console off: anything later may be lost.
 
 This bundle ships no Mojang game assets. For full vanilla textures,
 sky, item icons, HUD sprites and audio, run 'make assets' on a desktop

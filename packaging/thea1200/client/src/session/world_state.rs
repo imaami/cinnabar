@@ -5,6 +5,7 @@ use crate::gles::textures::GpuTerrainTextures;
 use crate::mesh_expand::expand_chunk_mesh;
 use crate::session::interact::{InteractionCue, InteractionState, PackDestroy, TickScene};
 use crate::session::items::PlayerItems;
+use crate::session::tick_clock::TickClock;
 use crate::world_renderer::WorldRenderer;
 use anyhow::{Context, Result, bail, ensure};
 use assets::{NetworkIdMode, RuntimeAssets};
@@ -73,7 +74,7 @@ pub struct ActiveWorld {
     pub prev_eye: Vec3,
     pub curr_eye: Vec3,
     pub sim_time: Duration,
-    pub next_tick: Instant,
+    pub clock: TickClock,
     pub world_time_ticks: i64,
     pub daylight_cycle: bool,
     pub lightmap_dirty: bool,
@@ -201,7 +202,7 @@ impl ActiveWorld {
             prev_eye: initial_eye,
             curr_eye: initial_eye,
             sim_time: Duration::ZERO,
-            next_tick: Instant::now(),
+            clock: TickClock::new(Instant::now()),
             world_time_ticks: params.initial_time,
             daylight_cycle: true,
             lightmap_dirty: true,
@@ -219,13 +220,8 @@ impl ActiveWorld {
             .unwrap_or(self.curr_eye)
     }
 
-    pub fn partial_tick(&self, now: Instant) -> f32 {
-        let remaining = self.next_tick.saturating_duration_since(now);
-        1.0 - (remaining.as_secs_f32() / TICK_DURATION.as_secs_f32()).clamp(0.0, 1.0)
-    }
-
     pub fn interpolated_eye(&self, now: Instant) -> Vec3 {
-        self.prev_eye.lerp(self.curr_eye, self.partial_tick(now))
+        self.prev_eye.lerp(self.curr_eye, self.clock.partial(now))
     }
 
     pub fn now_millis(&self) -> u64 {

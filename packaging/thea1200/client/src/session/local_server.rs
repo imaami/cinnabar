@@ -4,9 +4,10 @@
 //! working even when `lo`/`127.0.0.1` is down on offline consoles) or loopback `127.0.0.1`
 //! (on non-Unix hosts), with zero Wi-Fi or external server required.
 
-use crate::cli::{LocalGameMode, LocalWorldOptions};
 use crate::gles::total_memory_bytes;
+use crate::worlds::WorldEntry;
 use anyhow::{Context, Result, bail, ensure};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 #[cfg(not(unix))]
 use std::net::TcpListener;
@@ -17,28 +18,32 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
-const STOP_GRACE: Duration = Duration::from_secs(5);
+/// Stopping writes the whole world, which a USB stick can take a while over.
+const STOP_GRACE: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const LOW_MEMORY_THRESHOLD_BYTES: u64 = 1_536 * 1024 * 1024;
 const LOW_MEMORY_SERVER_MEMLIMIT: &str = "48MiB";
+const AUTOSAVE_INTERVAL: &str = "2m";
 
 /// A running local `bedrock-local-server` instance bound to a private local transport endpoint.
 pub struct OwnedLocalServer {
     child: Child,
     address: String,
-    world_dir: PathBuf,
     // Dropped after `Drop::drop` stops `child` so the private `/tmp` socket directory cleans up last.
     #[cfg(unix)]
     _socket_dir: tempfile::TempDir,
 }
 
 impl OwnedLocalServer {
-    /// Launches `bedrock-local-server` for `options` and waits until it prints `"ready"`.
-    pub fn spawn(options: &LocalWorldOptions, max_chunk_radius: u8) -> Result<Self> {
-        let executable = resolve_server_executable(options.server.as_deref())?;
-        let world_dir = resolve_world_dir(options.world_dir.as_deref())?;
-        std::fs::create_dir_all(&world_dir)
-            .with_context(|| format!("create world directory {}", world_dir.display()))?;
+    /// Launches `bedrock-local-server` over `world` and waits until it prints `"ready"`.
+    pub fn spawn(
+        executable: Option<&Path>,
+        world: &WorldEntry,
+        max_chunk_radius: u8,
+    ) -> Result<Self> {
+        let executable = resolve_server_executable(executable)?;
+        std::fs::create_dir_all(&world.dir)
+            .with_context(|| format!("create world directory {}", world.dir.display()))?;
 
         #[cfg(unix)]
         let (address, socket_dir) = {
@@ -60,22 +65,7 @@ impl OwnedLocalServer {
         };
         let mut command = Command::new(&executable);
         command
-            .args(["-addr", &address])
-            .arg("-dir")
-            .arg(&world_dir)
-            .args(["-name", "THEA1200 World"])
-            .args(["-game-mode", options.game_mode.as_flag()])
-            .args([
-                "-difficulty",
-                match options.game_mode {
-                    LocalGameMode::Creative => "peaceful",
-                    LocalGameMode::Survival => "normal",
-                },
-            ])
-            .args(["-generator", if options.flat { "flat" } else { "hills" }])
-            .arg("-starter-kit")
-            .args(["-max-chunk-radius", &max_chunk_radius.max(2).to_string()])
-            .args(["-chunk-workers", if low_mem { "1" } else { "2" }])
+            .args(server_args(world, &address, max_chunk_radius, low_mem))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         if low_mem {
@@ -135,7 +125,6 @@ impl OwnedLocalServer {
         Ok(Self {
             child,
             address,
-            world_dir,
             #[cfg(unix)]
             _socket_dir: socket_dir,
         })
@@ -143,10 +132,6 @@ impl OwnedLocalServer {
 
     pub fn address(&self) -> &str {
         &self.address
-    }
-
-    pub fn world_dir(&self) -> &Path {
-        &self.world_dir
     }
 
     /// Sends `"pause"` or `"resume"` to the local server's stdin control protocol.
@@ -180,6 +165,42 @@ impl Drop for OwnedLocalServer {
     }
 }
 
+/// The arguments that serve `world` at `address`.
+fn server_args(
+    world: &WorldEntry,
+    address: &str,
+    max_chunk_radius: u8,
+    low_mem: bool,
+) -> Vec<OsString> {
+    let radius = max_chunk_radius.max(2).to_string();
+    let mut args: Vec<OsString> = vec!["-dir".into(), world.dir.clone().into()];
+    args.extend(
+        [
+            "-addr",
+            address,
+            "-name",
+            "THEA1200 World",
+            "-game-mode",
+            world.mode.as_flag(),
+            "-difficulty",
+            "normal",
+            "-time",
+            if world.always_day { "noon" } else { "cycle" },
+            "-autosave",
+            AUTOSAVE_INTERVAL,
+            "-generator",
+            if world.flat { "flat" } else { "hills" },
+            "-starter-kit",
+            "-max-chunk-radius",
+            &radius,
+            "-chunk-workers",
+            if low_mem { "1" } else { "2" },
+        ]
+        .map(OsString::from),
+    );
+    args
+}
+
 #[cfg(not(unix))]
 fn pick_loopback_port() -> Result<u16> {
     let listener =
@@ -210,13 +231,52 @@ fn resolve_server_executable(override_path: Option<&Path>) -> Result<PathBuf> {
     )
 }
 
-fn resolve_world_dir(override_path: Option<&Path>) -> Result<PathBuf> {
-    if let Some(path) = override_path {
-        return Ok(path.to_path_buf());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::LocalGameMode;
+
+    fn world(mode: LocalGameMode) -> WorldEntry {
+        WorldEntry {
+            dir: PathBuf::from("worlds/test"),
+            name: "Test".into(),
+            mode,
+            flat: false,
+            always_day: false,
+            last_played: 0,
+        }
     }
-    let base = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."));
-    Ok(base.join("worlds").join("default"))
+
+    fn value(world: &WorldEntry, flag: &str) -> Option<String> {
+        let args = server_args(world, "unix:/tmp/s", 5, true);
+        let at = args.iter().position(|arg| arg == flag)?;
+        Some(args.get(at + 1)?.to_string_lossy().into_owned())
+    }
+
+    /// The player can switch a creative world to Survival, where a peaceful server never lets
+    /// anyone go hungry.
+    #[test]
+    fn worlds_of_either_mode_have_hunger_for_survival() {
+        for mode in [LocalGameMode::Creative, LocalGameMode::Survival] {
+            assert_eq!(
+                value(&world(mode), "-difficulty").as_deref(),
+                Some("normal")
+            );
+        }
+    }
+
+    #[test]
+    fn always_day_holds_the_sun_and_turning_it_off_frees_it() {
+        let mut world = world(LocalGameMode::Survival);
+        assert_eq!(value(&world, "-time").as_deref(), Some("cycle"));
+        world.always_day = true;
+        assert_eq!(value(&world, "-time").as_deref(), Some("noon"));
+    }
+
+    /// Consoles are switched off at the wall, so leaving the world cannot be the only save.
+    #[test]
+    fn worlds_are_saved_while_they_are_played() {
+        let interval = value(&world(LocalGameMode::Survival), "-autosave");
+        assert!(interval.is_some_and(|interval| interval != "0"));
+    }
 }

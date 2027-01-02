@@ -4,9 +4,9 @@ use super::draw::{
     confirm_button_rect, home_button_rect, point_in_rect, world_row_delete_rect, world_row_rect,
     worlds_action_rect, worlds_page_rects,
 };
-use super::worlds::{WorldEntry, create_world, delete_world, scan_worlds, touch_world};
 use crate::cli::LocalGameMode;
 use crate::input::MenuEvent;
+use crate::worlds::{WorldEntry, create_world, delete_world, scan_worlds, touch_world};
 use std::path::PathBuf;
 
 const WORLDS_PER_PAGE: usize = 5;

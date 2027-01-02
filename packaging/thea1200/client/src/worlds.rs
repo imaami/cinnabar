@@ -1,6 +1,6 @@
 //! Persistent local world directory scanning and metadata (`worlds/<slug>/cinnabar-world.txt`).
 
-use crate::cli::LocalGameMode;
+use crate::cli::{LocalGameMode, LocalWorldOptions};
 use anyhow::{Context, Result};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,8 @@ pub struct WorldEntry {
     pub name: String,
     pub mode: LocalGameMode,
     pub flat: bool,
+    /// The daylight cycle is stopped at noon.
+    pub always_day: bool,
     pub last_played: u64,
 }
 
@@ -39,10 +41,7 @@ pub fn scan_worlds(worlds_root: &Path) -> Vec<WorldEntry> {
         if !path.is_dir() {
             continue;
         }
-        let Some(folder_name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if folder_name.starts_with('.') {
+        if folder_name(&path).is_none_or(|name| name.starts_with('.')) {
             continue;
         }
         let meta_path = path.join(META_FILENAME);
@@ -50,7 +49,7 @@ pub fn scan_worlds(worlds_root: &Path) -> Vec<WorldEntry> {
         if !has_save {
             continue;
         }
-        worlds.push(read_world_entry(&path, folder_name));
+        worlds.push(read_world(&path));
     }
     worlds.sort_by(|a, b| {
         b.last_played
@@ -60,7 +59,26 @@ pub fn scan_worlds(worlds_root: &Path) -> Vec<WorldEntry> {
     worlds
 }
 
-fn read_world_entry(dir: &Path, folder_name: &str) -> WorldEntry {
+fn folder_name(dir: &Path) -> Option<&str> {
+    dir.file_name().and_then(|name| name.to_str())
+}
+
+/// The world `options` open: what it was saved with, in the mode and terrain they ask for.
+pub fn open_world(options: &LocalWorldOptions) -> WorldEntry {
+    let dir = options
+        .world_dir
+        .clone()
+        .unwrap_or_else(|| default_worlds_root().join("default"));
+    WorldEntry {
+        mode: options.game_mode,
+        flat: options.flat,
+        ..read_world(&dir)
+    }
+}
+
+/// Reads the world saved in `dir`; its folder name stands in for a missing name and mode.
+fn read_world(dir: &Path) -> WorldEntry {
+    let folder_name = folder_name(dir).unwrap_or_default();
     let mut name = if folder_name == "default" {
         String::from("My World")
     } else {
@@ -72,6 +90,7 @@ fn read_world_entry(dir: &Path, folder_name: &str) -> WorldEntry {
         LocalGameMode::Creative
     };
     let mut flat = false;
+    let mut always_day = false;
     let mut last_played = 0u64;
 
     if let Ok(contents) = std::fs::read_to_string(dir.join(META_FILENAME)) {
@@ -89,6 +108,7 @@ fn read_world_entry(dir: &Path, folder_name: &str) -> WorldEntry {
                     };
                 }
                 "flat" => flat = val.trim().eq_ignore_ascii_case("true"),
+                "always_day" => always_day = val.trim().eq_ignore_ascii_case("true"),
                 "last_played" => {
                     if let Ok(ts) = val.trim().parse::<u64>() {
                         last_played = ts;
@@ -103,32 +123,42 @@ fn read_world_entry(dir: &Path, folder_name: &str) -> WorldEntry {
         name,
         mode,
         flat,
+        always_day,
         last_played,
     }
 }
 
-fn write_world_meta(entry: &WorldEntry) -> Result<()> {
+/// Records `entry` in its world directory.
+pub fn save_world(entry: &WorldEntry) -> Result<()> {
     std::fs::create_dir_all(&entry.dir)
         .with_context(|| format!("create world dir {}", entry.dir.display()))?;
     let body = format!(
-        "name={}\nmode={}\nflat={}\nlast_played={}\n",
+        "name={}\nmode={}\nflat={}\nalways_day={}\nlast_played={}\n",
         entry.name,
         entry.mode.as_flag(),
         entry.flat,
+        entry.always_day,
         entry.last_played
     );
-    let meta_path = entry.dir.join(META_FILENAME);
-    let mut file = std::fs::File::create(&meta_path)
-        .with_context(|| format!("create world metadata in {}", entry.dir.display()))?;
-    file.write_all(body.as_bytes())
-        .with_context(|| format!("write world metadata in {}", entry.dir.display()))?;
-    // Flush metadata immediately so async-mounted USB sticks never leave 0-byte descriptors.
-    file.sync_all()
-        .with_context(|| format!("sync world metadata in {}", entry.dir.display()))?;
-    if let Ok(dir) = std::fs::File::open(&entry.dir) {
-        let _ = dir.sync_all();
-    }
-    Ok(())
+    write_durably(&entry.dir.join(META_FILENAME), &body)
+}
+
+/// Replaces `path` whole, so a console switched off at any moment keeps the old file or the new.
+pub fn write_durably(path: &Path, body: &str) -> Result<()> {
+    let staged = path.with_extension("new");
+    let write = || -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&staged)?;
+        file.write_all(body.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&staged, path)?;
+        if let Some(dir) = path.parent()
+            && let Ok(dir) = std::fs::File::open(dir)
+        {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    };
+    write().with_context(|| format!("write {}", path.display()))
 }
 
 fn unix_now() -> u64 {
@@ -142,7 +172,7 @@ fn unix_now() -> u64 {
 pub fn touch_world(entry: &WorldEntry) -> Result<()> {
     let mut updated = entry.clone();
     updated.last_played = unix_now();
-    write_world_meta(&updated)
+    save_world(&updated)
 }
 
 /// Creates a new numbered Creative or Survival world directory under `worlds_root`.
@@ -166,9 +196,10 @@ pub fn create_world(worlds_root: &Path, mode: LocalGameMode, flat: bool) -> Resu
         name: format!("{label_prefix} {n}"),
         mode,
         flat,
+        always_day: false,
         last_played: unix_now(),
     };
-    write_world_meta(&entry)?;
+    save_world(&entry)?;
     Ok(entry)
 }
 
@@ -205,6 +236,25 @@ mod tests {
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].name, "Survival World 1");
         assert_eq!(remaining[0].mode, LocalGameMode::Survival);
+    }
+
+    #[test]
+    fn a_world_reopens_with_the_settings_it_was_left_in() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut world = create_world(dir.path(), LocalGameMode::Survival, false).expect("create");
+        assert!(!world.always_day);
+        world.always_day = true;
+        world.mode = LocalGameMode::Creative;
+        save_world(&world).expect("save");
+
+        assert_eq!(scan_worlds(dir.path()), [world.clone()]);
+        let opened = open_world(&LocalWorldOptions {
+            world_dir: Some(world.dir.clone()),
+            server: None,
+            game_mode: LocalGameMode::Creative,
+            flat: false,
+        });
+        assert_eq!(opened, world);
     }
 
     #[test]

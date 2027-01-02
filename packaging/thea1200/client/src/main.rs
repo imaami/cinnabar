@@ -15,9 +15,11 @@ mod launcher;
 mod menu;
 mod mesh_expand;
 mod offline;
+mod options;
 mod sdl;
 mod session;
 mod world_renderer;
+mod worlds;
 
 use anyhow::{Context, Result};
 use assets::RuntimeAssets;
@@ -209,7 +211,7 @@ fn run(args: ClientArgs) -> Result<()> {
                     render_distance: args.render_distance,
                     assets_dir,
                     smoke: args.mode == RunMode::Smoke,
-                    local_server: None,
+                    local: None,
                 },
             )
         }
@@ -227,7 +229,7 @@ fn run(args: ClientArgs) -> Result<()> {
                 render_distance: args.render_distance,
                 assets_dir,
                 smoke: args.mode == RunMode::Smoke,
-                local_server: None,
+                local: None,
             },
         ),
     };

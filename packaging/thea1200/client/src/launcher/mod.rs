@@ -2,7 +2,6 @@
 
 mod draw;
 mod state;
-mod worlds;
 
 use crate::audio::{SoundEffect, SoundMixer};
 use crate::cli::LocalWorldOptions;
@@ -12,6 +11,7 @@ use crate::gles::ui::Ui2dRenderer;
 use crate::input::InputHost;
 use crate::sdl::Window;
 use crate::session::camera_view_proj;
+use crate::worlds::default_worlds_root;
 use anyhow::Result;
 use assets::RuntimeAtmosphereAssets;
 use draw::draw_launcher;
@@ -19,7 +19,6 @@ use glam::Vec3;
 use state::{LauncherState, StepAction};
 use std::path::Path;
 use std::time::Instant;
-use worlds::default_worlds_root;
 
 /// Outcome returned by the graphical Title Screen loop.
 #[derive(Clone, Debug, PartialEq, Eq)]

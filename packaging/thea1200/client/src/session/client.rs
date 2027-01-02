@@ -1,7 +1,7 @@
 //! Live Bedrock session loop: sky, terrain, entities, held block, HUD, menus, and SDL2 audio.
 
 use crate::audio::{SoundEffect, SoundMixer};
-use crate::cli::LocalWorldOptions;
+use crate::cli::{LocalGameMode, LocalWorldOptions};
 use crate::gles::entities::EntityRenderer;
 use crate::gles::sky::{SkyRenderer, sky_colors};
 use crate::gles::terrain::TerrainPipeline;
@@ -9,26 +9,27 @@ use crate::gles::textures::GpuTerrainTextures;
 use crate::gles::ui::Ui2dRenderer;
 use crate::hud::{DebugOverlayInfo, HudAssets, draw_hud, draw_loading_screen};
 use crate::input::InputHost;
-use crate::menu::{MenuCommand, MenuState};
+use crate::menu::{MenuCommand, MenuState, PauseView};
+use crate::options::Options;
 use crate::sdl::Window;
 use crate::session::core_process::{CoreConnection, OwnedCore};
+use crate::session::lighting::world_lightmap;
 use crate::session::local_server::OwnedLocalServer;
 use crate::session::world_state::{ActiveWorld, BootstrapParams};
 use crate::session::{apply_look_delta, camera_view_proj};
 use crate::world_renderer::WorldRenderer;
+use crate::worlds::{WorldEntry, open_world, save_world};
 use anyhow::{Result, bail, ensure};
 use assets::{RuntimeAssets, RuntimeAtmosphereAssets};
 use client_session::{NetworkConfig, NetworkControlEvent, PreparedSession};
 use glam::Vec3;
 use protocol::{ClientRandomId, ClientSkin, LoginSettings, PlayerInputMode};
-use render_model::{LightmapInputs, celestial};
-use simulation_clock::{TICK_DURATION, identity::SessionGeneration};
+use simulation_clock::identity::SessionGeneration;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 const MAX_MESH_JOBS_PER_POLL: usize = 16;
-const MAX_FRAME_TICKS: usize = 4;
 
 /// Configuration required to connect to a live Bedrock server or owned local world.
 pub struct LiveSessionConfig {
@@ -37,7 +38,34 @@ pub struct LiveSessionConfig {
     pub render_distance: u8,
     pub assets_dir: Option<PathBuf>,
     pub smoke: bool,
-    pub local_server: Option<OwnedLocalServer>,
+    pub local: Option<LocalWorld>,
+}
+
+/// A saved world and the server that runs it.
+pub struct LocalWorld {
+    server: OwnedLocalServer,
+    saved: WorldEntry,
+}
+
+impl LocalWorld {
+    /// Changes the world's settings and records them for the next time it opens.
+    fn update(&mut self, change: impl FnOnce(&mut WorldEntry)) {
+        change(&mut self.saved);
+        if let Err(error) = save_world(&self.saved) {
+            eprintln!("world settings not saved: {error:#}");
+        }
+    }
+}
+
+/// Stops or restarts the whole world, which only an owned server allows.
+fn set_paused(local: Option<&mut LocalWorld>, world: Option<&mut ActiveWorld>, paused: bool) {
+    let Some(local) = local else {
+        return;
+    };
+    local.server.set_paused(paused);
+    if let Some(active) = world {
+        active.clock.set_paused(paused, Instant::now());
+    }
 }
 
 /// Spawns an owned local world server + `bedrock-core` and runs one live session until quit.
@@ -56,13 +84,14 @@ pub fn run_local_world(
     assets_dir: Option<PathBuf>,
     smoke: bool,
 ) -> Result<()> {
-    let server = OwnedLocalServer::spawn(opts, render_distance)?;
+    let saved = open_world(opts);
+    let server = OwnedLocalServer::spawn(opts.server.as_deref(), &saved, render_distance)?;
     let address = server.address().to_owned();
     println!(
         "local world ready: dir={} addr={} mode={}",
-        server.world_dir().display(),
+        saved.dir.display(),
         address,
-        opts.game_mode.as_flag()
+        saved.mode.as_flag()
     );
     let core = OwnedCore::spawn_for_address(core_override, &address, None)?;
     run_live(
@@ -79,12 +108,12 @@ pub fn run_local_world(
             render_distance,
             assets_dir,
             smoke,
-            local_server: Some(server),
+            local: Some(LocalWorld { server, saved }),
         },
     )
 }
 
-/// Runs a live Bedrock session against `core` (and optional `local_server`) until quit.
+/// Runs a live Bedrock session against `core` until quit.
 #[allow(clippy::too_many_arguments)]
 pub fn run_live(
     window: &mut Window,
@@ -103,7 +132,7 @@ pub fn run_live(
     let mut hud_assets = HudAssets::load(gl, &ui_renderer, config.assets_dir.as_deref());
     let mut audio = SoundMixer::load(config.assets_dir.as_deref());
 
-    let local_world = config.local_server.is_some();
+    let local_world = config.local.is_some();
     let net_config = NetworkConfig {
         socket_dir: core.socket_dir().to_owned(),
         session_generation: SessionGeneration::new(1),
@@ -165,6 +194,7 @@ pub fn run_live(
     let mut world: Option<ActiveWorld> = None;
     let mut input = InputHost::default();
     let mut menu = MenuState::default();
+    let mut options = Options::load();
     let mut events = Vec::new();
     let mut mouse_captured = !config.smoke;
     if mouse_captured {
@@ -187,6 +217,7 @@ pub fn run_live(
             last_frame = now;
             smoothed_fps = smoothed_fps * 0.9 + (1.0 / dt) * 0.1;
 
+            let was_open = menu.is_open();
             window.poll_events(&mut events);
             input.ingest_live(&events, mouse_captured, menu.is_open());
             if input.toggle_debug_requested {
@@ -198,18 +229,14 @@ pub fn run_live(
                 let open = menu.is_open();
                 mouse_captured = !open;
                 window.set_relative_mouse(mouse_captured);
-                if let Some(server) = config.local_server.as_mut() {
-                    server.set_paused(open);
-                }
+                set_paused(config.local.as_mut(), world.as_mut(), open);
             } else if input.toggle_palette_requested && !config.smoke {
                 menu.toggle_palette();
                 audio.play(SoundEffect::UiClick, 0.8);
                 let open = menu.is_open();
                 mouse_captured = !open;
                 window.set_relative_mouse(mouse_captured);
-                if let Some(server) = config.local_server.as_mut() {
-                    server.set_paused(false);
-                }
+                set_paused(config.local.as_mut(), world.as_mut(), false);
             } else if input.toggle_capture_requested && !menu.is_open() {
                 mouse_captured = !mouse_captured;
                 window.set_relative_mouse(mouse_captured);
@@ -224,38 +251,60 @@ pub fn run_live(
                 Vec::new()
             };
 
-            if menu.is_open()
-                && let Some(cmd) =
-                    menu.update(&input.menu_events, window.size, local_world, &palette)
+            let view = PauseView {
+                local_world,
+                creative: world
+                    .as_ref()
+                    .is_some_and(|active| active.items.is_creative()),
+                always_day: config
+                    .local
+                    .as_ref()
+                    .is_some_and(|local| local.saved.always_day),
+                brightness: options.brightness,
+            };
+            let pointer = input.mouse_pointer_visible.then_some(input.mouse_pos);
+            if let Some(cmd) = menu.update(&input.menu_events, pointer, window.size, view, &palette)
             {
                 audio.play(SoundEffect::UiClick, 0.85);
                 match cmd {
                     MenuCommand::Resume => {
                         mouse_captured = true;
                         window.set_relative_mouse(true);
-                        if let Some(server) = config.local_server.as_mut() {
-                            server.set_paused(false);
-                        }
+                        set_paused(config.local.as_mut(), world.as_mut(), false);
                     }
                     MenuCommand::OpenPalette => {
-                        if let Some(server) = config.local_server.as_mut() {
-                            server.set_paused(false);
-                        }
+                        set_paused(config.local.as_mut(), world.as_mut(), false);
                     }
                     MenuCommand::ToggleGameMode => {
-                        if let Some(active) = &mut world {
-                            let target = if active.items.is_creative() {
-                                "/gamemode survival"
-                            } else {
-                                "/gamemode creative"
-                            };
-                            active.send_chat(target, &network);
+                        let mode = if view.creative {
+                            LocalGameMode::Survival
+                        } else {
+                            LocalGameMode::Creative
+                        };
+                        if let (Some(active), Some(local)) = (&mut world, &mut config.local) {
+                            active.send_chat(&format!("/gamemode {}", mode.as_flag()), &network);
+                            local.update(|saved| saved.mode = mode);
                         }
                     }
-                    MenuCommand::CycleTimeOfDay => {
-                        let cmd_str = menu.next_time_command();
+                    MenuCommand::SetAlwaysDay(always_day) => {
+                        if let (Some(active), Some(local)) = (&mut world, &mut config.local) {
+                            let command = if always_day { "set noon" } else { "cycle" };
+                            active.send_chat(&format!("/time {command}"), &network);
+                            local.update(|saved| saved.always_day = always_day);
+                        }
+                    }
+                    MenuCommand::SetTime(name) => {
+                        if let (Some(active), Some(local)) = (&mut world, &mut config.local) {
+                            // Setting the time also stops it.
+                            active.send_chat(&format!("/time set {name}"), &network);
+                            active.send_chat("/time cycle", &network);
+                            local.update(|saved| saved.always_day = false);
+                        }
+                    }
+                    MenuCommand::SetBrightness(brightness) => {
+                        options.brightness = brightness;
                         if let Some(active) = &mut world {
-                            active.send_chat(cmd_str, &network);
+                            active.lightmap_dirty = true;
                         }
                     }
                     MenuCommand::PickItem {
@@ -276,12 +325,14 @@ pub fn run_live(
                         window.set_relative_mouse(true);
                     }
                     MenuCommand::Quit => {
-                        if let Some(server) = config.local_server.as_mut() {
-                            server.set_paused(false);
-                        }
+                        set_paused(config.local.as_mut(), world.as_mut(), false);
                         break;
                     }
                 }
+            }
+
+            if was_open && !menu.is_open() {
+                options.store();
             }
 
             let (actions, look_delta) = input.sample(dt);
@@ -439,8 +490,7 @@ pub fn run_live(
                 active.upload_pending_meshes(gl, renderer, textures)?;
 
                 let mut pending_drop = input.drop_item_requested;
-                let mut ran = 0;
-                while Instant::now() >= active.next_tick && ran < MAX_FRAME_TICKS {
+                for _ in 0..active.clock.take_due(Instant::now()) {
                     let cues = active.step_tick(
                         &actions,
                         pending_drop.take(),
@@ -455,26 +505,17 @@ pub fn run_live(
                         };
                         audio.play(cue, vol);
                     }
-                    active.next_tick += TICK_DURATION;
-                    ran += 1;
-                }
-                if ran == MAX_FRAME_TICKS && Instant::now() > active.next_tick + TICK_DURATION {
-                    active.next_tick = Instant::now();
                 }
                 network.flush_frame();
 
                 if active.lightmap_dirty {
-                    let angle = celestial::celestial_angle(active.world_time_ticks as f64);
-                    let inputs = LightmapInputs {
-                        sky_darken: celestial::lightmap_sky_darken(angle, 0.0, 0.0),
-                        ..LightmapInputs::default()
-                    };
-                    textures.update_lightmap(gl, inputs);
+                    let light = world_lightmap(active.world_time_ticks, options.brightness);
+                    textures.update_lightmap(gl, light);
                     active.lightmap_dirty = false;
                 }
 
                 let render_now = Instant::now();
-                partial_tick = active.partial_tick(render_now);
+                partial_tick = active.clock.partial(render_now);
                 camera_pos = active.interpolated_eye(render_now);
                 rotation = active.rotation;
                 time_ticks = active.world_time_ticks;
@@ -587,8 +628,7 @@ pub fn run_live(
                         &hud_assets,
                         window.size,
                         input.mouse_pos,
-                        active.items.is_creative(),
-                        local_world,
+                        view,
                         active.items.selected_slot(),
                         &palette,
                     );
@@ -644,6 +684,22 @@ pub fn run_live(
     })();
 
     network.shutdown();
+    options.store();
+    if let Some(local) = config.local.take() {
+        pipeline.clear_frame(gl, window.size, [0.10, 0.14, 0.18]);
+        ui_renderer.begin(gl, window.size);
+        draw_loading_screen(
+            gl,
+            &mut ui_renderer,
+            window.size,
+            "SAVING WORLD...",
+            "PLEASE DO NOT SWITCH OFF YET",
+        );
+        ui_renderer.end(gl);
+        window.swap();
+        // Stopping the server writes the world.
+        drop(local);
+    }
     hud_assets.destroy(gl);
     ui_renderer.destroy(gl);
     entity_renderer.destroy(gl);

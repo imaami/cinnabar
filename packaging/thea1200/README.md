@@ -101,11 +101,19 @@ Running `sh run.sh` with no arguments opens the full-screen GLES 3.0 Title Scree
 launch saved worlds, create new Creative or Survival worlds, or delete worlds with confirmation.
 While running on `malifb`, `cinnabar-thea1200` silences Linux `fbcon` console echo (`KD_GRAPHICS` +
 raw `termios`, restored on exit/signal/panic) so held movement keys never draw over graphics.
-Local worlds start loopback `bedrock-local-server` (`-generator hills -starter-kit`) and
-`bedrock-core` with low-memory Go caps (`GOMEMLIMIT=80MiB` for the server, `64MiB` for core on
+Local worlds start `bedrock-local-server` (`-generator hills -starter-kit`) and `bedrock-core` over
+private Unix sockets with low-memory Go caps (`GOMEMLIMIT=48MiB` for the server, `32MiB` for core on
 `< 1.5 GiB` RAM hosts). Press `E` (or gamepad `Select`/`Y`) for the server-driven Creative Block
-Picker, `Esc` (or `Start`) for the Game Menu (switch Creative/Survival, change time of day, Save
-and Quit back to the Title Screen), and `F3` for the debug overlay.
+Picker, `Esc` (or `Start`) for the Game Menu and `F3` for the debug overlay.
+
+The world stands still while the Game Menu is open. It switches between Creative and Survival, keeps
+it always day (Bedrock's *Always Day*), sets the time of day and the brightness (50% by default, as
+in Bedrock), and saves and quits back to the Title Screen. Each world remembers its mode and *Always
+Day* in `worlds/<world>/cinnabar-world.txt`; the brightness holds for all of them and is kept in
+`cinnabar-options.txt`.
+
+Worlds are saved every two minutes, whenever the Game Menu opens and on quitting. Open the menu
+before switching the console off at the wall, or up to two minutes of play are lost.
 
 `assets/block-physics-v2259.bin` is included in the bundle for exact collision geometry. For full
 vanilla textures, sky, item icons, HUD sprites and sound effects, run `make assets` on a desktop
