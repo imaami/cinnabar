@@ -1,14 +1,20 @@
 package main
 
 import (
+	"strings"
+
 	"github.com/df-mc/dragonfly/server/block"
 	"github.com/df-mc/dragonfly/server/entity"
 	"github.com/df-mc/dragonfly/server/entity/effect"
 	"github.com/df-mc/dragonfly/server/item/enchantment"
 	"github.com/df-mc/dragonfly/server/player"
 	"github.com/df-mc/dragonfly/server/world"
+	"github.com/go-gl/mathgl/mgl64"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 )
+
+// bedGone is the text for players whose bed is no longer there.
+const bedGone = "%tile.bed.notValid"
 
 // HandleDeath tells the client what its death screen says, which Dragonfly never does.
 func (h *localPlayerHandler) HandleDeath(p *player.Player, src world.DamageSource, _ *bool) {
@@ -16,6 +22,37 @@ func (h *localPlayerHandler) HandleDeath(p *player.Player, src world.DamageSourc
 		// A connection that fails here also ends the session that reads from it.
 		_ = h.conn.WritePacket(deathInfo(p.Name(), src))
 	}
+}
+
+// HandleRespawn sends players back to the bed they used last, wherever they died. Dragonfly looks for
+// it only where they died, and calls a bed in another dimension gone.
+func (h *localPlayerHandler) HandleRespawn(p *player.Player, pos *mgl64.Vec3, w **world.World) {
+	if h.fog != nil {
+		h.fog.respawn(p, pos, w)
+		return
+	}
+	id, home := p.UUID(), *w
+	// The player arrives in a later transaction, which reads pos anew.
+	home.Do(func(tx *world.Tx) {
+		spawn := home.PlayerSpawn(id)
+		if bed, ok := tx.Block(spawn).(block.Bed); ok && bed.CanRespawnOn() {
+			if beside, ok := bed.SafeSpawn(spawn, tx); ok {
+				*pos = beside.Vec3Middle()
+				return
+			}
+		}
+		if spawn != home.Spawn() && h.conn != nil {
+			_ = h.conn.WritePacket(&packet.Text{TextType: packet.TextTypeTranslation, NeedsTranslation: true, Message: bedGone})
+		}
+	})
+}
+
+// WritePacket holds back what Dragonfly says about beds. HandleRespawn says it when it is true.
+func (c *flySpeedConn) WritePacket(pk packet.Packet) error {
+	if text, ok := pk.(*packet.Text); ok && strings.HasSuffix(text.Message, bedGone) {
+		return nil
+	}
+	return c.Conn.WritePacket(pk)
 }
 
 // deathInfo is the death of the player called name through src: a text of the game's own language

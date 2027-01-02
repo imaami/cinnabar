@@ -88,11 +88,9 @@ func (s fogResetScene) GenerateChunk(pos world.ChunkPos, c *chunk.Chunk) {
 	}
 }
 
-// HandleRespawn keeps the respawn observation independent of a second dimension change.
-func (h *localPlayerHandler) HandleRespawn(p *player.Player, pos *mgl64.Vec3, w **world.World) {
-	if h.fog != nil {
-		*pos, *w = fogSpawn.Vec3Middle(), p.Tx().World()
-	}
+// respawn keeps the respawn observation independent of a second dimension change.
+func (*fogResetFixture) respawn(p *player.Player, pos *mgl64.Vec3, w **world.World) {
+	*pos, *w = fogSpawn.Vec3Middle(), p.Tx().World()
 }
 
 type fogResetFixture struct {
