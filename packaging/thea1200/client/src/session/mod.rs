@@ -7,6 +7,7 @@ mod block_entities;
 pub mod client;
 pub mod core_process;
 pub mod death;
+mod frame_log;
 mod hand;
 mod happenings;
 mod hearing;

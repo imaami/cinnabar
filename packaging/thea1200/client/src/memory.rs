@@ -42,6 +42,17 @@ pub fn summary() -> String {
     summary_of(&files)
 }
 
+/// How many pages this program had to read from disk so far. With too little memory, it reads its
+/// own code again and again.
+pub fn disk_reads() -> u64 {
+    // SAFETY: the system fills in the numbers, which are valid as zeros.
+    unsafe {
+        let mut used = std::mem::zeroed::<libc::rusage>();
+        libc::getrusage(libc::RUSAGE_SELF, &mut used);
+        u64::try_from(used.ru_majflt).unwrap_or(0)
+    }
+}
+
 /// A file's contents for the rest of the game. They stay on disk: the system reads what is needed
 /// and may forget it again, which it cannot do with a copy in this program's memory.
 pub fn file(path: &Path) -> io::Result<&'static [u8]> {

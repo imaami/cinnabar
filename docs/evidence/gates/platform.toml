@@ -89,6 +89,13 @@ summary = "cinnabar-thea1200 plays no music, records, moods of caves, sounds of 
 closes_when = "cinnabar-thea1200 plays everything that the desktop client plays."
 
 [[gap]]
+id = "platform-thea1200-memory"
+kind = "unverified"
+paths = ["packaging/thea1200/client/src/memory.rs", "packaging/thea1200/client/src/session/frame_log.rs", "tools/localserver/thrifty_db.go"]
+summary = "cinnabar-thea1200 fits into the console's memory without rereading itself from the USB stick only in an emulation of the console."
+closes_when = "A physical THEA1200 flies through new land for half an hour, and the log of pauses names none that waited for the disk."
+
+[[gap]]
 id = "platform-browser-client"
 kind = "defect"
 paths = ["crates/session-scope", "web/client"]

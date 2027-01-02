@@ -30,6 +30,22 @@ container screens, as on the desktop, and `gles/screens.rs` draws them. To fit t
 the client keeps only the definitions and artwork these screens use, and a font without Chinese,
 Japanese and Korean characters.
 
+### Memory
+
+Without swap, the system makes room by dropping pages of the running programs' own code, and reads
+them from the USB stick again when they are needed. A game that outgrows the console's memory
+therefore freezes for seconds at a time. In an emulation of the console, a flight through new land
+settles at about 190 MiB for the client, its two Go programs and the GPU together. Measure that
+before and after adding anything that stays in memory, and where possible:
+
+- leave files on the stick with `memory::file`, since the system may drop what it can read again,
+- keep pictures only on the GPU once they are uploaded,
+- write changing vertices through `gles/ring.rs`, because the driver takes new memory for every
+  buffer that is made anew.
+
+Where memory is scarce, the client starts its server with `-low-memory`, which unloads land out of
+sight within seconds and keeps the buffers of its database small.
+
 ## Run locally on desktop Linux
 
 ```sh
@@ -146,8 +162,8 @@ stands close and sets wood on fire, as in Bedrock.
 Worlds are saved every two minutes, whenever the Game Menu opens and on quitting. Open the menu
 before switching the console off at the wall, or up to two minutes of play are lost.
 
-`cinnabar.log` beside `run.sh` has the messages of the last start. Its lines with `MemTotal=` tell how
-much of the console's memory was in use as the game started and as a world closed.
+`cinnabar.log` beside `run.sh` has the messages of the last start. It names the game's pauses, what
+each of them waited for, and after `MemTotal=` how much of the console's memory was in use.
 
 `worlds/cinnabar-device.json` tells the worlds who the player is. Keep it with them when copying
 them to another drive: without it every world greets a new player, at the spawn point with an empty

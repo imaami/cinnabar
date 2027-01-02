@@ -17,6 +17,7 @@ use crate::screens::{self, Devices, Screens};
 use crate::sdl::Window;
 use crate::session::artwork::{self, Artwork};
 use crate::session::core_process::{CoreConnection, OwnedCore};
+use crate::session::frame_log::FrameLog;
 use crate::session::happenings::Happenings;
 use crate::session::hearing::Hearing;
 use crate::session::items::PlayerItems;
@@ -234,6 +235,7 @@ pub fn run_live(
     let mut on_screen = false;
     let started = Instant::now();
     let mut last_frame = started;
+    let mut frame_log = FrameLog::new(started, memory::disk_reads());
     let mut show_debug = false;
     let mut shown_light = None;
     let mut eye_brightness = EyeBrightness::default();
@@ -248,6 +250,9 @@ pub fn run_live(
                 .as_secs_f32()
                 .clamp(0.001, 0.1);
             last_frame = now;
+            if let Some(line) = frame_log.next_frame(now, memory::disk_reads()) {
+                println!("{line}: {}", memory::summary());
+            }
             smoothed_fps = smoothed_fps * 0.9 + (1.0 / dt) * 0.1;
 
             let was_open = menu.is_open();
@@ -370,6 +375,8 @@ pub fn run_live(
                 ensure!(!config.smoke, "live smoke interrupted");
                 break;
             }
+
+            frame_log.did("for input", Instant::now());
 
             // 1. Drain control events (bootstrap, send confirmations, disconnects).
             loop {
@@ -623,6 +630,8 @@ pub fn run_live(
                 );
             }
 
+            frame_log.did("for the world", Instant::now());
+
             // 3. Render current frame: Sky -> Terrain -> Entities/Outline -> Hand -> HUD/Menu.
             let [w, h] = window.size;
             let aspect = w as f32 / h.max(1) as f32;
@@ -659,6 +668,7 @@ pub fn run_live(
                 };
                 let font = screens.loaded().map(|screens| Arc::clone(screens.font()));
                 draws = world_painter.draw(gl, active, terrain, font.as_deref(), &moment);
+                frame_log.did("to draw the world", Instant::now());
 
                 ui_renderer.begin(gl, window.size);
                 if draws == 0 && renderer.resident_sub_chunks() == 0 {
@@ -759,6 +769,7 @@ pub fn run_live(
                 ui_renderer.end(gl);
             }
 
+            frame_log.did("to draw screens", Instant::now());
             audio.pump(window, now);
 
             if config.smoke && draws > 0 {
@@ -787,7 +798,9 @@ pub fn run_live(
                 );
                 break;
             }
+            frame_log.did("for sound", Instant::now());
             window.swap();
+            frame_log.did("in the graphics driver", Instant::now());
         }
         Ok(())
     })();
