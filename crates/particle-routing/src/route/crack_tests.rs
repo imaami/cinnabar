@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 use assets::{
     BlockFlags, BlockOverlay, BlockVisual, ContributorRole, LightProperties, Material,
@@ -83,7 +85,7 @@ fn stream(hashes: bool) -> WorldStream {
     )
 }
 
-/// Routes one packet through the app and advances its synthetic terrain emitter.
+/// Routes one packet through the routing and advances its synthetic terrain emitter.
 fn route(stream: &WorldStream, event_id: i32, data: i32) -> ParticleSystem {
     let registry = sim::CollisionRegistry::default();
     let world = StreamParticleWorld::new(stream, &registry, None);
@@ -105,7 +107,7 @@ fn route(stream: &WorldStream, event_id: i32, data: i32) -> ParticleSystem {
     route_level_event(
         &mut system,
         &routing,
-        &mut sound_routing::EchoLedger::default(),
+        &mut EchoLedger::default(),
         &protocol::LevelParticleEvent {
             event_id,
             position: [8.5; 3],

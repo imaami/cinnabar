@@ -1,8 +1,12 @@
+use std::sync::Arc;
+
 use super::*;
-use particles::{EmptyWorld, ParticleView, TOTEM_PARTICLE_EFFECT};
+use crate::{route::follow_bound_emitters, world::StreamParticleWorld};
+use assets::NetworkIdMode;
+use particles::{EmptyWorld, TOTEM_PARTICLE_EFFECT};
 
 /// Supplies distinguishable authored steady and manual effects without game assets.
-pub(super) fn system() -> ParticleSystem {
+pub(crate) fn system() -> ParticleSystem {
     let mut system = ParticleSystem::default();
     for (name, rate) in [
         (
@@ -23,7 +27,7 @@ pub(super) fn system() -> ParticleSystem {
 }
 
 /// Gives the routing boundary a player with an explicit native-position offset.
-pub(super) fn stream() -> WorldStream {
+pub(crate) fn stream() -> WorldStream {
     let mut stream = WorldStream::new(protocol::WorldBootstrap {
         dimension: 0,
         local_player_runtime_id: 1,

@@ -1,4 +1,6 @@
 use super::*;
+use crate::world::StreamParticleWorld;
+use assets::NetworkIdMode;
 
 /// A system with minimal authored fishing effects, so emitter counts reflect routing alone.
 fn system() -> ParticleSystem {

@@ -1,3 +1,5 @@
+//! What particles see of the live world: solid blocks, light and water.
+
 use std::cell::{Cell, RefCell};
 
 use assets::{
@@ -5,6 +7,7 @@ use assets::{
     seasonal_foliage::seasonal_foliage_cell_shelters,
 };
 use chunk_pipeline::WorldStream;
+use gameplay::movement::PhysicsCollisionRegistries;
 use particles::{BlockIdentity, CollisionBoxes, Fluid, ParticleWorld};
 use sim::{
     BlockPhysicsFlags, CollisionRegistry, CollisionWorld, PaletteWorld, ParticleCollisionScan,
@@ -21,21 +24,21 @@ struct ColumnLight {
 }
 
 /// Live-session world access for particle collision, lighting and fluid checks.
-pub(super) struct StreamParticleWorld<'a> {
+pub struct StreamParticleWorld<'a> {
     stream: &'a WorldStream,
     scan: RefCell<ParticleCollisionScan<'a>>,
     light_range: Option<protocol::DimensionRange>,
     light_columns: [Cell<Option<ColumnLight>>; LIGHT_COLUMNS_SIDE * LIGHT_COLUMNS_SIDE],
-    identities: Option<&'a client_interaction::movement::PhysicsCollisionRegistries>,
+    identities: Option<&'a PhysicsCollisionRegistries>,
 }
 
 impl<'a> StreamParticleWorld<'a> {
     /// Binds a test stream without a previous frame.
     #[cfg(test)]
-    pub(super) fn new(
+    pub(crate) fn new(
         stream: &'a WorldStream,
         registry: &'a CollisionRegistry,
-        identities: Option<&'a client_interaction::movement::PhysicsCollisionRegistries>,
+        identities: Option<&'a PhysicsCollisionRegistries>,
     ) -> Self {
         Self::with_scratch(
             stream,
@@ -46,10 +49,10 @@ impl<'a> StreamParticleWorld<'a> {
     }
 
     /// Binds all particle reads to this frame's world and registry.
-    pub(super) fn with_scratch(
+    pub fn with_scratch(
         stream: &'a WorldStream,
         registry: &'a CollisionRegistry,
-        identities: Option<&'a client_interaction::movement::PhysicsCollisionRegistries>,
+        identities: Option<&'a PhysicsCollisionRegistries>,
         scratch: ParticleCollisionScratch,
     ) -> Self {
         let palette = PaletteWorld::new(
@@ -68,18 +71,18 @@ impl<'a> StreamParticleWorld<'a> {
     }
 
     /// Only buffer capacity carries over to the next frame.
-    pub(super) fn into_scratch(self) -> ParticleCollisionScratch {
+    pub fn into_scratch(self) -> ParticleCollisionScratch {
         self.scan.into_inner().into_scratch()
     }
 
     /// The network runtime id at a block cell, when that chunk is loaded.
-    pub(super) fn block_runtime_id(&self, block: [i32; 3]) -> Option<u32> {
+    pub(crate) fn block_runtime_id(&self, block: [i32; 3]) -> Option<u32> {
         self.scan.borrow().world().primary_runtime_id(block).ok()
     }
 
     /// Native colour shelter uses the un-reordered main/extra storage pair,
     /// not collision contributors or the below-block material admission.
-    pub(super) fn seasonal_cell_shelters(&self, [x, y, z]: [i32; 3]) -> bool {
+    pub(crate) fn seasonal_cell_shelters(&self, [x, y, z]: [i32; 3]) -> bool {
         let store = self.stream.collision_store();
         let key = SubChunkKey::new(self.stream.current_dimension(), x >> 4, y >> 4, z >> 4);
         if !store.is_sub_chunk_loaded(key) {

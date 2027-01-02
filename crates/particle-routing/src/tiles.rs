@@ -1,3 +1,5 @@
+//! Pieces of blocks in their texture and colour.
+
 use assets::{MATERIAL_FLAG_TINT_MASK, NetworkIdMode};
 use chunk_pipeline::WorldStream;
 use particles::{
@@ -6,12 +8,13 @@ use particles::{
 };
 
 /// A block-textured particle tile with its gamma-space material tint.
-pub(super) struct BlockTile {
-    pub(super) tile: TileRequest,
-    pub(super) tint: [f32; 4],
+pub struct BlockTile {
+    pub tile: TileRequest,
+    pub tint: [f32; 4],
 }
 
-pub(super) fn block_tile(
+/// The tile and tint of the block `network_id` at `block`; `None` for unknown blocks.
+pub fn block_tile(
     system: &particles::ParticleSystem,
     stream: &WorldStream,
     mode: NetworkIdMode,
@@ -26,7 +29,7 @@ pub(super) fn block_tile(
 }
 
 /// Resolves stage or biome colour, using the dimension fallback until its column arrives.
-pub(super) fn biome_tint(stream: &WorldStream, flags: u32, block: [i32; 3]) -> [f32; 4] {
+pub(crate) fn biome_tint(stream: &WorldStream, flags: u32, block: [i32; 3]) -> [f32; 4] {
     if let Some(tint) = material_stage_tint(flags) {
         return tint;
     }

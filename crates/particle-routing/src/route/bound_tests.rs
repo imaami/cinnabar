@@ -1,5 +1,6 @@
 //! An effect that a packet binds to an actor keeps its exact offset, however far from the origin.
 use super::*;
+use crate::notices::totem_tests;
 use particles::{EmptyWorld, ParticleView, TOTEM_PARTICLE_EFFECT};
 
 #[test]

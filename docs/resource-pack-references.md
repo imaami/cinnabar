@@ -70,7 +70,7 @@ pack's explicit UI descriptions establish the current user-visible stack order.
 | Sounds | `audio/server.rs::ServerSoundPack::from_view`, generation mailbox, `audio/engine.rs::poll_server` | `sounds/sound_definitions.json`, `sounds.json`, audio bytes; publish new optional sound snapshot |
 | Glyph sheets | `crates/client-packs/src/glyph_sheets.rs` | `font/glyph_XX.png`, clear absent overrides to base; general font configuration/TTF replacement is not implemented by this existing reader |
 | Language | `resource_packs.rs::merged_server_lang` | `texts/en_US.lang` plus startup-selected locale |
-| Particles | Startup particle carrier and `app/src/particles` | Initially no server-stack reader; requires an added compiler adapter and render atlas invalidation |
+| Particles | Startup particle carrier, `crates/particle-routing` and `app/src/particles` | Initially no server-stack reader; requires an added compiler adapter and render atlas invalidation |
 | Biome colors/colormaps | Runtime world assets and stream biome tint resolution | Initially carrier-only; requires base-preserving biome overlay and tint revision refresh |
 | Fog/sky | Startup atmosphere carrier, atmosphere texture/render resources | Initially carrier-only; requires fallback-preserving atmosphere overlay, detached compilation, and GPU identity refresh |
 

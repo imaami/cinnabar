@@ -34,7 +34,7 @@ fn system() -> ParticleSystem {
 }
 
 #[test]
-fn snowball_packets_each_emit_one_fragment_through_the_app_route() {
+fn snowball_packets_each_emit_one_fragment_through_the_route() {
     let stream = WorldStream::new(protocol::WorldBootstrap {
         dimension: 0,
         local_player_runtime_id: 1,
@@ -54,7 +54,7 @@ fn snowball_packets_each_emit_one_fragment_through_the_app_route() {
         icons: Some(&icons),
     };
     let mut system = system();
-    let mut break_echoes = sound_routing::EchoLedger::default();
+    let mut break_echoes = EchoLedger::default();
     for _ in 0..ITEM_ICON_PARTICLES {
         route_level_event(
             &mut system,

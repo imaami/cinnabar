@@ -747,7 +747,7 @@ closes_when = "One table draws every span."
 [[gap]]
 id = "world-chest-break-particles"
 kind = "unverified"
-paths = ["crates/render-model/src/block_entity/chest.rs", "app/src/particles"]
+paths = ["crates/render-model/src/block_entity/chest.rs", "crates/particle-routing/src"]
 summary = "Chest particles, custom destruction overrides and in-world mining particles lack matched captures."
 closes_when = "Matched captures pass."
 

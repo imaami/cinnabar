@@ -21,11 +21,8 @@ use particles::{
     },
 };
 
-use super::world_adapter::StreamParticleWorld;
-use {
-    client_interaction::movement::PhysicsCollisionRegistries,
-    gameplay::movement::MAX_LOCAL_PHYSICS_TICKS_PER_FRAME,
-};
+use crate::world::StreamParticleWorld;
+use gameplay::movement::{MAX_LOCAL_PHYSICS_TICKS_PER_FRAME, PhysicsCollisionRegistries};
 
 mod candle;
 mod color;
@@ -59,8 +56,9 @@ impl AmbientKind {
     }
 }
 
+/// The particles that blocks near the camera give off by themselves.
 #[derive(Default)]
-pub(super) struct AmbientParticles {
+pub struct AmbientParticles {
     sampler: Sampler,
     random: AmbientRandom,
     accumulated_nanos: u128,
@@ -73,7 +71,8 @@ pub(super) struct AmbientParticles {
 }
 
 impl AmbientParticles {
-    pub(super) fn reset(&mut self) {
+    /// Forgets the previous world.
+    pub fn reset(&mut self) {
         self.sampler = Sampler::default();
         self.accumulated_nanos = 0;
         self.kinds.clear();
@@ -85,7 +84,7 @@ impl AmbientParticles {
     /// Vanilla runs ambient block particles once per
     /// world tick, not once per rendered frame. This clock must not depend on
     /// movement packet admission. Reuse the world tick duration and app catch-up bound.
-    pub(super) fn drive(
+    pub fn drive(
         &mut self,
         elapsed: Duration,
         view: &ParticleView,
@@ -95,9 +94,9 @@ impl AmbientParticles {
         system: &mut ParticleSystem,
     ) {
         let due = self.due_ticks(elapsed);
-        self.diagnostics.enabled = bevy::log::tracing::enabled!(
+        self.diagnostics.enabled = tracing::enabled!(
             target: "cinnabar::ambient_leaves",
-            bevy::log::Level::DEBUG
+            tracing::Level::DEBUG
         );
         if due == 0 {
             self.diagnostics.idle(elapsed);

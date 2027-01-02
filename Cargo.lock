@@ -2371,6 +2371,7 @@ dependencies = [
  "pack-entity-compiler",
  "pack-json",
  "pack-runtime",
+ "particle-routing",
  "particles",
  "player-state",
  "profiling",
@@ -7269,6 +7270,31 @@ dependencies = [
  "redox_syscall 0.5.18",
  "smallvec",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "particle-routing"
+version = "0.4.6"
+dependencies = [
+ "actor-animation",
+ "assets",
+ "block-transform",
+ "chunk-pipeline",
+ "client-world",
+ "gameplay",
+ "meshing",
+ "particles",
+ "protocol",
+ "protocol-ids",
+ "render-api",
+ "sim",
+ "simulation-clock",
+ "sound-routing",
+ "test-alloc",
+ "test-time",
+ "tracing",
+ "web-time",
+ "world",
 ]
 
 [[package]]

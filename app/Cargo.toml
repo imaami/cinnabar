@@ -114,6 +114,7 @@ oreui = { path = "../crates/oreui" }
 mod-ui = { path = "../crates/mod-ui" }
 mod-api = { path = "../crates/mod-api" }
 mod-render = { path = "../crates/mod-render" }
+particle-routing = { path = "../crates/particle-routing" }
 particles = { path = "../crates/particles" }
 resource-pack = { path = "../crates/resource-pack" }
 sim = { path = "../crates/sim" }

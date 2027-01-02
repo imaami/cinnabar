@@ -5,7 +5,7 @@ use assets::BIOME_TINT_FLAG_SEASONAL_FOLIAGE;
 use chunk_pipeline::WorldStream;
 use particles::tiles::{column_exposed, seasonal_tint};
 
-use super::super::{tiles::biome_tint, world_adapter::StreamParticleWorld};
+use crate::{tiles::biome_tint, world::StreamParticleWorld};
 
 #[cfg(test)]
 mod tests;

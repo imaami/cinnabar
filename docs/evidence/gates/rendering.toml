@@ -465,7 +465,7 @@ closes_when = "A version-matched capture shows the effect, origin, count and rep
 [[gap]]
 id = "rendering-particle-constants"
 kind = "provisional"
-paths = ["app/src/particles/drive.rs", "crates/particles/src/triggers.rs"]
+paths = ["crates/particle-routing/src/route.rs", "crates/particles/src/triggers.rs"]
 summary = "Break and crack piece counts and the interval between mining hit bursts are unmeasured."
 closes_when = "Native values replace them."
 

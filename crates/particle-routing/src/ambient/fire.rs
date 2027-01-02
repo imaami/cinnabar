@@ -8,10 +8,8 @@ use particles::{
 };
 
 use super::AmbientParticles;
-use {
-    crate::particles::world_adapter::StreamParticleWorld,
-    client_interaction::movement::PhysicsCollisionRegistries,
-};
+use crate::world::StreamParticleWorld;
+use gameplay::movement::PhysicsCollisionRegistries;
 
 const NEIGHBORS: [(BlockFace, [i32; 3]); 6] = [
     (BlockFace::West, [-1, 0, 0]),

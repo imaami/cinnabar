@@ -1,5 +1,7 @@
 use super::*;
-use particles::{EmptyWorld, ParticleView};
+use crate::world::StreamParticleWorld;
+use assets::NetworkIdMode;
+use particles::EmptyWorld;
 
 // Feeding a baby animal arrives as event 60 after the Feed event; it drew nothing before.
 #[test]

@@ -2,23 +2,20 @@ use actor_animation::ActorClipEffects;
 use bevy::prelude::IntoScheduleConfigs;
 use std::sync::Arc;
 
-use assets::{NetworkIdMode, RuntimeIconCatalog};
+use assets::RuntimeIconCatalog;
 use bevy::camera::Projection;
 use bevy::prelude::{
     App, DetectChangesMut, Local, MessageReader, Query, Res, ResMut, Resource, Time, Transform,
     Update, With, resource_exists,
 };
 use chunk_pipeline::WorldStream;
-use client_world::{ActorParticleOrigin, ActorStatusNotice, ParticleQueue};
-use particles::{
-    Fluid, ITEM_ICON_PARTICLES, LevelParticle, ParticleSystem, ParticleWorld, SpawnRequest,
-    block_break_request, block_crack_request, burst_requests, classify_level_event,
-    crack_cadence_due, critical_hit_request, dragon_egg_teleport_requests, eating_item_request,
-    face_toward, fish_tease_cell, fish_tease_request, fish_trail_requests, fishing_bite_requests,
-    item_icon_request, named_request, native_request, parse_molang_variables, terrain_request,
-    tiles::item_tile, totem_activation_request,
+use client_world::{ActorStatusNotice, ParticleQueue};
+use particle_routing::{
+    AmbientParticles, Routing, StreamParticleWorld, follow_bound_emitters, route_block_break,
+    route_event, route_notice, spawn_local_bite, spawn_mining_cracks,
 };
-use protocol::{ActorStatusKind, ParticleEvent, SpawnParticleEffectEvent};
+use particles::{ParticleSystem, crack_cadence_due, named_request};
+use protocol::ParticleEvent;
 use render_scene::{
     CameraPositionRemainder, ParticleGpuFrame, ParticleSimulation, RainSplashQueue, particle_view,
     update_particle_frame,
@@ -29,12 +26,7 @@ use super::actors::{
     ActorParticleCommand, ActorParticleFrame, follow_actor_particles, play_clip_effects,
     queue_actor_particles, route_actor_particles,
 };
-use super::{
-    ambient::AmbientParticles,
-    cosmetics::CosmeticEmitters,
-    tiles::{BlockTile, block_tile},
-    world_adapter::StreamParticleWorld,
-};
+use super::cosmetics::CosmeticEmitters;
 use {
     client_interaction::{
         movement::PhysicsCollisionRegistries, survival_mining::SurvivalMiningRuntime,
@@ -46,35 +38,6 @@ use {
 mod brush_dust;
 mod idle;
 pub(crate) use brush_dust::LocalBrushDust;
-
-#[cfg(test)]
-#[path = "drive/baby_age_tests.rs"]
-mod baby_age_tests;
-#[cfg(test)]
-#[path = "drive/bite_tests.rs"]
-mod bite_tests;
-#[cfg(test)]
-#[path = "drive/bound_tests.rs"]
-mod bound_tests;
-#[cfg(test)]
-#[path = "drive/snowball_tests.rs"]
-mod snowball_tests;
-
-#[cfg(test)]
-#[path = "drive/totem_tests.rs"]
-mod totem_tests;
-
-#[cfg(test)]
-#[path = "drive/break_tests.rs"]
-mod break_tests;
-
-#[cfg(test)]
-#[path = "drive/crack_tests.rs"]
-mod crack_tests;
-
-#[cfg(test)]
-#[path = "drive/fishing_tests.rs"]
-mod fishing_tests;
 
 #[cfg(test)]
 #[path = "drive/worldless_tests.rs"]
@@ -136,19 +99,10 @@ impl ParticleInbox {
 #[derive(Resource, Clone)]
 pub(crate) struct ParticleIcons(pub(crate) Arc<RuntimeIconCatalog>);
 
-const MAX_CRACKING_BLOCKS: usize = 8;
 const MAX_QUEUED_INBOX: usize = 512;
 const MAX_RAIN_SPLASHES_PER_FRAME: usize = 64;
-const IDENTITY_BASIS: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-const BLOCK_BREAK_EFFECT: &str = assets::facts::ParticleEffect::BlockDestruct.identifier();
 const RAIN_SPLASH_EFFECT: &str = assets::facts::ParticleEffect::RainSplashParticle.identifier();
-/// Height fraction of an actor's box where head-level effects originate.
-const HEAD_HEIGHT_FRACTION: f32 = 0.9;
-/// Height fraction of an actor's box where body-centred effects originate.
-const BODY_HEIGHT_FRACTION: f32 = 0.5;
-/// Item pieces per icon-crack event.
-const ITEM_ICON_PIECES: f32 = ITEM_ICON_PARTICLES as f32;
 
 pub(crate) fn drain_committed_particles(stream: &mut WorldStream, inbox: &mut ParticleInbox) {
     inbox.clip_effects.extend(stream.take_actor_clip_effects());
@@ -188,502 +142,6 @@ pub(crate) fn configure_particles(app: &mut App) {
                 // A late session end's restart can wait for the end of the frame.
                 .after_ignore_deferred(crate::environment::update_seasonal_foliage),
         );
-}
-
-fn floor_cell(position: [f32; 3]) -> [i32; 3] {
-    position.map(|c| c.floor() as i32)
-}
-
-/// Routes either a wire spawn or a client-generated spawn from a completed actor tick.
-fn route_spawn(
-    system: &mut ParticleSystem,
-    stream: &WorldStream,
-    event: &SpawnParticleEffectEvent,
-    origin: Option<ActorParticleOrigin>,
-) {
-    let mut position = event.position;
-    let mut bound = None;
-    if let Some(unique_id) = event.actor_unique_id {
-        // The position is relative to the attached actor, which the emitter then follows.
-        let Some(actor) = stream.authority().actor_by_unique_id(unique_id) else {
-            return;
-        };
-        bound = Some((actor.runtime_id, event.position));
-        for (component, base) in position.iter_mut().zip(actor.position) {
-            *component += base;
-        }
-    }
-    let variables = event
-        .molang_variables
-        .as_deref()
-        .map(parse_molang_variables)
-        .unwrap_or_default();
-    let request = SpawnRequest {
-        effect: event.effect.to_string(),
-        position,
-        position_remainder: origin.map_or([0.0; 3], |origin| origin.position_remainder),
-        variables,
-        bound,
-        ..SpawnRequest::default()
-    };
-    if let Some(origin) = origin {
-        system.spawn_actor_tick(
-            &request,
-            origin.actor.runtime_id,
-            origin.actor.spawn_revision,
-        );
-    } else {
-        system.spawn(&request);
-    }
-}
-
-/// Everything a trigger needs to resolve blocks and items.
-struct Routing<'a, 'w> {
-    world: &'a StreamParticleWorld<'w>,
-    stream: &'a WorldStream,
-    mode: NetworkIdMode,
-    icons: Option<&'a RuntimeIconCatalog>,
-}
-
-/// Emits destruction particles using an already-resolved block tile.
-fn spawn_block_break(system: &mut ParticleSystem, block: [i32; 3], found: BlockTile) {
-    system.spawn_terrain(&block_break_request(
-        BLOCK_BREAK_EFFECT,
-        block,
-        found.tile,
-        found.tint,
-    ));
-}
-
-/// Records a break echo only after its texture has been resolved for rendering.
-///
-/// A local break can be predicted before the server's `LevelEventPacket` arrives. If its
-/// texture is unavailable, the local particle spawn is skipped and the packet must remain
-/// eligible to provide the authoritative effect.
-fn route_block_break(
-    system: &mut ParticleSystem,
-    routing: &Routing<'_, '_>,
-    echoes: &mut sound_routing::EchoLedger,
-    origin: sound_routing::EchoOrigin,
-    runtime_id: i32,
-    block: [i32; 3],
-    now: f64,
-) {
-    let found = block_tile(
-        system,
-        routing.stream,
-        routing.mode,
-        runtime_id as u32,
-        block,
-    );
-    if !admit_break_echo(echoes, origin, block, now, found.is_some()) {
-        return;
-    }
-    spawn_block_break(
-        system,
-        block,
-        found.expect("renderable break echo has a resolved block tile"),
-    );
-}
-
-/// Pairs only destruction effects that have a renderable texture with their server echo.
-fn admit_break_echo(
-    echoes: &mut sound_routing::EchoLedger,
-    origin: sound_routing::EchoOrigin,
-    block: [i32; 3],
-    now: f64,
-    renderable: bool,
-) -> bool {
-    renderable
-        && echoes.admit(
-            origin,
-            "break",
-            sound_routing::EchoSubject::Cell(block),
-            sound_routing::BLOCK_ECHO_SECONDS,
-            now,
-        )
-}
-
-/// Emits a local mining crack using the block currently in the world.
-fn spawn_crack(system: &mut ParticleSystem, routing: &Routing<'_, '_>, block: [i32; 3], face: u8) {
-    let Some(runtime_id) = routing.world.block_runtime_id(block) else {
-        return;
-    };
-    spawn_block_crack(system, routing, block, runtime_id, face);
-}
-
-/// Emits a crack for the supplied block identity, even if the world cell has since changed.
-fn spawn_block_crack(
-    system: &mut ParticleSystem,
-    routing: &Routing<'_, '_>,
-    block: [i32; 3],
-    runtime_id: u32,
-    face: u8,
-) {
-    if let Some(found) = block_tile(system, routing.stream, routing.mode, runtime_id, block) {
-        system.spawn_terrain(&block_crack_request(
-            BLOCK_BREAK_EFFECT,
-            block,
-            face,
-            found.tile,
-            found.tint,
-        ));
-    }
-}
-
-fn spawn_item_icon(
-    system: &mut ParticleSystem,
-    routing: &Routing<'_, '_>,
-    identifier: &str,
-    aux: i32,
-    position: [f32; 3],
-    count: f32,
-) {
-    let Some(icons) = routing.icons else {
-        return;
-    };
-    if let Some(tile) = item_tile(icons, identifier, aux.max(0) as u32) {
-        system.spawn(&item_icon_request(position, tile, count));
-    }
-}
-
-fn spawn_item_icon_by_id(
-    system: &mut ParticleSystem,
-    routing: &Routing<'_, '_>,
-    network_id: i32,
-    aux: i32,
-    position: [f32; 3],
-) {
-    if let Some(identifier) = routing.stream.authority().item_identifier(network_id) {
-        spawn_item_icon(
-            system,
-            routing,
-            &identifier,
-            aux,
-            position,
-            ITEM_ICON_PIECES,
-        );
-    }
-}
-
-fn route_level_event(
-    system: &mut ParticleSystem,
-    routing: &Routing<'_, '_>,
-    break_echoes: &mut sound_routing::EchoLedger,
-    event: &protocol::LevelParticleEvent,
-    now: f64,
-    sequence: u64,
-) {
-    let protocol::LevelParticleEvent {
-        event_id,
-        position,
-        data,
-    } = *event;
-    match classify_level_event(event_id, data) {
-        Some(LevelParticle::DragonEggTeleport { displacement }) => {
-            for request in dragon_egg_teleport_requests(position, displacement, sequence) {
-                system.spawn(&request);
-            }
-        }
-        Some(LevelParticle::Named {
-            effect,
-            spell_color,
-        }) => {
-            system.spawn(&native_request(effect, position, spell_color));
-        }
-        Some(LevelParticle::Note { color }) => {
-            let mut request =
-                native_request(assets::facts::ParticleEffect::NoteParticle, position, None);
-            request.variables = vec![
-                ("note_color.r".into(), color[0]),
-                ("note_color.g".into(), color[1]),
-                ("note_color.b".into(), color[2]),
-            ];
-            system.spawn(&request);
-        }
-        Some(LevelParticle::BlockBreak { runtime_id }) => {
-            route_block_break(
-                system,
-                routing,
-                break_echoes,
-                sound_routing::EchoOrigin::Packet,
-                runtime_id,
-                floor_cell(position),
-                now,
-            );
-        }
-        Some(LevelParticle::Terrain { runtime_id }) => {
-            let block = floor_cell(position);
-            if let Some(found) = block_tile(
-                system,
-                routing.stream,
-                routing.mode,
-                runtime_id as u32,
-                block,
-            ) {
-                system.spawn(&terrain_request(
-                    BLOCK_BREAK_EFFECT,
-                    block,
-                    found.tile,
-                    found.tint,
-                ));
-            }
-        }
-        Some(LevelParticle::BlockCrack { runtime_id, face }) => {
-            spawn_block_crack(
-                system,
-                routing,
-                floor_cell(position),
-                runtime_id as u32,
-                face,
-            );
-        }
-        Some(LevelParticle::ItemIcon { network_id, aux }) => {
-            spawn_item_icon_by_id(system, routing, network_id, aux, position);
-        }
-        Some(LevelParticle::FixedItemIcon { identifier, count }) => {
-            spawn_item_icon(system, routing, identifier, 0, position, count as f32);
-        }
-        None => {}
-    }
-}
-
-fn burst(system: &mut ParticleSystem, effect: &str, origin: [f32; 3], pieces: u64, seed: u64) {
-    for request in burst_requests(effect, origin, pieces, seed) {
-        system.spawn(&request);
-    }
-}
-
-fn route_notice(
-    system: &mut ParticleSystem,
-    routing: &Routing<'_, '_>,
-    notice: &ActorStatusNotice,
-) {
-    let height = notice.height.unwrap_or(1.0);
-    let mut head = notice.position;
-    head[1] += height * HEAD_HEIGHT_FRACTION;
-    let seed = notice.runtime_id;
-    // Piece counts follow the vanilla effects but need independent measurement.
-    match notice.kind {
-        ActorStatusKind::TamingSucceeded | ActorStatusKind::LoveHearts => {
-            burst(
-                system,
-                assets::facts::ParticleEffect::HeartParticle.identifier(),
-                head,
-                7,
-                seed,
-            );
-        }
-        ActorStatusKind::TamingFailed => {
-            burst(
-                system,
-                assets::facts::ParticleEffect::BasicSmokeParticle.identifier(),
-                head,
-                7,
-                seed,
-            );
-        }
-        ActorStatusKind::VillagerAngry => {
-            burst(
-                system,
-                assets::facts::ParticleEffect::VillagerAngry.identifier(),
-                head,
-                3,
-                seed,
-            );
-        }
-        ActorStatusKind::VillagerHappy => {
-            burst(
-                system,
-                assets::facts::ParticleEffect::VillagerHappy.identifier(),
-                head,
-                5,
-                seed,
-            );
-        }
-        ActorStatusKind::WitchHatMagic => {
-            burst(
-                system,
-                assets::facts::ParticleEffect::WitchspellEmitter.identifier(),
-                head,
-                1,
-                seed,
-            );
-        }
-        // Provisional: pmmp's protocol definition describes event 60 as green particles like
-        // bone meal on crops, so this reuses that effect; the native origin and count are unmeasured.
-        ActorStatusKind::BabyAge => {
-            let mut body = notice.position;
-            body[1] += height * BODY_HEIGHT_FRACTION;
-            system.spawn(&native_request(
-                assets::facts::ParticleEffect::CropGrowthEmitter,
-                body,
-                None,
-            ));
-        }
-        ActorStatusKind::TotemActivate => {
-            if notice.runtime_id == routing.stream.authority().local_player_runtime_id()
-                && let Some(actor) = routing.stream.authority().actor(notice.runtime_id)
-            {
-                system.spawn(&totem_activation_request(
-                    actor.runtime_id,
-                    actor.position,
-                    actor.native_position(),
-                ));
-            }
-        }
-        ActorStatusKind::Feed => {
-            let consumption = routing
-                .stream
-                .authority()
-                .item_use_profile(notice.data >> 16)
-                .consumption;
-            if feed_scatters_crumbs(
-                consumption,
-                notice.runtime_id == routing.stream.local_player_runtime_id(),
-            ) && let Some(identifier) = routing
-                .stream
-                .authority()
-                .item_identifier(notice.data >> 16)
-                && let Some(icons) = routing.icons
-                && let Some(tile) = item_tile(icons, &identifier, (notice.data & 0xffff) as u32)
-            {
-                system.spawn(&eating_item_request(notice.eating_position, tile));
-            }
-        }
-        ActorStatusKind::FishHookPosition
-        | ActorStatusKind::FishHookBite
-        | ActorStatusKind::FishHookTease => route_fishing(system, routing, notice),
-        _ => {}
-    }
-}
-
-/// Draws a fishing hook's effects for one of its events; other actors draw nothing for them.
-fn route_fishing(
-    system: &mut ParticleSystem,
-    routing: &Routing<'_, '_>,
-    notice: &ActorStatusNotice,
-) {
-    let Some(hook) = &notice.fishing else {
-        return;
-    };
-    match notice.kind {
-        ActorStatusKind::FishHookBite => {
-            for request in fishing_bite_requests(notice.position, hook.bottom, hook.width) {
-                system.spawn(&request);
-            }
-        }
-        ActorStatusKind::FishHookPosition => {
-            // The synced angle and offset change every event, so each event rolls afresh.
-            let seed = notice.runtime_id
-                ^ u64::from(hook.fish_angle.to_bits())
-                ^ (u64::from(hook.fish_offset[0].to_bits()) << 32);
-            for request in fish_trail_requests(
-                notice.position,
-                hook.bottom,
-                hook.fish_offset,
-                hook.fish_angle,
-                seed,
-            ) {
-                system.spawn(&request);
-            }
-        }
-        ActorStatusKind::FishHookTease => {
-            if let Some(cell) = fish_tease_cell(notice.position, hook.bottom, hook.fish_offset)
-                && routing.world.fluid(cell) == Fluid::Water
-            {
-                system.spawn(&fish_tease_request(cell));
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Whether a `Feed` notice scatters crumbs of its item. Every fed item scatters, including animal
-/// food players cannot eat, except drinks and the local player's own food, whose bites already
-/// scatter from its predicted eating cues.
-fn feed_scatters_crumbs(consumption: assets::item_use::ItemConsumption, local: bool) -> bool {
-    let drink = actor_animation::consumables::consume_animation(consumption)
-        == Some(actor_animation::consumables::ConsumeAnimation::Drink);
-    !drink && !(local && sound_routing::predicts_bites(consumption))
-}
-
-/// How far ahead of and below the first-person camera the local player's crumbs scatter, so
-/// they show around the raised food as they do in vanilla's first person. Provisional: no
-/// version-matched witness of the native first-person spawn point is recorded yet.
-const FIRST_PERSON_BITE_AHEAD: f32 = 0.45;
-const FIRST_PERSON_BITE_BELOW: f32 = 0.15;
-
-/// Scatters crumbs of the local player's food for one bite.
-fn spawn_local_bite(
-    system: &mut ParticleSystem,
-    routing: &Routing<'_, '_>,
-    camera: &Transform,
-    first_person: bool,
-    cue: &client_audio::audio::predicted::LocalEatingCue,
-) {
-    let Some(tile) = routing
-        .icons
-        .and_then(|icons| item_tile(icons, &cue.identifier, cue.metadata))
-    else {
-        return;
-    };
-    if let Some(position) = local_bite_position(routing.stream, camera, first_person) {
-        system.spawn(&eating_item_request(position.to_array(), tile));
-    }
-}
-
-/// In view of the camera when it resolves to first person, else the local player's mouth as
-/// other players see it; `None` without a local actor in third person.
-fn local_bite_position(
-    stream: &WorldStream,
-    camera: &Transform,
-    first_person: bool,
-) -> Option<bevy::math::Vec3> {
-    if first_person {
-        return Some(
-            camera.translation + camera.forward() * FIRST_PERSON_BITE_AHEAD
-                - camera.up() * FIRST_PERSON_BITE_BELOW,
-        );
-    }
-    let actor = stream.authority().actor(stream.local_player_runtime_id())?;
-    Some(bevy::math::Vec3::from_array(actor.eating_position()))
-}
-
-/// Hit pieces on the local player's target and on the nearest server-reported cracks.
-fn spawn_mining_cracks(
-    system: &mut ParticleSystem,
-    routing: &Routing<'_, '_>,
-    local_target: Option<([i32; 3], u8)>,
-    camera: [f32; 3],
-) {
-    if let Some((block, face)) = local_target {
-        spawn_crack(system, routing, block, face);
-    }
-    let snapshot = routing.stream.block_crack_snapshot();
-    let mut blocks: Vec<[i32; 3]> = snapshot
-        .entries
-        .iter()
-        .map(|crack| crack.position)
-        .filter(|block| local_target.is_none_or(|(local, _)| local != *block))
-        .collect();
-    let distance = |block: &[i32; 3]| -> f32 {
-        (0..3)
-            .map(|i| (block[i] as f32 + 0.5 - camera[i]).powi(2))
-            .sum()
-    };
-    blocks.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
-    for block in blocks.into_iter().take(MAX_CRACKING_BLOCKS) {
-        spawn_crack(system, routing, block, face_toward(block, camera));
-    }
-}
-
-/// Moves actor-bound emitters with their actors; an emitter whose actor vanished stops.
-fn follow_bound_emitters(system: &mut ParticleSystem, stream: &WorldStream) {
-    system.update_bound_emitters(|runtime_id| {
-        let actor = stream.authority().actor(runtime_id)?;
-        Some((actor.position, IDENTITY_BASIS))
-    });
 }
 
 /// Local cues and camera authority that place local break, brush and eating particles.
@@ -843,38 +301,26 @@ fn drive_particles(
         .events
         .take_ready(system.actor_tick_slots(time.delta_secs()));
     for committed in ready.drain() {
-        match &committed.event {
-            ParticleEvent::Level(level) => {
-                route_level_event(
-                    &mut system,
-                    &routing,
-                    &mut break_echoes,
-                    level,
-                    time.elapsed_secs_f64(),
-                    committed.sequence,
-                );
-            }
-            ParticleEvent::Spawn(spawn) => {
-                route_spawn(&mut system, stream, spawn, committed.actor_origin)
-            }
-            ParticleEvent::ActorCritical {
-                actor_runtime_id,
-                magic,
-                particle_count,
-            } => route_critical(
-                &mut system,
-                stream,
-                *actor_runtime_id,
-                *magic,
-                *particle_count,
-            ),
-        }
+        route_event(
+            &mut system,
+            &routing,
+            &mut break_echoes,
+            &committed,
+            time.elapsed_secs_f64(),
+        );
     }
     for notice in inbox.notices.drain(..) {
         route_notice(&mut system, &routing, &notice);
     }
     for cue in eating_cues.read() {
-        spawn_local_bite(&mut system, &routing, transform, first_person, cue);
+        spawn_local_bite(
+            &mut system,
+            &routing,
+            &view,
+            first_person,
+            &cue.identifier,
+            cue.metadata,
+        );
     }
     if let Some(mut splashes) = splashes {
         for position in splashes
@@ -971,22 +417,4 @@ fn drive_particles(
     if changed {
         frame.set_changed();
     }
-}
-
-fn route_critical(
-    system: &mut ParticleSystem,
-    stream: &WorldStream,
-    runtime_id: u64,
-    magic: bool,
-    particle_count: f32,
-) {
-    let Some(actor) = stream.authority().actor(runtime_id) else {
-        return;
-    };
-    let height = actor
-        .bounding_box()
-        .map_or(1.8, |(min, max)| max[1] - min[1]);
-    let mut position = actor.position;
-    position[1] += height * HEAD_HEIGHT_FRACTION;
-    system.spawn(&critical_hit_request(magic, position, particle_count));
 }

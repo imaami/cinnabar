@@ -1,9 +1,8 @@
 //! Dust the local player's brush sweeps off the block it is used on.
 
 use bevy::prelude::Message;
+use particle_routing::{BLOCK_BREAK_EFFECT, Routing, block_tile};
 use particles::{ParticleSystem, brush_dust_request};
-
-use super::{BLOCK_BREAK_EFFECT, Routing, block_tile};
 
 /// A local brush stroke that hit a block after the dust cooldown expired.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
