@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use crate::{AssetError, RuntimeEntityAssets};
 mod alpha;
 mod eligibility;
+mod pictures;
 pub use alpha::{
     ActorMultitextureSources, ActorPageSharing, actor_multitexture_sources, actor_page_sharing,
     actor_sources_keeping_alpha,
@@ -13,6 +14,7 @@ pub use alpha::{
 pub use eligibility::{
     neutral_actor_geometry_sampled_texels, neutral_actor_geometry_uvs_are_supported,
 };
+pub use pictures::read_actor_textures;
 
 pub const ACTOR_CARRIER_MAGIC: [u8; 8] = *b"MCBEACT3";
 pub const ACTOR_CARRIER_VERSION: u32 = 3;
@@ -28,6 +30,7 @@ pub const MAX_ACTOR_PIXEL_BYTES: usize = 1024 * 1024 * 1024;
 pub const MAX_ACTOR_CARRIER_BYTES: usize = MAX_ACTOR_PIXEL_BYTES + 1024 * 1024;
 const MAX_ACTOR_MATERIAL_BYTES: usize = 128;
 const HEADER: usize = 128;
+const TEXTURE_HEADER: usize = 40;
 const HASH: usize = 32;
 const POLICY: &[u8] = include_bytes!("../data/neutral-actor-materials-v1.json");
 const RETAIL_ACTOR_CARRIER_POLICY: [u8; 32] = [
@@ -100,60 +103,33 @@ impl RuntimeActorCatalog {
         if bytes.len() < HEADER + HASH || bytes.len() > MAX_ACTOR_CARRIER_BYTES {
             return Err(invalid("actor carrier size exceeds bounds"));
         }
-        let mut cursor = Cursor { bytes, offset: 0 };
-        if cursor.array::<8>()? != ACTOR_CARRIER_MAGIC || cursor.u32()? != ACTOR_CARRIER_VERSION {
-            return Err(invalid("unsupported actor carrier"));
-        }
-        let texture_count = cursor.u32()? as usize;
-        let binding_count = cursor.u32()? as usize;
-        if cursor.u32()? != 0
-            || texture_count > MAX_ACTOR_TEXTURES
-            || binding_count > MAX_ACTOR_BINDINGS
-        {
-            return Err(invalid("actor carrier counts or padding are invalid"));
-        }
-        let manifest = cursor.array::<32>()?;
-        let entity_identity = cursor.array::<32>()?;
-        let policy = cursor.array::<32>()?;
-        let payload_length = usize::try_from(cursor.u64()?)
-            .map_err(|_| invalid("actor payload exceeds platform"))?;
+        let (start, _) = bytes.split_first_chunk().expect("the size was checked");
+        let header = Header::decode(start)?;
         let end = HEADER
-            .checked_add(payload_length)
+            .checked_add(header.payload_length)
             .filter(|end| end.checked_add(HASH) == Some(bytes.len()))
             .ok_or_else(|| invalid("actor carrier layout is invalid"))?;
-        if Sha256::digest(&bytes[..end]).as_slice() != &bytes[end..]
-            || (policy != <[u8; 32]>::from(Sha256::digest(POLICY))
-                && policy != RETAIL_ACTOR_CARRIER_POLICY)
-            || entities.carrier_identity() != Some(entity_identity)
-        {
+        if Sha256::digest(&bytes[..end]).as_slice() != &bytes[end..] {
             return Err(invalid("actor carrier identity mismatch"));
         }
-        if manifest != entities.source_manifest_sha256() {
-            return Err(invalid("actor entity manifest mismatch"));
-        }
-        cursor.bytes = &bytes[..end];
-        let mut textures = Vec::with_capacity(texture_count);
+        header.check_origin(entities)?;
+        let mut cursor = Cursor {
+            bytes: &bytes[..end],
+            offset: HEADER,
+        };
+        let mut textures = Vec::with_capacity(header.texture_count);
         let mut total = 0usize;
-        for _ in 0..texture_count {
-            let source = cursor.u32()?;
-            let width = cursor.u16()?;
-            let height = cursor.u16()?;
-            let pixel_sha256 = cursor.array()?;
-            let length = pixel_length(width, height)?;
+        for _ in 0..header.texture_count {
+            let texture = TextureHeader::decode(&cursor.array()?)?;
+            let length = texture.pixel_length()?;
             total = total
                 .checked_add(length)
                 .filter(|total| *total <= MAX_ACTOR_PIXEL_BYTES)
                 .ok_or_else(|| invalid("actor aggregate pixels exceed bounds"))?;
-            textures.push(ActorTexture {
-                source,
-                width,
-                height,
-                pixel_sha256,
-                rgba8: Arc::from(cursor.take(length)?),
-            });
+            textures.push(texture.with_pixels(Arc::from(cursor.take(length)?)));
         }
-        let mut bindings = Vec::with_capacity(binding_count);
-        for _ in 0..binding_count {
+        let mut bindings = Vec::with_capacity(header.binding_count);
+        for _ in 0..header.binding_count {
             let rig = cursor.u32()?;
             let geometry_candidate = cursor.u32()?;
             let entity_symbol = cursor.u32()?;
@@ -197,7 +173,7 @@ impl RuntimeActorCatalog {
             identity: bytes[end..]
                 .try_into()
                 .expect("sealed trailer is a SHA-256"),
-            entity_identity,
+            entity_identity: header.entity_identity,
             textures: textures.into(),
             bindings: bindings.into(),
             multitexture_textures,
@@ -367,6 +343,90 @@ fn validate(
         previous = Some(key);
     }
     Ok(())
+}
+
+/// The fixed fields a carrier starts with.
+struct Header {
+    texture_count: usize,
+    binding_count: usize,
+    manifest: [u8; 32],
+    entity_identity: [u8; 32],
+    policy: [u8; 32],
+    payload_length: usize,
+}
+
+impl Header {
+    fn decode(bytes: &[u8; HEADER]) -> Result<Self, AssetError> {
+        let mut cursor = Cursor { bytes, offset: 0 };
+        if cursor.array::<8>()? != ACTOR_CARRIER_MAGIC || cursor.u32()? != ACTOR_CARRIER_VERSION {
+            return Err(invalid("unsupported actor carrier"));
+        }
+        let texture_count = cursor.u32()? as usize;
+        let binding_count = cursor.u32()? as usize;
+        if cursor.u32()? != 0
+            || texture_count > MAX_ACTOR_TEXTURES
+            || binding_count > MAX_ACTOR_BINDINGS
+        {
+            return Err(invalid("actor carrier counts or padding are invalid"));
+        }
+        Ok(Self {
+            texture_count,
+            binding_count,
+            manifest: cursor.array()?,
+            entity_identity: cursor.array()?,
+            policy: cursor.array()?,
+            payload_length: usize::try_from(cursor.u64()?)
+                .map_err(|_| invalid("actor payload exceeds platform"))?,
+        })
+    }
+
+    /// Refuses a carrier not compiled against exactly the carrier `entities` was decoded from.
+    fn check_origin(&self, entities: &RuntimeEntityAssets) -> Result<(), AssetError> {
+        if (self.policy != <[u8; 32]>::from(Sha256::digest(POLICY))
+            && self.policy != RETAIL_ACTOR_CARRIER_POLICY)
+            || entities.carrier_identity() != Some(self.entity_identity)
+        {
+            return Err(invalid("actor carrier identity mismatch"));
+        }
+        if self.manifest != entities.source_manifest_sha256() {
+            return Err(invalid("actor entity manifest mismatch"));
+        }
+        Ok(())
+    }
+}
+
+/// The fields before each texture's pixels.
+struct TextureHeader {
+    source: u32,
+    width: u16,
+    height: u16,
+    pixel_sha256: [u8; 32],
+}
+
+impl TextureHeader {
+    fn decode(bytes: &[u8; TEXTURE_HEADER]) -> Result<Self, AssetError> {
+        let mut cursor = Cursor { bytes, offset: 0 };
+        Ok(Self {
+            source: cursor.u32()?,
+            width: cursor.u16()?,
+            height: cursor.u16()?,
+            pixel_sha256: cursor.array()?,
+        })
+    }
+
+    fn pixel_length(&self) -> Result<usize, AssetError> {
+        pixel_length(self.width, self.height)
+    }
+
+    fn with_pixels(self, rgba8: Arc<[u8]>) -> ActorTexture {
+        ActorTexture {
+            source: self.source,
+            width: self.width,
+            height: self.height,
+            pixel_sha256: self.pixel_sha256,
+            rgba8,
+        }
+    }
 }
 
 fn pixel_length(width: u16, height: u16) -> Result<usize, AssetError> {

@@ -361,6 +361,12 @@ fn assert_matches_full_key_search(
                     expected,
                     "{context}"
                 );
+                let tables = ItemVisuals::from(assets);
+                assert_eq!(
+                    tables.of_stack(identifier, metadata, block_runtime_id),
+                    item.visual,
+                    "{context} from the tables alone"
+                );
             }
         }
     }
@@ -443,10 +449,13 @@ fn located_visuals_match_a_full_key_search_across_registry_and_pack_changes() {
 fn legacy_color_aux_selects_the_flattened_sibling_visual() {
     let white = "minecraft:white_stained_glass_pane";
     let magenta = "minecraft:magenta_stained_glass_pane";
-    let mut store = ItemStateStore::with_assets(catalog_assets(
-        &[(magenta, 0, block(1)), (white, 0, block(0))],
-        &[],
-    ));
+    let assets = catalog_assets(&[(magenta, 0, block(1)), (white, 0, block(0))], &[]);
+    assert_eq!(
+        ItemVisuals::from(&*assets).of_stack(white, 2, 0),
+        ItemVisualRoute::BlockItem(BlockVisualId(1)),
+        "without a store"
+    );
+    let mut store = ItemStateStore::with_assets(assets);
     assert_eq!(
         store.resolve_visual(white, 0, 0),
         ItemVisualRoute::BlockItem(BlockVisualId(0))

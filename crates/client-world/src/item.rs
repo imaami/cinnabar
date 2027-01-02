@@ -32,6 +32,7 @@ mod presentation_tests;
 #[cfg(test)]
 mod shield_tests;
 mod visual;
+pub use visual::ItemVisuals;
 
 pub const MAX_ITEM_REGISTRY_RECORDS: usize = protocol::MAX_ITEM_REGISTRY_ENTRIES;
 pub const MAX_PENDING_ITEM_RESOLUTIONS: usize = 1_024;
@@ -818,7 +819,10 @@ fn registry_record(
         grip: grip::resolve(entry, assets),
         glint: glint::resolve(entry, assets),
         identifier: Arc::clone(&entry.identifier),
-        visuals: visual::VisualVariants::locate(&entry.identifier, assets),
+        visuals: visual::VisualVariants::locate(
+            &entry.identifier,
+            assets.map(Into::into).unwrap_or_default(),
+        ),
         network_id: entry.network_id,
         component_based: entry.component_based,
         version: entry.version,

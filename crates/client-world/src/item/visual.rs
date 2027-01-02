@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use assets::{
-    BlockVisualId, ItemVisualDefinitionRoute, ItemVisualId, ItemVisualKey, ItemVisualRoute,
-    RuntimeEntityAssets,
+    BlockVisualId, ItemVisualAlias, ItemVisualDefinition, ItemVisualDefinitionRoute, ItemVisualId,
+    ItemVisualKey, ItemVisualRoute, RuntimeEntityAssets,
 };
 
 use super::{CanonicalItemRegistryRecord, ItemStateStore};
@@ -17,8 +17,49 @@ thread_local! {
     static TABLE_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// One identifier's entries in the sorted visual and alias tables of the assets it was located
-/// in; meaningless with any other assets.
+/// The compiled visuals of items and the keys that share one, each sorted by key, as an entity
+/// catalog holds them. They resolve stacks without the rest of the catalog.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ItemVisuals<'a> {
+    pub definitions: &'a [ItemVisualDefinition],
+    pub aliases: &'a [ItemVisualAlias],
+}
+
+impl<'a> From<&'a RuntimeEntityAssets> for ItemVisuals<'a> {
+    fn from(assets: &'a RuntimeEntityAssets) -> Self {
+        Self {
+            definitions: assets.item_visuals(),
+            aliases: assets.item_visual_aliases(),
+        }
+    }
+}
+
+impl ItemVisuals<'_> {
+    /// What a stack of `identifier` draws: the visual a world with the same catalog gives it.
+    #[must_use]
+    pub fn of_stack(
+        self,
+        identifier: &str,
+        metadata: u32,
+        block_runtime_id: i32,
+    ) -> ItemVisualRoute {
+        let route = self.resolve(identifier, metadata, block_runtime_id);
+        classify_retained_block(route, block_runtime_id)
+    }
+
+    /// The compiled route of a stack. A white item with an old color number stands for the item of
+    /// that color, unless it carries a placed block.
+    fn resolve(self, identifier: &str, metadata: u32, block_runtime_id: i32) -> ItemVisualRoute {
+        if block_runtime_id == 0
+            && let Some(variant) = assets::facts::legacy_color_variant(identifier, metadata)
+        {
+            return self.resolve(variant, 0, block_runtime_id);
+        }
+        VisualVariants::locate(identifier, self).route(self, identifier, metadata, block_runtime_id)
+    }
+}
+
+/// One identifier's entries in the tables it was located in; meaningless with any others.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VisualVariants {
     visuals: Range<usize>,
@@ -27,24 +68,18 @@ pub(crate) struct VisualVariants {
 
 impl VisualVariants {
     /// Finds the identifier's entries, so later lookups compare only metadata.
-    pub(super) fn locate(identifier: &str, assets: Option<&RuntimeEntityAssets>) -> Self {
+    pub(super) fn locate(identifier: &str, tables: ItemVisuals<'_>) -> Self {
         #[cfg(test)]
         TABLE_SEARCHES.set(TABLE_SEARCHES.get() + 1);
-        assets.map_or(
-            Self {
-                visuals: 0..0,
-                aliases: 0..0,
-            },
-            |assets| Self {
-                visuals: span(assets.item_visuals(), identifier, |visual| &visual.key),
-                aliases: span(assets.item_visual_aliases(), identifier, |alias| &alias.key),
-            },
-        )
+        Self {
+            visuals: span(tables.definitions, identifier, |visual| &visual.key),
+            aliases: span(tables.aliases, identifier, |alias| &alias.key),
+        }
     }
 
     /// The route compiled for exactly this metadata value.
-    fn exact(&self, assets: &RuntimeEntityAssets, metadata: u32) -> Option<ItemVisualRoute> {
-        let visuals = &assets.item_visuals()[self.visuals.clone()];
+    fn exact(&self, tables: ItemVisuals<'_>, metadata: u32) -> Option<ItemVisualRoute> {
+        let visuals = &tables.definitions[self.visuals.clone()];
         if let Ok(offset) = visuals.binary_search_by_key(&metadata, |visual| visual.key.metadata) {
             return Some(match visuals[offset].route {
                 ItemVisualDefinitionRoute::Sprite { .. } => {
@@ -57,7 +92,7 @@ impl VisualVariants {
                 ItemVisualDefinitionRoute::Missing => ItemVisualRoute::Missing,
             });
         }
-        let aliases = &assets.item_visual_aliases()[self.aliases.clone()];
+        let aliases = &tables.aliases[self.aliases.clone()];
         aliases
             .binary_search_by_key(&metadata, |alias| alias.key.metadata)
             .ok()
@@ -68,15 +103,15 @@ impl VisualVariants {
     /// Sprite items keep their metadata-specific visual rules.
     fn route(
         &self,
-        assets: &RuntimeEntityAssets,
+        tables: ItemVisuals<'_>,
         identifier: &str,
         metadata: u32,
         block_runtime_id: i32,
     ) -> ItemVisualRoute {
-        self.exact(assets, metadata)
+        self.exact(tables, metadata)
             .or_else(|| {
                 (metadata != 0 && block_runtime_id == 0)
-                    .then(|| self.exact(assets, 0))
+                    .then(|| self.exact(tables, 0))
                     .flatten()
                     .filter(|route| {
                         matches!(route, ItemVisualRoute::BlockItem(_))
@@ -110,20 +145,8 @@ impl ItemStateStore {
         metadata: u32,
         block_runtime_id: i32,
     ) -> ItemVisualRoute {
-        if block_runtime_id == 0
-            && let Some(variant) = assets::facts::legacy_color_variant(identifier, metadata)
-        {
-            return self.resolve_visual(variant, 0, block_runtime_id);
-        }
-        let Some(assets) = self.assets.as_deref() else {
-            return ItemVisualRoute::Missing;
-        };
-        VisualVariants::locate(identifier, Some(assets)).route(
-            assets,
-            identifier,
-            metadata,
-            block_runtime_id,
-        )
+        self.item_visuals()
+            .resolve(identifier, metadata, block_runtime_id)
     }
 
     /// Resolves a registered item's visual from the entries located at registry admission.
@@ -133,29 +156,30 @@ impl ItemStateStore {
         metadata: u32,
         block_runtime_id: i32,
     ) -> ItemVisualRoute {
+        let tables = self.item_visuals();
         if block_runtime_id == 0
             && let Some(sibling) = assets::facts::legacy_color_sibling(&record.identifier, metadata)
         {
             if let Some(sibling_record) = self.registry.get(&sibling.network_id)
                 && sibling_record.identifier.as_ref() == sibling.identifier
-                && let Some(assets) = self.assets.as_deref()
             {
                 return sibling_record.visuals.route(
-                    assets,
+                    tables,
                     sibling.identifier,
                     0,
                     block_runtime_id,
                 );
             }
-            return self.resolve_visual(sibling.identifier, 0, block_runtime_id);
+            return tables.resolve(sibling.identifier, 0, block_runtime_id);
         }
-        self.assets
-            .as_deref()
-            .map_or(ItemVisualRoute::Missing, |assets| {
-                record
-                    .visuals
-                    .route(assets, &record.identifier, metadata, block_runtime_id)
-            })
+        record
+            .visuals
+            .route(tables, &record.identifier, metadata, block_runtime_id)
+    }
+
+    /// The tables of the store's assets, empty without any.
+    fn item_visuals(&self) -> ItemVisuals<'_> {
+        self.assets.as_deref().map(Into::into).unwrap_or_default()
     }
 }
 

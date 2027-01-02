@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 
 #[path = "actor/inheritance.rs"]
 mod inheritance;
+#[path = "actor/pictures.rs"]
+mod pictures;
 
 /// Builds a single-cube geometry for UV eligibility checks.
 fn geometry(size: [f32; 3], uv: assets::EntityGeometryUv) -> assets::EntityGeometry {
@@ -154,6 +156,11 @@ fn omitted_face_uv_size_uses_cube_dimensions_for_bounds() {
 }
 
 fn entities() -> Box<[u8]> {
+    entities_with_sources(&[])
+}
+
+/// An entity carrier of one entity whose sources end with the files at `paths`.
+fn entities_with_sources(paths: &[&str]) -> Box<[u8]> {
     encode_entity_blob(
         &CompiledEntityAssets {
             item_use_profiles: Box::new([]),
@@ -161,12 +168,15 @@ fn entities() -> Box<[u8]> {
             interaction_traits: Box::new([]),
             source_manifest_sha256: [1; 32],
             block_visual_count: 0,
-            sources: vec![EntityAssetSource {
-                path: "entity/example.entity.json".into(),
-                source_bytes: 2,
-                source_sha256: Sha256::digest(b"{}").into(),
-            }]
-            .into(),
+            sources: ["entity/example.entity.json"]
+                .iter()
+                .chain(paths)
+                .map(|path| EntityAssetSource {
+                    path: (*path).into(),
+                    source_bytes: 2,
+                    source_sha256: Sha256::digest(b"{}").into(),
+                })
+                .collect(),
             symbols: vec![EntityAssetSymbol {
                 mount_equipment: assets::entity::mount::MountEquipment::Unresolved,
                 kind: EntityAssetKind::Entity,

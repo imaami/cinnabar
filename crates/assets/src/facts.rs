@@ -74,6 +74,9 @@ pub use render::{
 mod model_variant;
 pub use model_variant::{BlockModelVariant, ChestKind, CopperAge, LegacyBlockAlias};
 
+mod thrown;
+pub use thrown::{END_CRYSTAL_IDENTIFIER, WIND_CHARGE_IDENTIFIER, thrown_item};
+
 mod identities_generated;
 pub use identities_generated::{VanillaBlock, VanillaEntity, VanillaItem};
 pub use item::ELYTRA_IDENTIFIER;

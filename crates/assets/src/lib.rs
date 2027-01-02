@@ -78,7 +78,7 @@ pub use actor::{
     MAX_ACTOR_TEXTURES, RuntimeActorCatalog, actor_multitexture_sources, actor_page_sharing,
     actor_sources_keeping_alpha, encode_actor_catalog, neutral_actor_geometry_sampled_texels,
     neutral_actor_geometry_uvs_are_supported, neutral_actor_material_is_supported,
-    neutral_actor_pose_mode,
+    neutral_actor_pose_mode, read_actor_textures,
 };
 pub use atmosphere::{
     AtmosphereRole, AtmosphereTexture, BiomeVisualProfile, CelestialBorderTexel, CelestialTile,

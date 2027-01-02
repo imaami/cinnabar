@@ -37,7 +37,7 @@ pub use actor_store::{
 pub use item::{
     ActorArmorPiece, ActorArmorSnapshot, ActorEquipmentSnapshot, ActorEventIdentity,
     ActorSourceTick, CanonicalItemRegistryRecord, CanonicalItemStack, ConsumeStep,
-    EffectiveItemUse, EquipmentNotice, EquipmentOutcome, MAX_EQUIPMENT_NOTICES,
+    EffectiveItemUse, EquipmentNotice, EquipmentOutcome, ItemVisuals, MAX_EQUIPMENT_NOTICES,
     MAX_ITEM_REGISTRY_RECORDS, MAX_PENDING_ITEM_RESOLUTIONS, ResolvedUseCooldown, ShooterUse,
     UseCooldownCategory, resolve_item_durability, resolve_item_use,
 };
