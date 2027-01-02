@@ -87,6 +87,11 @@ pub fn receive(stream: &mut WorldStream, eye: [f32; 3], event: WorldEvent) {
 
 /// The column of air where x and z are 0 to 15, from the bottom of the world up to y = 15.
 pub fn air_column(stream: &WorldStream) -> WorldEvent {
+    column_of_air(stream, [0; 2])
+}
+
+/// The same, `x` and `z` columns away.
+pub fn column_of_air(stream: &WorldStream, [x, z]: [i32; 2]) -> WorldEvent {
     let base = protocol::vanilla_dimension_range(0)
         .unwrap()
         .base_sub_chunk_y;
@@ -97,8 +102,8 @@ pub fn air_column(stream: &WorldStream) -> WorldEvent {
     }
     WorldEvent::LevelChunk(LevelChunkEvent {
         dimension: 0,
-        x: 0,
-        z: 0,
+        x,
+        z,
         mode: LevelChunkMode::Inline {
             count: (1 - base) as usize,
         },

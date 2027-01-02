@@ -682,6 +682,9 @@ impl ActiveWorld {
             "lost local physics authority"
         );
         self.curr_eye = self.current_eye();
+        if !frozen {
+            self.forget_land_behind();
+        }
 
         // The view bobs gently along with the player's steps.
         let horiz = Vec3::new(
@@ -769,6 +772,19 @@ impl ActiveWorld {
         self.weather.tick(&self.stream, self.curr_eye.to_array());
         self.stream.advance_actor_interpolation_ticks(1);
         Ok(())
+    }
+
+    /// Tells the stream where the player is now. It keeps the land around that place only, and
+    /// would otherwise keep all the player has ever seen.
+    fn forget_land_behind(&mut self) {
+        let Some(position) = self.physics.network_position() else {
+            return;
+        };
+        let world = self.stream.authority();
+        let (session, dimension) = (world.actor_session_id(), world.current_dimension());
+        let epoch = world.form_dimension_epoch();
+        self.stream
+            .retain_for_local_player(session, dimension, epoch, position);
     }
 
     /// What the interactions of one tick work with, beside themselves.

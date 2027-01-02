@@ -8,7 +8,7 @@ use super::backdrop::Place;
 use super::happenings::Happenings;
 use super::objects::HandView;
 use super::particles::{self, Particles};
-use super::test_world::{PLAYER, air_column, block_change, receive, sleep, wire_id};
+use super::test_world::{PLAYER, air_column, block_change, column_of_air, receive, sleep, wire_id};
 use super::world_state::{ActiveWorld, BootstrapParams};
 use super::{hand, item_facts};
 use crate::audio::SoundOrder;
@@ -52,6 +52,7 @@ const EYE: [f32; 3] = [8.5, 2.62001, 8.5];
 const SOMEONE: u64 = 7;
 const UP: [f32; 2] = [-89.0, 0.0];
 const SOUTH: [f32; 2] = [0.0, 0.0];
+const EAST: [f32; 2] = [0.0, -90.0];
 /// Looks at whoever [`Play::spawn_someone`] put there.
 const SOMEONE_IN_VIEW: [f32; 2] = [25.0, 0.0];
 /// Looks at the top of the floor, two blocks to the west.
@@ -824,6 +825,40 @@ fn a_sign_closes_before_the_server_refuses_it() {
     play.world.apply_control(death, &play.net);
     assert_eq!(play.sent_signs(), []);
     assert!(!play.world.items.screen_open());
+}
+
+/// Land that stays in memory for good fills a console within minutes of flying.
+#[test]
+fn travellers_leave_the_land_behind_them() {
+    let mut play = Play::new(PlayerGameMode::Creative);
+    let start = [8, 0, 8];
+    play.tap(Action::Jump);
+    play.tap(Action::Jump);
+    play.face(EAST);
+    play.press(Action::Sprint);
+    play.walk(true);
+    let mut newest = 0;
+    let mut fly_to = |column: i32| {
+        // The server sends the land as it comes into view.
+        for _ in 0..200 {
+            let [x, _, _] = play.world.curr_eye.to_array();
+            let here = (x / 16.0) as i32;
+            if here == column {
+                break;
+            }
+            for next in newest + 1..=here + 2 {
+                play.receive(column_of_air(&play.world.stream, [next, 0]));
+                newest = next;
+            }
+            play.tick(1);
+        }
+        let here = play.world.curr_eye.to_array().map(|axis| axis as i32);
+        assert_eq!(here[0] / 16, column);
+        assert!(play.world.block_at(here).is_some());
+        play.world.block_at(start)
+    };
+    assert!(fly_to(2).is_some(), "the start is still in view");
+    assert_eq!(fly_to(7), None);
 }
 
 #[test]
