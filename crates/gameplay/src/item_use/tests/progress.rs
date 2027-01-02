@@ -112,7 +112,6 @@ fn consume_steps_follow_the_remaining_use_ticks() {
             );
             if let Some(step) = step {
                 assert_eq!(step.network_id, 300);
-                assert_eq!(step.finishes, used == u64::from(duration), "{identifier}");
                 steps.push(used);
             }
         }

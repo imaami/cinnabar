@@ -95,8 +95,6 @@ pub struct CanonicalItemRegistryRecord {
 pub struct ConsumeStep {
     pub network_id: i32,
     pub metadata: u32,
-    /// The use ends with this step.
-    pub finishes: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

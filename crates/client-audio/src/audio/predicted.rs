@@ -8,7 +8,7 @@ use client_world::{ConsumeStep, WorldAuthority};
 use sim::PaletteWorld;
 use sound_routing::{
     ACTOR_ECHO_SECONDS, BLOCK_ECHO_SECONDS, EchoOrigin, EchoSubject, HIT_INTERVAL, SoundRequest,
-    attack_request, block_request, consume_requests, fishing_bite_request, predicts_bites,
+    attack_request, block_request, consume_request, fishing_bite_request, predicts_bites,
     status_sound,
 };
 
@@ -187,10 +187,10 @@ pub fn drive_consume_audio(
         eating.write(cue);
     }
     let consumption = authority.item_use_profile(step.network_id).consumption;
-    let requests = engine.bank().map_or_else(Vec::new, |bank| {
-        consume_requests(bank.tables(), consumption, step.finishes, eye.into())
-    });
-    for request in requests {
+    let request = engine
+        .bank()
+        .and_then(|bank| consume_request(bank.tables(), consumption, eye.into()));
+    if let Some(request) = request {
         engine.enqueue(request);
     }
 }
@@ -322,7 +322,6 @@ mod tests {
             let step = ConsumeStep {
                 network_id,
                 metadata: 0,
-                finishes: false,
             };
             let consumption =
                 |stream: &WorldStream| stream.authority().item_use_profile(network_id).consumption;

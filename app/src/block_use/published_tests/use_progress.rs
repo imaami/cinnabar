@@ -95,7 +95,6 @@ fn eating_progress_precedes_each_due_input_in_a_catchup_frame() {
         Some(client_world::ConsumeStep {
             network_id: 300,
             metadata: 0,
-            finishes: true,
         })
     );
     assert_eq!(item_use.take_consume_step(), None);

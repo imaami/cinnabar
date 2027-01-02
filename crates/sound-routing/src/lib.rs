@@ -9,7 +9,7 @@ mod start;
 mod water;
 
 pub use cues::{
-    HIT_INTERVAL, StatusSound, attack_request, block_request, consume_event, consume_requests,
+    HIT_INTERVAL, StatusSound, attack_request, block_request, consume_event, consume_request,
     drop_request, fishing_bite_request, motion_request, predicts_bites, status_sound,
     submersion_request,
 };

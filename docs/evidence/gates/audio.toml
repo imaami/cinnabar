@@ -113,13 +113,6 @@ summary = "Only the local player's bites sound, on its own report ticks; native 
 closes_when = "Other eaters' feed events play their eat or drink sound."
 
 [[gap]]
-id = "audio-predicted-burp"
-kind = "defect"
-paths = ["crates/client-audio/src/audio/predicted.rs", "crates/client-audio/src/audio/systems.rs"]
-summary = "Finished food burps locally and again when the server sends its burp; native plays only the server's."
-closes_when = "One finished food burps once."
-
-[[gap]]
 id = "audio-ambient-intervals"
 kind = "provisional"
 paths = ["crates/client-audio/src/audio/ambient.rs", "crates/sound-routing/src/route.rs"]

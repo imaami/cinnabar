@@ -111,25 +111,14 @@ pub fn predicts_bites(consumption: ItemConsumption) -> bool {
     matches!(consume_animation(consumption), Some(ConsumeAnimation::Eat))
 }
 
-/// The step's sound, then the burp of food it finishes.
-pub fn consume_requests(
+/// The sound of a bite or gulp. The burp after a meal comes from the server.
+pub fn consume_request(
     tables: &SoundEventTables,
     consumption: ItemConsumption,
-    finishes: bool,
     position: [f32; 3],
-) -> Vec<SoundRequest> {
-    let Some(event) = consume_event(consumption) else {
-        return Vec::new();
-    };
-    let burp = (finishes && predicts_bites(consumption))
-        .then(|| tables.individual("burp").cloned())
-        .flatten();
-    tables
-        .entity(PLAYER, event, None)
-        .into_iter()
-        .chain(burp)
-        .map(|route| SoundRequest::from(route).at(position))
-        .collect()
+) -> Option<SoundRequest> {
+    let route = tables.entity(PLAYER, consume_event(consumption)?, None)?;
+    Some(SoundRequest::from(route).at(position))
 }
 
 /// An actor's cry, and how to tell the server's copy of it.
@@ -237,9 +226,9 @@ mod tests {
         }
     }
 
-    /// Every step sounds as its item is consumed; only food burps, on the step that finishes it.
+    /// Every step sounds as its item is consumed, and the burp after food is the server's.
     #[test]
-    fn steps_voice_their_consumption_and_only_finished_food_burps() {
+    fn steps_voice_their_consumption_without_a_burp() {
         let tables = SoundEventTables::from_json(
             &serde_json::json!({
                 "entity_sounds": {"entities": {"player": {"events": {
@@ -248,21 +237,15 @@ mod tests {
                 "individual_event_sounds": {"events": {"burp": "random.burp"}}}),
             &serde_json::json!({}),
         );
-        for (consumption, finishes, expected) in [
-            (ItemConsumption::Eat, false, vec!["random.eat"]),
-            (
-                ItemConsumption::Eat,
-                true,
-                vec!["random.eat", "random.burp"],
-            ),
-            (ItemConsumption::Drink, false, vec!["random.drink"]),
-            (ItemConsumption::Drink, true, vec!["random.drink"]),
-            (ItemConsumption::Honey, true, vec!["random.drink_honey"]),
-            (ItemConsumption::None, true, vec![]),
+        for (consumption, expected) in [
+            (ItemConsumption::Eat, Some("random.eat")),
+            (ItemConsumption::Drink, Some("random.drink")),
+            (ItemConsumption::Honey, Some("random.drink_honey")),
+            (ItemConsumption::None, None),
         ] {
-            let requests = consume_requests(&tables, consumption, finishes, [1.0, 65.62, 1.0]);
-            let names: Vec<_> = requests.iter().map(|request| &*request.name).collect();
-            assert_eq!(names, expected, "{consumption:?}, finishes: {finishes}");
+            let request = consume_request(&tables, consumption, [1.0, 65.62, 1.0]);
+            let name = request.as_ref().map(|request| &*request.name);
+            assert_eq!(name, expected, "{consumption:?}");
         }
     }
 

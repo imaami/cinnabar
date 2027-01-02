@@ -72,7 +72,6 @@ impl ItemUseRuntime {
         self.consume_step = Some(client_world::ConsumeStep {
             network_id: item.network_id(),
             metadata: item.metadata(),
-            finishes: remaining == 0,
         });
         Ok(())
     }
