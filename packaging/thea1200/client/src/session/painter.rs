@@ -130,6 +130,10 @@ impl WorldPainter {
 
         draw_calls += blocks.draw(gl, pipeline, textures, TRANSLUCENT_PASSES);
         self.models.draw_effects(gl, textures, view);
+        if world.death.is_some() {
+            // Bedrock shows the dead from outside, where neither hand nor target is.
+            return draw_calls;
+        }
         let outline = world.interactions.target().and_then(|at| at.outline);
         self.entities.draw_target(gl, view, outline, plain_crack);
 

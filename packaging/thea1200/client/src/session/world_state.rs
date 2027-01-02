@@ -4,6 +4,7 @@ use crate::audio::SoundEffect;
 use crate::gles::textures::GpuTerrainTextures;
 use crate::mesh_expand::expand_chunk_mesh;
 use crate::session::backdrop::Place;
+use crate::session::death::Death;
 use crate::session::hand;
 use crate::session::interact::{InteractionCue, InteractionState, PackDestroy, TickScene};
 use crate::session::items::PlayerItems;
@@ -73,7 +74,8 @@ pub struct ActiveWorld {
     pub speed: LocalMovementSpeedAuthority,
     pub transfer: DimensionTransfer,
     pub respawn: RespawnLifecycle,
-    pub respawn_request_due: bool,
+    /// The death the player has not come back from.
+    pub death: Option<Death>,
     pub identity: protocol::session_wire::SessionIdentity,
     pub rotation: [f32; 2],
     pub prev_eye: Vec3,
@@ -202,7 +204,7 @@ impl ActiveWorld {
             speed,
             transfer: DimensionTransfer::default(),
             respawn: RespawnLifecycle::default(),
-            respawn_request_due: false,
+            death: None,
             identity: params.identity,
             rotation: params.player_rotation,
             prev_eye: initial_eye,
@@ -262,6 +264,9 @@ impl ActiveWorld {
 
     /// Opens the inventory, or closes the open screen.
     pub fn toggle_inventory(&mut self) {
+        if self.death.is_some() {
+            return;
+        }
         let PlayerItems { player, ui, .. } = &mut self.items;
         if ui.sign_editor().is_open() {
             ui.sign_editor_mut().request_finish();
@@ -393,11 +398,12 @@ impl ActiveWorld {
         match &control {
             CommittedControlEvent::LocalDeath { .. } => {
                 self.items.ui.close_inventory(&mut self.items.player);
-                self.respawn_request_due = true;
+                let immediate = self.items.ui.immediate_respawn();
+                self.death.get_or_insert_with(|| Death::new(immediate));
                 self.interactions.suspend();
             }
             CommittedControlEvent::Respawn { .. } if !nonspatial => {
-                self.respawn_request_due = false;
+                self.death = None;
             }
             CommittedControlEvent::ChangeDimension {
                 sequence,
@@ -521,10 +527,13 @@ impl ActiveWorld {
         self.items.flush(net, self.now_millis())?;
 
         let actor = self.stream.authority().local_player_runtime_id();
-        if self.respawn_request_due {
-            let packet = protocol::respawn_request_packet(actor);
-            if net.send_dimension_packet(packet).is_ok() {
-                self.respawn_request_due = false;
+        if let Some(death) = &mut self.death {
+            death.advance(TICK_DURATION.as_secs_f64());
+            if death.request_due() {
+                let packet = protocol::respawn_request_packet(actor);
+                if net.send_dimension_packet(packet).is_ok() {
+                    death.request_sent();
+                }
             }
         }
         let _ = self

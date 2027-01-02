@@ -4,6 +4,7 @@ import (
 	"github.com/df-mc/dragonfly/server"
 	"github.com/df-mc/dragonfly/server/block/cube"
 	"github.com/df-mc/dragonfly/server/player"
+	"github.com/df-mc/dragonfly/server/session"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/go-gl/mathgl/mgl64"
 	"github.com/google/uuid"
@@ -25,6 +26,8 @@ type localPlayerHandler struct {
 	host   localExperienceHost
 	flight flySpeedState
 	fog    *fogResetFixture
+	// conn is the player's connection, known from their first input on.
+	conn session.Conn
 }
 
 // HandleItemUseOnEntity forwards accepted entity interactions to the installed runtime.

@@ -126,6 +126,9 @@ of them:
 A sign opens for writing when it is placed and with Place/Use. `Enter` starts the next line. `Esc`,
 `B` and a click beside the sign end the writing.
 
+Players who die read what killed them and come back to their bed or the start of the world with
+`Respawn`. Their things stay where they died.
+
 The world stands still while the Game Menu is open. It switches between Creative and Survival, keeps
 it always day (Bedrock's *Always Day*), sets the time of day and the brightness (50% by default, as
 in Bedrock), and saves and quits back to the Title Screen. Each world remembers its mode and *Always

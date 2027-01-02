@@ -3,13 +3,13 @@
 use super::*;
 use crate::input::{InputFocus, InputHost};
 use crate::sdl::{SdlEvent, TypedText};
-use crate::session::{item_facts, items::PlayerItems};
+use crate::session::{death::Death, item_facts, items::PlayerItems};
 use assets::RuntimeUiAssets;
 use client_ui::test_support::rasterize;
 use client_ui::ui_runtime::presentation::forms::container_screen_reference;
 use client_ui::ui_runtime::presentation::inventory_pointer::InventoryScreen;
 use client_ui::ui_runtime::sign_editor::SignEdit;
-use client_world::WorldAuthority;
+use client_world::{CommittedUiEvent, WorldAuthority};
 use inventory::inventory_ledger::{
     InventoryTarget, PERSONAL_INVENTORY_WINDOW_TYPE, WORKBENCH_WINDOW_TYPE,
 };
@@ -18,8 +18,9 @@ use protocol::test_support::recipes::{
 };
 use protocol::{
     ContainerCloseEvent, ContainerIdentity, ContainerOpenEvent, CreativeCategory,
-    CreativeContentEvent, CreativeGroup, CreativeItem, InventoryAuthority, InventoryContentEvent,
-    InventoryEvent, ItemRegistryEvent, NetworkItemStack, PlayerGameMode, WindowKind,
+    CreativeContentEvent, CreativeGroup, CreativeItem, DeathInfoEvent, InventoryAuthority,
+    InventoryContentEvent, InventoryEvent, ItemRegistryEvent, NetworkItemStack, PlayerGameMode,
+    UiEvent, WindowKind,
 };
 use protocol_ids::WindowType;
 use semantic_input::InputMode;
@@ -792,4 +793,39 @@ fn a_sign_takes_no_more_text_than_the_server() {
     }
     let text = game.items.ui.sign_editor().active().unwrap().text();
     assert_eq!(text.len(), 256);
+}
+
+#[test]
+fn the_dead_read_why_and_can_click_both_buttons() {
+    let Some(dir) = local_assets() else { return };
+    let mut game = Game::new(&dir, PlayerGameMode::Survival);
+    game.items.ui.set_lang_catalog(load_language(&dir).unwrap());
+    let in_the_world = game.frame();
+    let mut death = Death::new(false);
+    death.advance(10.0);
+    game.screens.show_menu(Some(death.view()));
+    let without_reason = game.frame();
+
+    let event = UiEvent::DeathInfo(DeathInfoEvent {
+        message: "death.attack.lava".into(),
+        parameters: ["Alex".into()].into(),
+    });
+    let now = Instant::now();
+    let sequence = 1_000;
+    game.items
+        .commit_ui_event(CommittedUiEvent::Ui { sequence, event }, now);
+    assert_eq!(game.items.ui.death_reason(), "Alex tried to swim in lava");
+    assert!(game.frame().vertices.len() > without_reason.vertices.len());
+
+    let rows = (0..SIZE[1]).step_by(8).map(|y| [640.0, y as f32]);
+    let mut buttons: Vec<_> = rows
+        .filter_map(|point| game.screens.menu_button_at(point))
+        .collect();
+    buttons.dedup();
+    let wanted = [MenuAction::Respawn, MenuAction::OpenDeathGameMenu];
+    assert_eq!(buttons, wanted);
+
+    game.screens.show_menu(None);
+    assert_eq!(game.frame().vertices.len(), in_the_world.vertices.len());
+    assert_eq!(game.screens.menu_button_at([640.0, 510.0]), None);
 }

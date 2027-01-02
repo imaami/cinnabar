@@ -31,6 +31,7 @@ use anyhow::{Result, bail, ensure};
 use assets::RuntimeAssets;
 use client_session::{NetworkConfig, NetworkControlEvent, PreparedSession};
 use glam::Vec3;
+use launcher::menu::MenuAction;
 use meshing::CameraMedium;
 use protocol::{ClientRandomId, LoginSettings, PlayerInputMode};
 use protocol_ids::Effect;
@@ -244,7 +245,7 @@ pub fn run_live(
             if mouse_captured != (wants_mouse && focus == InputFocus::Game) {
                 mouse_captured = !mouse_captured;
                 window.set_relative_mouse(mouse_captured);
-                if let InputFocus::Screen { .. } = focus {
+                if focus != InputFocus::Game && !was_open {
                     input.mouse_pos = window.center_mouse();
                 }
             }
@@ -328,6 +329,20 @@ pub fn run_live(
                 options.store();
             }
 
+            if let Some(death) = world.as_mut().and_then(|active| active.death.as_mut())
+                && let Some(screens) = screens.loaded()
+                && !was_open
+                && !menu.is_open()
+                && let Some(chosen) =
+                    death.drive(&input.menu_events, pointer, |at| screens.menu_button_at(at))
+            {
+                audio.play(SoundEffect::UiClick, 0.85);
+                if chosen == MenuAction::OpenDeathGameMenu {
+                    menu.toggle_pause();
+                    set_paused(config.local.as_mut(), world.as_mut(), true);
+                }
+            }
+
             let (actions, look_delta) = input.sample(dt);
             if input.quit_requested {
                 ensure!(!config.smoke, "live smoke interrupted");
@@ -360,6 +375,7 @@ pub fn run_live(
                         overworld_range,
                         offhand_parity,
                         environment,
+                        death_rules,
                         ..
                     } => {
                         let mut active = ActiveWorld::from_bootstrap(
@@ -386,6 +402,7 @@ pub fn run_live(
                             config.assets_dir.as_deref(),
                             &network,
                         )?;
+                        active.items.ui.apply_death_rules(death_rules);
                         if let Some(language) = &language {
                             active.items.ui.set_lang_catalog(Arc::clone(language));
                         }
@@ -507,6 +524,11 @@ pub fn run_live(
                     let reason = format!("THIS SCREEN NEEDS assets/{file}");
                     active.items.refuse_screen(reason, now);
                 }
+                if let Some(death) = &mut active.death
+                    && screens.wait().is_none()
+                {
+                    death.respawn();
+                }
                 for audio_ev in active.stream.take_committed_audio() {
                     audio.play_server_event(&audio_ev.event);
                 }
@@ -522,7 +544,8 @@ pub fn run_live(
                 active.flush_sub_chunk_requests(&network)?;
                 active.upload_pending_meshes(gl, renderer, textures)?;
 
-                let occupied = menu.is_open() || active.items.screen_open();
+                let occupied =
+                    menu.is_open() || active.death.is_some() || active.items.screen_open();
                 if occupied {
                     presses = TickInput::default();
                 } else {
@@ -634,20 +657,31 @@ pub fn run_live(
                         "BUILDING TERRAIN...",
                         "GENERATING LOCAL WORLD CHUNKS",
                     );
-                } else if active.items.screen_open()
+                } else if (active.death.is_some() || active.items.screen_open())
                     && !menu.is_open()
                     && let Some(screens) = screens.wait()
                 {
                     let size = window.size;
                     match draw_screen(gl, screens, &mut screen_painter, active, size, now) {
                         Ok(()) => {
-                            let ui = &active.items.ui;
-                            ui_renderer.cursor(gl, screens.pointer(ui, size, input.mouse_pos));
+                            let at = match active.death {
+                                Some(_) => pointer,
+                                None => {
+                                    let ui = &active.items.ui;
+                                    Some(screens.pointer(ui, size, input.mouse_pos))
+                                }
+                            };
+                            if let Some(at) = at {
+                                ui_renderer.cursor(gl, at);
+                            }
                         }
                         Err(error) => {
                             eprintln!("a screen closes because it cannot be drawn: {error:#}");
                             let reason = String::from("THIS SCREEN CANNOT BE SHOWN");
                             active.items.refuse_screen(reason, now);
+                            if let Some(death) = &mut active.death {
+                                death.respawn();
+                            }
                         }
                     }
                 } else {
@@ -665,16 +699,18 @@ pub fn run_live(
                         time_ticks,
                         target_block: active.interactions.target().map(|target| target.block),
                     });
-                    draw_hud(
-                        gl,
-                        &mut ui_renderer,
-                        &hud_assets,
-                        &active.items,
-                        window.size,
-                        menu.is_open(),
-                        underwater,
-                        dbg.as_ref(),
-                    );
+                    if active.death.is_none() {
+                        draw_hud(
+                            gl,
+                            &mut ui_renderer,
+                            &hud_assets,
+                            &active.items,
+                            window.size,
+                            menu.is_open(),
+                            underwater,
+                            dbg.as_ref(),
+                        );
+                    }
                     menu.draw(gl, &mut ui_renderer, window.size, view);
                     if menu.is_open() && input.mouse_pointer_visible {
                         ui_renderer.cursor(gl, input.mouse_pos);
@@ -754,7 +790,8 @@ pub fn run_live(
     result
 }
 
-/// Lays out and draws the open screen. With none open it prepares the inventory.
+/// Lays out and draws the open screen or that of a dead player. With neither it prepares the
+/// inventory.
 fn draw_screen(
     gl: &glow::Context,
     screens: &mut Screens,
@@ -766,6 +803,7 @@ fn draw_screen(
     let now_millis = active.items.ui_millis(now);
     let inventory = active.stream.authority().inventory_ui();
     let PlayerItems { player, ui, .. } = &mut active.items;
+    screens.show_menu(active.death.map(|death| death.view()));
     let frame = screens.frame(player, ui, Some(inventory), now_millis, size)?;
     let seconds = now_millis as f32 / 1_000.0;
     painter
@@ -775,12 +813,12 @@ fn draw_screen(
 
 /// What the devices drive this frame.
 fn input_focus(menu: &MenuState, world: Option<&ActiveWorld>) -> InputFocus {
-    let items = world.map(|active| &active.items);
-    match items.filter(|items| items.screen_open()) {
+    match world {
         _ if menu.is_open() => InputFocus::Menu,
-        Some(items) => InputFocus::Screen {
-            typing: items.typing(),
+        Some(active) if active.death.is_some() => InputFocus::Menu,
+        Some(active) if active.items.screen_open() => InputFocus::Screen {
+            typing: active.items.typing(),
         },
-        None => InputFocus::Game,
+        _ => InputFocus::Game,
     }
 }

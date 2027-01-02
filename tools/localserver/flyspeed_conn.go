@@ -82,6 +82,7 @@ func (c *flySpeedConn) ReadPacket() (packet.Packet, error) {
 					c.handle = handle
 				}
 				if h, ok := p.Handler().(*localPlayerHandler); ok {
+					h.conn = c.Conn
 					h.flight.tick(p, input)
 					if h.fog != nil {
 						fixtureErr = h.fog.tick(p, c.Conn, c.lifecycleAck)

@@ -6,7 +6,7 @@ use super::test_world::{PLAYER, air_column, block_change, receive, wire_id};
 use super::world_state::{ActiveWorld, BootstrapParams};
 use super::{hand, item_facts};
 use crate::audio::SoundEffect;
-use crate::input::InputHost;
+use crate::input::{InputHost, MenuEvent};
 use crate::screens::tests::local_assets;
 use assets::equipment::CompiledItemUseOverlay;
 use assets::{
@@ -14,18 +14,20 @@ use assets::{
     encode_equipment_catalog_with_use_profiles,
 };
 use client_session::{CapturedPackets, NetworkHandle};
-use client_world::CommittedControlEvent;
+use client_world::{CommittedControlEvent, ResolvedServerPosition};
 use inventory::inventory_ledger::{InventoryTarget, PlayerInventorySlot};
+use launcher::menu::MenuAction;
 use meshing::CameraMedium;
 use protocol::test_support::packets::{sign_edit, swing};
 use protocol::test_support::transactions::{ItemUseAction, TransactionBody, observe_transaction};
 use protocol::{
     ARMOR_SLOTS, ARMOR_WINDOW_ID, ActorAttribute, ActorEffectAction, ActorEffectEvent, ActorEvent,
     ActorKind, ActorSpawnEvent, ActorUseAction, BaseGameVersion, ChangeDimensionEvent,
-    ContainerIdentity, GameModeUpdate, InventoryAuthority, InventoryContentEvent, InventoryEvent,
-    ItemRegistryEvent, NETHER_DIMENSION_ID, NetworkItemStack, OVERWORLD_DIMENSION_ID,
-    OpenSignEvent, PLAYER_INVENTORY_SLOTS, PLAYER_INVENTORY_WINDOW_ID, Packet, PhysicsSendIdentity,
-    PlayerGameMode, WorldBootstrap, WorldEvent, session_wire,
+    ContainerIdentity, DeathRules, GameModeUpdate, InventoryAuthority, InventoryContentEvent,
+    InventoryEvent, ItemRegistryEvent, NETHER_DIMENSION_ID, NetworkItemStack,
+    OVERWORLD_DIMENSION_ID, OpenSignEvent, PLAYER_INVENTORY_SLOTS, PLAYER_INVENTORY_WINDOW_ID,
+    Packet, PhysicsSendIdentity, PlayerGameMode, RespawnEvent, WorldBootstrap, WorldEvent,
+    session_wire,
 };
 use protocol_ids::Effect;
 use semantic_input::{Action, ActionPhase, ActionSnapshot, identity::InputSequence};
@@ -240,6 +242,34 @@ impl Play {
     }
 
     /// Turns the player, which the next tick aims along.
+    fn die(&mut self) {
+        let death = CommittedControlEvent::LocalDeath { sequence: 1_000 };
+        assert!(!self.world.apply_control(death, &self.net));
+    }
+
+    /// Lets a dead player press keys.
+    fn choose(&mut self, events: &[MenuEvent]) -> Option<MenuAction> {
+        let death = self.world.death.as_mut().unwrap();
+        death.drive(events, None, |_| None)
+    }
+
+    /// The server answers a dead player's request.
+    fn come_back(&mut self) {
+        let respawn = CommittedControlEvent::Respawn {
+            sequence: 1_001,
+            respawn: RespawnEvent {
+                position: EYE,
+                state: 1,
+                runtime_entity_id: PLAYER,
+            },
+            resolved: ResolvedServerPosition {
+                position: EYE,
+                surface_anchor: None,
+            },
+        };
+        assert!(!self.world.apply_control(respawn, &self.net));
+    }
+
     fn face(&mut self, rotation: [f32; 2]) {
         self.world.rotation = rotation;
         self.tick(1);
@@ -355,12 +385,16 @@ enum Sent {
     StopUsing,
     Hit(u64),
     Swing,
+    Respawn,
 }
 
 impl Sent {
     fn read(packet: &Packet) -> Option<Self> {
         if swing(packet).is_some() {
             return Some(Self::Swing);
+        }
+        if *packet == protocol::respawn_request_packet(PLAYER) {
+            return Some(Self::Respawn);
         }
         match observe_transaction(packet)?.body {
             TransactionBody::ItemUse(used) => match used.action {
@@ -515,9 +549,38 @@ fn dying_ends_a_meal() {
     play.press(Action::Use);
     play.tick(2);
     assert!(play.is_using());
-    let death = CommittedControlEvent::LocalDeath { sequence: 1_000 };
-    assert!(!play.world.apply_control(death, &play.net));
+    play.die();
     assert!(!play.is_using());
+}
+
+/// What the player carried lies where they died, so they must learn of their death.
+#[test]
+fn the_dead_come_back_when_they_ask_to() {
+    let mut play = Play::new(PlayerGameMode::Survival);
+    play.die();
+    assert_eq!(play.tick(60), []);
+    play.world.toggle_inventory();
+    assert!(!play.world.items.screen_open(), "the dead carry nothing");
+
+    play.choose(&[MenuEvent::Confirm]);
+    assert_eq!(play.tick(1), [Sent::Respawn]);
+    assert_eq!(play.tick(20), [], "the server gets time to answer");
+    assert_eq!(play.tick(20), [Sent::Respawn]);
+
+    play.come_back();
+    assert!(play.world.death.is_none());
+    assert_eq!(play.tick(60), []);
+}
+
+#[test]
+fn a_world_can_bring_the_dead_back_at_once() {
+    let mut play = Play::new(PlayerGameMode::Survival);
+    play.world.items.ui.apply_death_rules(DeathRules {
+        immediate_respawn: Some(true),
+        ..Default::default()
+    });
+    play.die();
+    assert_eq!(play.tick(1), [Sent::Respawn]);
 }
 
 #[test]

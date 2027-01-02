@@ -5,6 +5,7 @@ mod backdrop;
 mod block_entities;
 pub mod client;
 pub mod core_process;
+pub mod death;
 mod hand;
 pub mod interact;
 mod interact_blocks;

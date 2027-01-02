@@ -3,8 +3,8 @@
 use super::ui::link_program;
 use glow::HasContext as _;
 use render_model::{
-    ActorGlint, UI_BLEND_ALPHA, UI_STYLE_GLINT, UiRenderInput, UiRenderVertex, UiTextureFormat,
-    UiTexturePage,
+    ActorGlint, UI_BLEND_ALPHA, UI_STYLE_GLINT, UI_STYLE_RADIAL_GRADIENT, UiRenderInput,
+    UiRenderVertex, UiTextureFormat, UiTexturePage,
 };
 use std::mem::offset_of;
 
@@ -24,11 +24,14 @@ layout(location = 0) in vec4 a_position;
 layout(location = 1) in vec2 a_uv;
 layout(location = 2) in vec4 a_color;
 layout(location = 3) in uint a_style;
+layout(location = 4) in vec4 a_overlay;
 
 out vec2 v_uv;
 out vec4 v_color;
 out vec2 v_pixel;
 flat out float v_glint;
+flat out float v_gradient;
+flat out vec4 v_edge;
 
 void main() {
     gl_Position = vec4(
@@ -37,14 +40,17 @@ void main() {
         0.0,
         a_position.w
     );
-    v_uv = a_uv / u_page_size;
+    v_gradient = (a_style & STYLE_RADIAL_GRADIENT) != 0u ? 1.0 : 0.0;
+    v_uv = v_gradient > 0.5 ? a_uv : a_uv / u_page_size;
     v_color = a_color;
+    v_edge = a_overlay;
     v_pixel = a_position.xy / a_position.w;
     v_glint = (a_style & STYLE_GLINT) != 0u ? 1.0 : 0.0;
 }
 "#;
 
-/// The plain and shimmering paths of the desktop's `shade_ui`, in the same sRGB-encoded space.
+/// The plain, shimmering and gradient paths of the desktop's `shade_ui`, in the same sRGB-encoded
+/// space.
 const FRAGMENT_SHADER: &str = r#"#version 300 es
 precision highp float;
 
@@ -57,6 +63,8 @@ in vec2 v_uv;
 in vec4 v_color;
 in vec2 v_pixel;
 flat in float v_glint;
+flat in float v_gradient;
+flat in vec4 v_edge;
 out vec4 o_color;
 
 vec3 glint(vec2 pixel) {
@@ -78,6 +86,11 @@ void main() {
         color += glint(v_pixel) * alpha;
     }
     o_color = vec4(color, alpha);
+    if (v_gradient > 0.5) {
+        vec4 middle = vec4(v_color.rgb, 1.0) * v_color.a;
+        vec4 edge = vec4(v_edge.rgb, 1.0) * v_edge.a;
+        o_color = mix(middle, edge, min(length(v_uv), 1.0));
+    }
 }
 "#;
 
@@ -112,7 +125,12 @@ pub struct ScreenPainter {
 impl ScreenPainter {
     pub fn new(gl: &glow::Context) -> Result<Self, String> {
         let [red, green, blue] = ActorGlint::TINT_RGB;
-        let vertex = VERTEX_SHADER.replace("STYLE_GLINT", &format!("{UI_STYLE_GLINT}u"));
+        let vertex = VERTEX_SHADER
+            .replace("STYLE_GLINT", &format!("{UI_STYLE_GLINT}u"))
+            .replace(
+                "STYLE_RADIAL_GRADIENT",
+                &format!("{UI_STYLE_RADIAL_GRADIENT}u"),
+            );
         let fragment =
             FRAGMENT_SHADER.replace("GLINT_TINT", &format!("vec3({red:?}, {green:?}, {blue:?})"));
         // SAFETY: the caller made the OpenGL ES 3.0 context current on this thread.
@@ -272,6 +290,7 @@ impl Buffers {
         let uv = offset_of!(UiRenderVertex, uv) as i32;
         let color = offset_of!(UiRenderVertex, color) as i32;
         let style = offset_of!(UiRenderVertex, style_flags) as i32;
+        let overlay = offset_of!(UiRenderVertex, overlay_color) as i32;
         // SAFETY: the context is current; the attributes describe `UiRenderVertex`.
         unsafe {
             let layout = gl.create_vertex_array()?;
@@ -280,7 +299,7 @@ impl Buffers {
             gl.bind_vertex_array(Some(layout));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertices));
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
-            for attribute in 0..4 {
+            for attribute in 0..5 {
                 gl.enable_vertex_attrib_array(attribute);
             }
             // The clip-space depth and divisor follow the position directly.
@@ -288,6 +307,7 @@ impl Buffers {
             gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, stride, uv);
             gl.vertex_attrib_pointer_f32(2, 4, glow::UNSIGNED_BYTE, true, stride, color);
             gl.vertex_attrib_pointer_i32(3, 1, glow::UNSIGNED_INT, stride, style);
+            gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, overlay);
             gl.bind_vertex_array(None);
             Ok(Self {
                 layout,

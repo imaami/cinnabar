@@ -61,6 +61,13 @@ summary = "cinnabar-thea1200 takes at most 256 bytes of text for a sign and clos
 closes_when = "Both limits follow a matched retail capture, and the bundled server accepts them."
 
 [[gap]]
+id = "platform-thea1200-death"
+kind = "unverified"
+paths = ["packaging/thea1200/client/src/session/death.rs", "packaging/thea1200/client/src/session/painter.rs", "tools/localserver/death.go"]
+summary = "cinnabar-thea1200 shows a death through the player's own eyes and not from outside, and no retail capture confirms which of the game's texts its bundled server picks for each cause of death."
+closes_when = "cinnabar-thea1200 shows the falling player from outside, and matched captures confirm the text of every cause."
+
+[[gap]]
 id = "platform-thea1200-riptide-rain"
 kind = "defect"
 paths = ["packaging/thea1200/client/src/session/interact_items.rs"]

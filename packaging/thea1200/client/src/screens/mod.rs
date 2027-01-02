@@ -1,4 +1,4 @@
-//! Bedrock's own inventory, container and sign screens, laid out by the shared UI crates.
+//! Bedrock's own inventory, container, sign and death screens, laid out by the shared UI crates.
 
 mod pad;
 mod pointer;
@@ -23,12 +23,13 @@ use client_ui::ui_runtime::{
 };
 use client_world::ui_read::InventoryUi;
 use launcher::menu::settings_options::{SettingId, SettingsOptions};
+use launcher::menu::{MenuAction, MenuView};
 use player_state::PlayerState;
 use render_model::{UiRebuildCause, UiRenderInput, UiTexturePage};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
-use ui::TextLayoutCache;
+use ui::{TextLayoutCache, UiPoint};
 use ui_engine::sources::{ImageWork, RemoteImage, RemoteSource};
 
 /// How many measured lines of a sign stay known, and in how much memory.
@@ -156,6 +157,17 @@ impl Screens {
     /// The shimmer over enchanted items.
     pub fn glint(&self) -> Option<&UiTexturePage> {
         self.presentation.item_glint_texture().map(Arc::as_ref)
+    }
+
+    /// Lays `menu` out in place of the HUD from the next frame on, or none.
+    pub fn show_menu(&mut self, menu: Option<MenuView>) {
+        self.presentation.hud_frame_mut().death_screen = menu.is_some();
+        self.presentation.set_menu_view(menu);
+    }
+
+    /// The button of the last drawn menu at a point of the window.
+    pub fn menu_button_at(&self, [x, y]: [f32; 2]) -> Option<MenuAction> {
+        self.presentation.hit_test_menu(UiPoint::new(x, y).ok()?)
     }
 
     /// Lays out the open screen for a window of `size`.
