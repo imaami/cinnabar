@@ -61,14 +61,11 @@ pub fn motion_request(
 
 /// Splashes originate at water sensing before travel; other cues use the completed position.
 fn motion_position(cue: LocalCue, sample: &MotionSample) -> [f32; 3] {
-    std::array::from_fn(|axis| {
-        let previous = if matches!(cue, LocalCue::Splash { .. }) {
-            f64::from(sample.movement[axis])
-        } else {
-            0.0
-        };
-        (sample.position[axis] - previous) as f32
-    })
+    let position = match cue {
+        LocalCue::Splash { .. } => sample.start(),
+        _ => sample.position,
+    };
+    position.map(|axis| axis as f32)
 }
 
 /// The player's sound for an attack `event`, such as `attack.strong`, at `position`.

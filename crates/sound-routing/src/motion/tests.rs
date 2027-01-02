@@ -84,12 +84,20 @@ fn steps_sound_like_the_block_just_below_the_feet() {
     let ground = |y| {
         let mut sample = at(-0.5, y, 0.0, true);
         sample.position[2] = 7.9;
-        sample.ground()
+        sample.ground(LocalCue::Step)
     };
     assert_eq!(ground(64.0), [-1, 63, 7]);
     // A carpet or a bottom slab is its own ground, and so is a step taken a little above it.
     assert_eq!(ground(64.5), [-1, 64, 7]);
     assert_eq!(ground(64.1), [-1, 63, 7]);
+}
+
+#[test]
+fn a_jump_sounds_like_the_block_it_leaves() {
+    let mut sample = at(1.1, 64.42, 0.33, false);
+    sample.movement = [0.2, 0.42, 0.0];
+    assert_eq!(sample.ground(LocalCue::Jump), [0, 63, 0]);
+    assert_eq!(sample.ground(LocalCue::Land { speed: 0.5 }), [1, 64, 0]);
 }
 
 /// A water column with empty collision geometry isolates fall and water-travel motion.

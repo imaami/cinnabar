@@ -50,10 +50,18 @@ pub struct MotionSample {
 }
 
 impl MotionSample {
-    /// The cell of the block that steps on it sound like.
-    pub fn ground(&self) -> [i32; 3] {
-        let [x, y, z] = self.position;
+    /// The cell of the block that `cue` sounds like. A jump has left it by the end of the tick.
+    pub fn ground(&self, cue: LocalCue) -> [i32; 3] {
+        let [x, y, z] = match cue {
+            LocalCue::Jump => self.start(),
+            _ => self.position,
+        };
         [x, y - GROUND_BELOW, z].map(|axis| axis.floor() as i32)
+    }
+
+    /// Where the feet were before the tick.
+    pub fn start(&self) -> [f64; 3] {
+        std::array::from_fn(|axis| self.position[axis] - f64::from(self.movement[axis]))
     }
 }
 

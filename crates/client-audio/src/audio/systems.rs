@@ -334,13 +334,12 @@ pub fn drive_local_motion(
             motion.reset();
         }
         *last_tick = Some(tick);
-        let below_runtime_id = palette.primary_runtime_id(sample.ground()).ok();
-        let below =
-            below_runtime_id.and_then(|runtime_id| collisions.block_identifier(mode, runtime_id));
-        let component_material = below_runtime_id
-            .and_then(|runtime_id| collisions.block_sound_material(mode, runtime_id));
-        let cues = motion.advance(sample);
-        for cue in cues {
+        for cue in motion.advance(sample) {
+            let below_runtime_id = palette.primary_runtime_id(sample.ground(cue)).ok();
+            let below = below_runtime_id
+                .and_then(|runtime_id| collisions.block_identifier(mode, runtime_id));
+            let component_material = below_runtime_id
+                .and_then(|runtime_id| collisions.block_sound_material(mode, runtime_id));
             let request = {
                 let Some(bank) = engine.bank() else { return };
                 let tables = bank.tables();
