@@ -31,10 +31,12 @@ use render_model::{EntityRigId, RenderBoneTransform};
 use {
     super::{
         armor::{bone_map, hidden_bone, pack_tint, remap_pose},
-        display::{FirstPersonHand, FirstPersonShape, first_person_display},
+        display::first_person_display,
         runtime::{FirstPersonArms, layer_presentation},
     },
-    render_model::equipment::{ItemDisplay, attach_to_bone, held_block_display},
+    render_model::equipment::{
+        FirstPersonHand, FirstPersonShape, ItemDisplay, attach_to_bone, held_block_display,
+    },
 };
 
 fn bone(translation: [f32; 3], scale: f32) -> RenderBoneTransform {

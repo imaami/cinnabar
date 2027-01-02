@@ -5,7 +5,7 @@ use crate::dropped_items::preparation::{
 use client_world::{CanonicalItemStack, DroppedItemView, MAX_DROPPED_ITEM_COPIES};
 use glam::{Mat4, Vec3};
 use render_model::{
-    ActorCullView, DroppedItemSpawnPose, dropped_item::DroppedItemFrustum,
+    ActorCullView, DroppedItemCube, DroppedItemSpawnPose, dropped_item::DroppedItemFrustum,
     native_dropped_item_transform,
 };
 use std::cell::Cell;

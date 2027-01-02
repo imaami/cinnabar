@@ -556,6 +556,10 @@ fn first_person_stair_pose_follows_the_active_terrain_template() {
     }
 }
 
+fn quarter_turned(runtime: &EquipmentRuntime, item: &WornItem) -> bool {
+    runtime.first_person_block_shape(item) == FirstPersonShape::Block { quarter_turn: true }
+}
+
 #[test]
 fn retained_first_person_stair_turn_follows_the_prepared_visual() {
     let world =
@@ -574,13 +578,13 @@ fn retained_first_person_stair_turn_follows_the_prepared_visual() {
             item: fallback,
         };
         assert_eq!(runtime.held_block_visual(item.kind), Some(visual));
-        assert!(runtime.first_person_block_quarter_turn(&item));
+        assert!(quarter_turned(&runtime, &item));
     }
     item.kind = HeldKind::RetainedBlock {
         state: Some(u32::MAX),
         item: None,
     };
-    assert!(!runtime.first_person_block_quarter_turn(&item));
+    assert!(!quarter_turned(&runtime, &item));
 }
 
 #[test]
@@ -635,16 +639,11 @@ fn every_pinned_stair_family_selects_its_first_person_turn() {
         let expected = record.model_family == assets::ModelFamily::Stair
             || assets::facts::pack::face_slots(&item.identifier)
                 == Some(assets::facts::pack::FaceSlots::Pumpkin);
-        assert_eq!(
-            runtime.first_person_block_quarter_turn(&item),
-            expected,
-            "{}",
-            record.name
-        );
+        assert_eq!(quarter_turned(&runtime, &item), expected, "{}", record.name);
         if record.model_family == assets::ModelFamily::Stair {
             stairs += 1;
             item.identifier = Arc::from("custom:ordinary");
-            assert!(!runtime.first_person_block_quarter_turn(&item));
+            assert!(!quarter_turned(&runtime, &item));
         }
     }
     assert!(stairs > 0);

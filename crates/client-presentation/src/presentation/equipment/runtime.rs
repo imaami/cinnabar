@@ -63,11 +63,13 @@ use {
         armor::{bone_map, hidden_bone, pack_tint, remap_pose},
         atlas::{Placement, SpriteAtlas},
         display::{
-            FirstPersonHand, FirstPersonShape, LAYER_BOOTS, LAYER_CHESTPLATE, LAYER_HELMET,
-            LAYER_LEGGINGS, LAYER_OFF_HAND, view_bone,
+            LAYER_BOOTS, LAYER_CHESTPLATE, LAYER_HELMET, LAYER_LEGGINGS, LAYER_OFF_HAND, view_bone,
         },
     },
-    render_model::equipment::{self as attachable, blocks::BlockSheets, head_block_display},
+    render_model::equipment::{
+        self as attachable, FirstPersonHand, FirstPersonShape, blocks::BlockSheets,
+        head_block_display,
+    },
 };
 
 fn body_bones(names: Vec<Box<str>>) -> BodyBones {

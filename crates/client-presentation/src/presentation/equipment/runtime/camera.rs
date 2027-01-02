@@ -137,14 +137,8 @@ impl EquipmentRuntime {
         {
             return None;
         }
-        let shape = if block && self.first_person_button(item) {
-            FirstPersonShape::Button
-        } else if block && self.first_person_wall(item) {
-            FirstPersonShape::Wall
-        } else if block {
-            FirstPersonShape::Block {
-                quarter_turn: self.first_person_block_quarter_turn(item),
-            }
+        let shape = if block {
+            self.first_person_block_shape(item)
         } else {
             FirstPersonShape::Sprite {
                 mirrored_art: item.grip.mirrored_art(),
@@ -166,7 +160,7 @@ impl EquipmentRuntime {
         };
         let placement = push::held_sprite_placement(item, block);
         let bone = if placement == HeldItemPlacement::Retail {
-            let mut bone = view_bone(super::super::display::first_person_display_for_profile(
+            let mut bone = view_bone(render_model::equipment::first_person_display(
                 shape, hand, profile,
             ))?;
             bone.translation_scale[3] *= input.main_hand_scale();
@@ -179,7 +173,7 @@ impl EquipmentRuntime {
                 dimensions(self)?,
                 input.main_hand_scale(),
             )?;
-            view_bone(super::super::display::first_person_offset_display(
+            view_bone(render_model::equipment::first_person_offset_display(
                 table, hand,
             ))?
         };

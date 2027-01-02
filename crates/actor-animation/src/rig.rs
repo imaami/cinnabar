@@ -221,6 +221,17 @@ impl Default for ItemAnimationState {
     }
 }
 
+impl From<ItemAnimationState> for render_model::equipment::FirstPersonHand {
+    fn from(state: ItemAnimationState) -> Self {
+        Self {
+            swing: state.attack_time,
+            equip: state.arm_height,
+            consume: None,
+            aspect: 1.0,
+        }
+    }
+}
+
 impl ItemAnimationState {
     /// Interpolates tick observations before nonlinear swing evaluation, including its wrap.
     pub fn interpolate(self, current: Self, fraction: f32) -> Self {

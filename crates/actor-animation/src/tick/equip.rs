@@ -108,3 +108,108 @@ fn dips(
         }
     }
 }
+
+/// The equip transition of a single hand, for a client that draws it without an actor store.
+#[derive(Clone, Debug)]
+pub struct EquipAnimation {
+    shown: EquippedStack,
+    /// Arm heights before and after the last tick.
+    heights: [f32; 2],
+}
+
+impl Default for EquipAnimation {
+    fn default() -> Self {
+        Self {
+            shown: EquippedStack::default(),
+            heights: [1.0; 2],
+        }
+    }
+}
+
+impl EquipAnimation {
+    /// Moves one tick toward the stack in hotbar `slot`, whose `identifier` is `None` when empty.
+    pub fn tick(
+        &mut self,
+        identifier: Option<&Arc<str>>,
+        variant: StackVariant,
+        slot: u8,
+        visuals: CombatVisuals,
+    ) {
+        let [_, previous] = self.heights;
+        let requested = (&identifier.cloned(), variant, slot);
+        let height = advance_height(&mut self.shown, requested, previous, visuals);
+        self.heights = [previous, height];
+    }
+
+    /// The arm's height `partial_tick` of the way through the last tick: 1 at rest, 0 when lowered.
+    #[must_use]
+    pub fn height(&self, partial_tick: f32) -> f32 {
+        let [previous, height] = self.heights;
+        previous + (height - previous) * partial_tick
+    }
+
+    /// The stack in the hand, which a new one replaces only once the arm has lowered.
+    #[must_use]
+    pub fn shown(&self) -> Option<(&Arc<str>, StackVariant)> {
+        Some((self.shown.0.as_ref()?, self.shown.1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VISUALS: [CombatVisuals; 2] = [CombatVisuals::Legacy112, CombatVisuals::Modern];
+
+    fn potion(metadata: u32) -> StackVariant {
+        StackVariant {
+            metadata,
+            ..Default::default()
+        }
+    }
+
+    /// The data value and arm height after each of `ticks` ticks toward `variant`.
+    fn run(
+        hand: &mut EquipAnimation,
+        variant: StackVariant,
+        visuals: CombatVisuals,
+        ticks: usize,
+    ) -> Vec<(u32, f32)> {
+        let identifier = Arc::from("minecraft:potion");
+        (0..ticks)
+            .map(|_| {
+                hand.tick(Some(&identifier), variant, 0, visuals);
+                let shown = hand.shown().map_or(u32::MAX, |(_, shown)| shown.metadata);
+                (shown, (hand.height(1.0) * 10.0).round() / 10.0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_different_potion_shows_only_after_the_arm_has_lowered() {
+        for visuals in VISUALS {
+            let mut hand = EquipAnimation::default();
+            run(&mut hand, potion(5), visuals, 8);
+            assert_eq!(
+                run(&mut hand, potion(7), visuals, 6),
+                [(5, 0.6), (5, 0.2), (7, 0.0), (7, 0.4), (7, 0.8), (7, 1.0)]
+            );
+            assert!((hand.height(0.5) - 0.9).abs() < 1e-6, "between two ticks");
+        }
+    }
+
+    /// Current Bedrock keeps a worn tool up; 1.12 dips with each lost point.
+    #[test]
+    fn a_changed_tag_dips_only_with_legacy_visuals() {
+        let worn = StackVariant {
+            nbt_digest: [1; 32],
+            ..potion(0)
+        };
+        let heights = VISUALS.map(|visuals| {
+            let mut hand = EquipAnimation::default();
+            run(&mut hand, potion(0), visuals, 8);
+            run(&mut hand, worn, visuals, 1)[0].1
+        });
+        assert_eq!(heights, [0.6, 1.0]);
+    }
+}

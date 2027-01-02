@@ -173,57 +173,14 @@ impl PreparedBlockItems {
 }
 
 impl EquipmentRuntime {
-    /// Selects the wall origin for the drawn visual and a matching pinned item identity.
-    pub(super) fn first_person_wall(&self, item: &WornItem) -> bool {
-        let Some(visual) = self.held_block_visual(item.kind) else {
-            return false;
-        };
+    /// Lays out a held block by its family and active model.
+    pub(super) fn first_person_block_shape(&self, item: &WornItem) -> FirstPersonShape {
         let (identifier, _) = super::session::worn_visual_identity(item);
-        assets::registry::pinned_block_model_family(visual) == Some(assets::ModelFamily::Wall)
-            && assets::registry::pinned_block_identity(visual)
-                .is_some_and(|(name, _)| name == identifier)
-    }
-
-    /// Selects the button placement only for a matching pinned block-item identity.
-    pub(super) fn first_person_button(&self, item: &WornItem) -> bool {
-        let Some(visual) = self.held_block_visual(item.kind) else {
-            return false;
-        };
-        let (identifier, _) = super::session::worn_visual_identity(item);
-        assets::registry::pinned_block_model_family(visual) == Some(assets::ModelFamily::Button)
-            && assets::registry::pinned_block_identity(visual)
-                .is_some_and(|(name, _)| name == identifier)
-    }
-
-    /// Selects the carried block's first-person turn from its family and active model.
-    pub(super) fn first_person_block_quarter_turn(&self, item: &WornItem) -> bool {
-        let (identifier, _) = super::session::worn_visual_identity(item);
-        if assets::facts::pack::face_slots(identifier)
-            == Some(assets::facts::pack::FaceSlots::Pumpkin)
-        {
-            return true;
-        }
-        let Some(visual) = self.held_block_visual(item.kind) else {
-            return false;
-        };
-        if assets::registry::pinned_block_model_family(visual) == Some(assets::ModelFamily::Stair)
-            && assets::registry::pinned_block_identity(visual)
-                .is_some_and(|(name, _)| name == identifier)
-        {
-            return true;
-        }
-        self.artwork
-            .blocks
-            .source
-            .world
-            .as_deref()
-            .is_some_and(|world| {
-                world
-                    .resolve(assets::NetworkIdMode::Sequential, visual)
-                    .model_template()
-                    .and_then(|index| world.model_templates().get(index as usize))
-                    .is_some_and(|model| model.flags & assets::MODEL_TEMPLATE_FLAG_STAIR != 0)
-            })
+        FirstPersonShape::of_block(
+            self.artwork.blocks.source.world.as_deref(),
+            identifier,
+            self.held_block_visual(item.kind),
+        )
     }
 
     /// Retains a three-dimensional block item's emission from its active terrain generation.

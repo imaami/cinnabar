@@ -16,7 +16,6 @@ pub mod test_support;
 #[cfg(test)]
 mod tests;
 
-pub use display::FirstPersonHand;
 pub(crate) use display::LAYER_OFF_HAND;
 /// Rig layer identity used by the main-hand equipment submission.
 pub(crate) const LAYER_MAIN_HAND: u8 = 1;

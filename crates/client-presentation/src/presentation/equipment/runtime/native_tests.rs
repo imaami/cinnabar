@@ -4,9 +4,9 @@
 mod held_scale;
 
 use super::NativeItem;
+use crate::presentation::equipment::runtime::*;
 use crate::presentation::equipment::tests::held_animation_tests::{owner, owner_rig};
 use crate::presentation::equipment::tests::{pack_catalog, player_body, startup_runtime};
-use crate::presentation::equipment::{FirstPersonHand, runtime::*};
 use actor_animation::AttachableAnimationInput;
 use render_model::equipment::{attach_to_bone, held_sprite_display_for_hand};
 
@@ -239,8 +239,8 @@ fn texture_only_bow_uses_native_mesh_in_java_mode_and_pack_stages_over_the_use_d
             render_model::GlintTexture::Item
         );
         let expected = crate::presentation::equipment::display::view_bone(
-            crate::presentation::equipment::display::first_person_display_for_profile(
-                crate::presentation::equipment::display::FirstPersonShape::Sprite {
+            render_model::equipment::first_person_display(
+                FirstPersonShape::Sprite {
                     mirrored_art: false,
                 },
                 hand,

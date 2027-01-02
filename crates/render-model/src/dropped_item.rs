@@ -13,6 +13,7 @@ mod mesh;
 mod minecart;
 pub(crate) mod native;
 mod rope;
+mod world_block;
 pub use atlas::atlas_layer_limit;
 pub use block::block_mesh;
 pub(crate) use bounds::ROUNDING_ALLOWANCE;
@@ -28,6 +29,9 @@ pub use mesh::{
 };
 pub use native::{DroppedItemShape, DroppedItemSpawnPose, native_dropped_item_transform};
 pub use rope::{rope_color, rope_point, rope_ribbon};
+pub use world_block::{
+    GRASS_TINT_RGB, block_cube, block_template, falling_light_position, template_model, tint_rgba,
+};
 
 /// Maximum source extent shared by item preparation and texture upload.
 pub const MAX_ITEM_SPRITE_SIDE: u32 = assets::texture::policy::MAX_TEXTURE_SIDE;

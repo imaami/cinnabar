@@ -19,6 +19,9 @@ mod tests;
 
 mod bamboo_gates;
 mod buttons;
+mod carried;
+use carried::{DisplayState, HeldDisplay, held_shape};
+pub use carried::{HeldBlock, prepare_held_block};
 mod fences;
 mod flipbooks;
 pub use flipbooks::{FaceAnimation, HeldSheet, SheetAnimation};
@@ -177,93 +180,13 @@ pub fn collect_held(
     let states: BTreeMap<_, _> = icons
         .block_models()
         .iter()
-        .map(|model| (model.sprite, (model.visual.0, model.held_sprite.is_some())))
+        .map(|model| (model.sprite, model))
         .collect();
     let display = |key: &assets::ItemVisualKey| {
-        let sprite = u32::try_from(icons.lookup_index(&key.identifier, key.metadata)?).ok()?;
-        let &(visual, flat) = states.get(&sprite)?;
-        Some(
-            if assets::gui_item::has_carried_glass_plate(&key.identifier) {
-                HeldDisplay::GlassPlate(visual)
-            } else if assets::registry::pinned_block_model_family(visual)
-                == Some(assets::ModelFamily::Trapdoor)
-                && assets::registry::pinned_block_identity(visual)
-                    .is_some_and(|(name, _)| name == key.identifier.as_ref())
-            {
-                HeldDisplay::Trapdoor(visual)
-            } else if assets::registry::pinned_block_model_family(visual)
-                == Some(assets::ModelFamily::Button)
-                && assets::registry::pinned_block_identity(visual)
-                    .is_some_and(|(name, _)| name == key.identifier.as_ref())
-            {
-                HeldDisplay::Button(visual)
-            } else if assets::registry::pinned_block_model_family(visual)
-                == Some(assets::ModelFamily::PressurePlate)
-                && assets::registry::pinned_block_identity(visual)
-                    .is_some_and(|(name, _)| name == key.identifier.as_ref())
-            {
-                HeldDisplay::PressurePlate(visual)
-            } else if matches!(
-                assets::registry::pinned_block_model_family(visual),
-                Some(assets::ModelFamily::Slab | assets::ModelFamily::Carpet)
-            ) && !flat
-                && assets::registry::pinned_block_identity(visual)
-                    .is_some_and(|(name, _)| name == key.identifier.as_ref())
-            {
-                HeldDisplay::CenteredBlock(visual)
-            } else if assets::registry::pinned_block_model_family(visual)
-                == Some(assets::ModelFamily::Fence)
-                && assets::registry::pinned_block_identity(visual)
-                    .is_some_and(|(name, _)| name == key.identifier.as_ref())
-            {
-                HeldDisplay::Fence(
-                    visual,
-                    assets::facts::block_render_fact(&key.identifier).kind
-                        == assets::facts::BlockRenderKind::BambooFence,
-                )
-            } else if assets::registry::pinned_block_model_family(visual)
-                == Some(assets::ModelFamily::Wall)
-                && assets::registry::pinned_block_identity(visual)
-                    .is_some_and(|(name, _)| name == key.identifier.as_ref())
-            {
-                HeldDisplay::Wall(visual)
-            } else if assets::registry::pinned_block_model_family(visual)
-                == Some(assets::ModelFamily::Gate)
-                && assets::registry::pinned_block_identity(visual)
-                    .is_some_and(|(name, _)| name == key.identifier.as_ref())
-            {
-                HeldDisplay::Gate(
-                    visual,
-                    assets::facts::block_render_fact(&key.identifier).kind
-                        == assets::facts::BlockRenderKind::BambooGate,
-                )
-            } else if flat {
-                HeldDisplay::Sprite
-            } else {
-                HeldDisplay::Block(visual)
-            },
-        )
+        HeldDisplay::in_inventory(icons, key, |sprite| states.get(&sprite).copied())
     };
     collect_shapes(world, entities, Some(&display))
 }
-
-/// An explicit carried presentation retained by the icon catalog.
-#[derive(Clone, Copy)]
-enum HeldDisplay {
-    Block(u32),
-    GlassPlate(u32),
-    Trapdoor(u32),
-    Button(u32),
-    PressurePlate(u32),
-    CenteredBlock(u32),
-    Fence(u32, bool),
-    Wall(u32),
-    Gate(u32, bool),
-    Sprite,
-}
-
-/// Resolves an item's carried presentation while borrowing its startup catalog.
-type DisplayState<'a> = dyn Fn(&assets::ItemVisualKey) -> Option<HeldDisplay> + 'a;
 
 /// Collects cube sheets, and template models when `display` is given.
 fn collect_shapes(
@@ -292,66 +215,7 @@ fn collect_shapes(
         if by_visual.contains_key(&visual) || visual as usize >= world.visual_count() {
             continue;
         }
-        let display_state = display.and_then(|display| display(&definition.key));
-        if matches!(display_state, Some(HeldDisplay::Sprite)) {
-            continue;
-        }
-        let model = match display_state {
-            Some(HeldDisplay::GlassPlate(shown)) => panes::model(world, shown),
-            Some(HeldDisplay::Trapdoor(shown)) => trapdoors::model(world, shown),
-            Some(HeldDisplay::Button(shown)) => buttons::model(world, shown),
-            Some(HeldDisplay::PressurePlate(shown)) => pressure_plates::model(world, shown),
-            Some(HeldDisplay::CenteredBlock(shown)) => centered_carried_model(world, shown),
-            Some(HeldDisplay::Fence(shown, bamboo)) => fences::model(world, shown, bamboo),
-            Some(HeldDisplay::Wall(shown)) => walls::model(world, shown),
-            Some(HeldDisplay::Gate(shown, false)) => gates::model(world, shown),
-            Some(HeldDisplay::Gate(shown, true)) => bamboo_gates::model(world, shown),
-            _ => None,
-        }
-        .or_else(|| {
-            (definition.key.identifier.as_ref() == assets::END_PORTAL_FRAME_IDENTIFIER)
-                .then(|| frame_model(world, visual))
-                .flatten()
-        })
-        .or_else(|| cube_model(world, visual));
-        let cube = model
-            .is_none()
-            .then(|| cube_materials(world, visual))
-            .flatten();
-        let model = model.or_else(|| {
-            // Flat carried artwork, such as torches and plants, keeps its sprite in hand.
-            if cube.is_some() {
-                return None;
-            }
-            let shown = match display_state {
-                Some(HeldDisplay::Block(shown)) => shown,
-                Some(
-                    HeldDisplay::GlassPlate(_)
-                    | HeldDisplay::Trapdoor(_)
-                    | HeldDisplay::Button(_)
-                    | HeldDisplay::PressurePlate(_)
-                    | HeldDisplay::CenteredBlock(_)
-                    | HeldDisplay::Fence(..)
-                    | HeldDisplay::Wall(_)
-                    | HeldDisplay::Gate(..),
-                ) => return None,
-                None if display.is_some()
-                    && assets::gui_item::has_carried_bitmap_shape(&definition.key.identifier) =>
-                {
-                    visual
-                }
-                _ => return None,
-            };
-            if shown as usize >= world.visual_count() {
-                return None;
-            }
-            template_model(
-                world,
-                shown,
-                assets::gui_item::has_carried_bitmap_shape(&definition.key.identifier),
-            )
-        });
-        let Some(materials) = model.as_ref().map(|(materials, _)| *materials).or(cube) else {
+        let Some((materials, model)) = held_shape(world, &definition.key, visual, display) else {
             continue;
         };
         let index = match by_materials.get(&materials) {
@@ -369,7 +233,7 @@ fn collect_shapes(
             }
         };
         by_visual.insert(visual, index);
-        if let Some((_, vertices)) = model {
+        if let Some(vertices) = model {
             models.insert(visual, vertices);
         }
     }

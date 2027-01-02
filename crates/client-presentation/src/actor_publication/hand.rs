@@ -4,10 +4,10 @@ use super::*;
 use crate::presentation::equipment::ActorEquipmentInput;
 use crate::presentation::{
     actors::{ActorRigPresentation, rig_world_from_actor},
-    equipment::{FirstPersonArms, FirstPersonHand, FirstPersonItem, Undrawn},
+    equipment::{FirstPersonArms, FirstPersonItem, Undrawn},
 };
 use bevy::math::Mat4;
-use render_model::{ActorRigSubmission, HandItemAtlas, HandRigLight};
+use render_model::{ActorRigSubmission, HandItemAtlas, HandRigLight, equipment::FirstPersonHand};
 
 #[cfg(test)]
 mod bootstrap_tests;

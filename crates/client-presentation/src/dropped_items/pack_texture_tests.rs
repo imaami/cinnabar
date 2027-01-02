@@ -1,10 +1,12 @@
 //! Pack replacement must reach dropped geometry even when atlas regions stay unchanged.
 use super::*;
+use assets::BlockFace;
 use bevy::{ecs::system::SystemState, prelude::World};
 use client_ui::ui_runtime::{
     UiRuntime,
     presentation::{SessionIcon, SessionIcons},
 };
+use render_model::dropped_item::{block_cube, block_template};
 
 #[path = "pack_texture_tests/shield_tests.rs"]
 mod shields;

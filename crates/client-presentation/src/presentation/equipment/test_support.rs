@@ -8,11 +8,12 @@ use render_api::PoseGeneration;
 use render_model::{
     ACTOR_LAYER_BODY, ActorArtworkPages, ActorRenderIdentity, ActorRigFrameBuilder,
     ActorRigRenderInput, ActorRigRoute, ActorRigSubmission, RenderBoneTransform,
+    equipment::FirstPersonHand,
 };
 use sha2::{Digest, Sha256};
 
 use super::{
-    EquipmentRuntime, FirstPersonHand, StagedSessionIcons, WornItem,
+    EquipmentRuntime, StagedSessionIcons, WornItem,
     frame_raster::{HEIGHT, Image, Target, WIDTH, draw_mesh, rows_to_mat},
 };
 use crate::session_assets::SessionItems;

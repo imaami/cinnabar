@@ -1,5 +1,6 @@
 //! Measures borrowed item artwork before model construction.
 use super::*;
+use assets::BlockFace;
 use render_model::dropped_item::{ItemModelCost, block_quad_vertex_count};
 
 /// Measures a selected sprite with the exact reduction and alpha used during construction.

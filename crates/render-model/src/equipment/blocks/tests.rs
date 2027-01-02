@@ -563,6 +563,11 @@ fn barrel_equipment_prefers_matching_authored_carried_faces() {
             .unwrap(),
         )
         .unwrap();
+        let key = &entities.item_visuals()[0].key;
+        let held = prepare_held_block(&world, &icons, key, block_visual.0);
+        assert_eq!(held.as_ref().unwrap().model.is_none(), matches);
+        let all = prepare_held(Some(&world), &entities, &icons);
+        assert_eq!(held, held_among_all(&all, block_visual.0));
         let mut sheets = collect(&world, &entities);
         assert_eq!(sheets.models.len(), 12);
         sheets.prefer_carried_faces(&world, &icons);
@@ -626,6 +631,14 @@ fn weighted_replacement_updates_held_pixels_and_keeps_the_variation_range() {
         assert_eq!(material.texture, group.texture);
         assert_eq!(material.variation_weight, weight.to_bits());
     }
+}
+
+/// What the preparation of all items holds for `visual`, as the one-item form returns it.
+fn held_among_all(blocks: &BlockSheets, visual: u32) -> Option<HeldBlock> {
+    Some(HeldBlock {
+        sheet: blocks.sheets[*blocks.by_visual.get(&visual)?].clone(),
+        model: blocks.models.get(&visual).cloned(),
+    })
 }
 
 /// Pinned world, entity and icon carriers, or `None` with a named missing-fixture message.
@@ -698,6 +711,30 @@ fn pinned_non_cube_items_hold_their_inventory_model_and_flat_items_stay_sprites(
             "{name} is drawn flat in the inventory and stays a sprite in hand"
         );
     }
+}
+
+#[test]
+fn pinned_items_are_prepared_alone_as_among_all() {
+    let Some((world, entities, icons)) = pinned_carriers() else {
+        return;
+    };
+    let all = prepare_held(Some(&world), &entities, &icons);
+    let mut seen = std::collections::BTreeSet::new();
+    for item in entities.item_visuals() {
+        let ItemVisualDefinitionRoute::BlockItem { block_visual } = item.route else {
+            continue;
+        };
+        // Items that share a visual share the first one's artwork.
+        if seen.insert(block_visual.0) {
+            assert!(
+                prepare_held_block(&world, &icons, &item.key, block_visual.0)
+                    == held_among_all(&all, block_visual.0),
+                "{:?}",
+                item.key
+            );
+        }
+    }
+    assert!(seen.len() > 500);
 }
 
 #[test]
@@ -828,6 +865,11 @@ fn held_non_cube_admission_uses_the_inventory_state_and_preserves_its_height() {
             .unwrap(),
         )
         .unwrap();
+        let key = &entities.item_visuals()[0].key;
+        assert_eq!(
+            prepare_held_block(&world, &icons, key, visual),
+            held_among_all(&prepare_held(Some(&world), &entities, &icons), visual)
+        );
         let held = collect_held(&world, &entities, &icons);
         assert_eq!(held.models.contains_key(&visual), expected_model);
         if let Some(vertices) = held.models.get(&visual) {

@@ -9,6 +9,7 @@ use chunk_pipeline::WorldStream;
 use client_world::ActorSnapshot;
 use render_model::{
     BipedBones, RenderBoneTransform,
+    equipment::FirstPersonHand,
     java_animation::{
         self as java, JavaBiped, JavaBipedInput, JavaCapeInput, JavaHand, JavaUse, is_java_sword,
     },
@@ -20,8 +21,7 @@ use super::hand::{
 use crate::presentation::{
     actors::{ActorRigPresentation, convert_bones, convert_bones_with, lerp_degrees, wrap_degrees},
     equipment::{
-        ActorEquipmentInput, EquipmentRuntime, FirstPersonArms, FirstPersonHand, WornItem,
-        java_draws_attachable,
+        ActorEquipmentInput, EquipmentRuntime, FirstPersonArms, WornItem, java_draws_attachable,
     },
 };
 

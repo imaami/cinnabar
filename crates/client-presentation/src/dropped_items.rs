@@ -1,11 +1,7 @@
 //! Publishes dropped items, falling blocks, primed TNT and ropes as renderer geometry.
 use std::sync::Arc;
 
-use assets::{
-    BlockFace, ItemVisualRoute, MATERIAL_FLAG_FOLIAGE_TINT, MATERIAL_FLAG_GRASS_TINT,
-    MATERIAL_FLAG_NORMAL_DIMMING, MATERIAL_FLAG_TINT_MASK, MATERIAL_FLAG_WATER_TINT, NetworkIdMode,
-    RuntimeAssets, VisualKind,
-};
+use assets::{ItemVisualRoute, NetworkIdMode, RuntimeAssets, VisualKind};
 use bevy::{
     ecs::system::SystemParam,
     platform::collections::HashMap,
@@ -13,14 +9,13 @@ use bevy::{
 };
 use chunk_pipeline::WorldStream;
 use client_world::{BlockEntityKind, RopeKind};
-use render_model::{
-    DroppedItemBlock, DroppedItemCube, DroppedItemSprite, dropped_item::material_tile,
-};
+use render_model::dropped_item::template_model;
 use {
     render_model::{
-        ActorCullView, DroppedItemInstance, DroppedItemModel, DroppedItemShape, DynamicLightRun,
-        ItemMeshVertex, MAX_ITEM_SPRITE_SIDE, TerrainItemInstance, TerrainItemTransition,
-        dropped_item_transform, pack_overlay_rgba8, rope_color, rope_ribbon,
+        ActorCullView, DroppedItemBlock, DroppedItemInstance, DroppedItemModel, DroppedItemShape,
+        DroppedItemSprite, DynamicLightRun, ItemMeshVertex, MAX_ITEM_SPRITE_SIDE,
+        TerrainItemInstance, TerrainItemTransition, dropped_item_transform, pack_overlay_rgba8,
+        rope_color, rope_ribbon,
     },
     render_scene::{ChunkTextureAssets, DroppedItemRepublish, DroppedItemScene},
 };
@@ -47,9 +42,6 @@ const FISHING_HALF_WIDTH: f32 = 0.006;
 const LEAD_SEGMENTS: usize = 16;
 const LEAD_SAG_FRACTION: f32 = 0.12;
 const LEAD_HALF_WIDTH: f32 = 0.0125;
-const GRASS_TINT_RGB: [u8; 3] = [0x79, 0xc0, 0x5a];
-const FOLIAGE_TINT_RGB: [u8; 3] = [0x77, 0xab, 0x2f];
-const WATER_TINT_RGB: [u8; 3] = [0x3f, 0x76, 0xe4];
 /// Daylight scale until the celestial curve feeds world-space actors.
 pub(super) const DAYLIGHT: f32 = 1.0;
 
@@ -107,16 +99,6 @@ pub(crate) struct PublishScratch {
     )>,
 }
 
-fn tint_rgba(flags: u32) -> u32 {
-    let [r, g, b] = match flags & MATERIAL_FLAG_TINT_MASK {
-        MATERIAL_FLAG_GRASS_TINT => GRASS_TINT_RGB,
-        MATERIAL_FLAG_FOLIAGE_TINT => FOLIAGE_TINT_RGB,
-        MATERIAL_FLAG_WATER_TINT => WATER_TINT_RGB,
-        _ => [255; 3],
-    };
-    rope_color(r, g, b)
-}
-
 /// Resolves item blocks while keeping carried-sprite families off the placed-model path.
 fn item_block_id(
     stream: &WorldStream,
@@ -172,133 +154,6 @@ fn entity_block_id(
     }
 }
 
-/// Builds a unit cube from a cube-kind block's six face textures, or `None` for other kinds.
-fn block_cube(assets: &RuntimeAssets, mode: NetworkIdMode, id: u32) -> Option<DroppedItemCube> {
-    let block = assets.resolve(mode, id);
-    if !block.is_known() || block.kind() != VisualKind::Cube {
-        return None;
-    }
-    let mut tile_size = None;
-    let mut faces: Vec<Arc<[u8]>> = Vec::with_capacity(6);
-    let mut tints = [0_u32; 6];
-    for (index, face) in BlockFace::ALL.into_iter().enumerate() {
-        let material = assets.material(block.face(face).material_id());
-        let page = assets
-            .texture_pages()
-            .get(material.texture.page() as usize)?;
-        let mip = page.texture.mips.first()?;
-        let size = mip.size;
-        if size == 0 || size > MAX_ITEM_SPRITE_SIDE || *tile_size.get_or_insert(size) != size {
-            return None;
-        }
-        let bytes = (size * size * 4) as usize;
-        if bytes.checked_mul(BlockFace::ALL.len())? > assets::texture::policy::MAX_SUBSCRIBER_BYTES
-        {
-            return None;
-        }
-        let start = material.texture.layer() as usize * bytes;
-        let texels = mip.rgba8.get(start..start + bytes)?;
-        let (pixels, tint) = material_tile(texels, tint_rgba(material.flags), material.flags);
-        faces.push(pixels);
-        tints[index] = tint;
-    }
-    Some(DroppedItemCube {
-        tile: tile_size?,
-        faces: faces.try_into().ok()?,
-        tints,
-    })
-}
-
-fn block_template(
-    assets: &RuntimeAssets,
-    mode: NetworkIdMode,
-    id: u32,
-) -> Option<DroppedItemBlock> {
-    let block = assets.resolve(mode, id);
-    if !block.is_known() || !matches!(block.kind(), VisualKind::Model | VisualKind::Cross) {
-        return None;
-    }
-    let template = assets::item_model_template(assets.model_templates(), block.model_template()?);
-    template_model(assets, template, block.variant() & 3)
-}
-
-/// Retains the authored quads and pixels for a selected world or pot-content template.
-fn template_model(
-    assets: &RuntimeAssets,
-    mut template_id: u32,
-    rotation: u32,
-) -> Option<DroppedItemBlock> {
-    let mut quads = Vec::new();
-    let mut materials = Vec::new();
-    let mut material_indices = HashMap::new();
-    let mut pixel_bytes = 0;
-    loop {
-        let template = assets.model_templates().get(template_id as usize)?;
-        let first = template.quad_start as usize;
-        for quad in assets
-            .model_quads()
-            .get(first..first + template.quad_count as usize)?
-        {
-            let mut quad = *quad;
-            let material_index = if let Some(index) = material_indices.get(&quad.material) {
-                *index
-            } else {
-                let material = assets.material(quad.material);
-                let page = assets
-                    .texture_pages()
-                    .get(material.texture.page() as usize)?;
-                let mip = page.texture.mips.first()?;
-                let size = mip.size;
-                if size == 0 || size > assets::MAX_TILE_SIZE {
-                    return None;
-                }
-                let bytes = (size * size * 4) as usize;
-                pixel_bytes += bytes;
-                if pixel_bytes > assets::texture::policy::MAX_SUBSCRIBER_BYTES {
-                    return None;
-                }
-                let first = material.texture.layer() as usize * bytes;
-                let texels = mip.rgba8.get(first..first + bytes)?;
-                let tint = tint_rgba(material.flags);
-                let (rgba8, tint) = material_tile(texels, tint, material.flags);
-                let index = materials.len() as u32;
-                materials.push((
-                    DroppedItemSprite {
-                        width: size,
-                        height: size,
-                        rgba8,
-                    },
-                    tint,
-                ));
-                material_indices.insert(quad.material, index);
-                index
-            };
-            let material = assets.material(quad.material);
-            // A tilted face's code only names the block face nearest it; its corners shade it.
-            let origin = quad.positions[0];
-            let varies = |axis: usize| quad.positions.iter().any(|p| p[axis] != origin[axis]);
-            if material.flags & MATERIAL_FLAG_NORMAL_DIMMING != 0 && (0..3).all(varies) {
-                quad.flags &= !assets::MODEL_QUAD_FLAG_FACE_MASK;
-            }
-            let grid = assets.texture_source_grid(material.texture);
-            for uv in &mut quad.uvs {
-                *uv = uv.map(|axis| axis >> grid);
-            }
-            quad.material = material_index;
-            quads.push(quad);
-        }
-        if template.flags & assets::MODEL_TEMPLATE_FLAG_COMPOUND_NEXT == 0 {
-            break;
-        }
-        template_id = template_id.checked_add(1)?;
-    }
-    Some(DroppedItemBlock {
-        materials: materials.into(),
-        quads: quads.into(),
-        rotation,
-    })
-}
-
 impl DroppedItemPublisher<'_, '_> {
     /// Retains draws for multiple cameras, jitter or subviews absent from the publication view.
     fn frustum_for(
@@ -335,11 +190,7 @@ impl DroppedItemPublisher<'_, '_> {
         cache.model(
             key,
             || source_cost::block_cost(assets, mode, id),
-            || {
-                block_cube(assets, mode, id)
-                    .map(DroppedItemModel::Cube)
-                    .or_else(|| block_template(assets, mode, id).map(DroppedItemModel::Block))
-            },
+            || DroppedItemModel::of_block(assets, mode, id),
         )
     }
 

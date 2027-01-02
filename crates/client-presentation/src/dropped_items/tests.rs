@@ -1,4 +1,6 @@
 use super::*;
+use assets::{BlockFace, MATERIAL_FLAG_GRASS_TINT};
+use render_model::dropped_item::{GRASS_TINT_RGB, block_cube, block_template, tint_rgba};
 
 #[path = "culling_tests.rs"]
 mod culling;

@@ -8,7 +8,7 @@ pub(super) mod equip;
 pub(super) mod scale;
 pub(super) mod selection;
 use controller::ControllerWalk;
-pub use equip::{SlotItems, StackVariant, WornArmor};
+pub use equip::{EquipAnimation, SlotItems, StackVariant, WornArmor};
 mod weighted;
 pub(super) use weighted::{ControllerBlend, WeightedClip};
 

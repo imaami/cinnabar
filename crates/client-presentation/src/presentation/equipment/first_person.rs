@@ -11,7 +11,7 @@ use render_model::RenderBoneTransform;
 use {super::display::view_bone, render_model::equipment::ItemDisplay};
 
 #[cfg(test)]
-use super::display::{FirstPersonShape, first_person_display};
+use {super::display::first_person_display, render_model::equipment::FirstPersonShape};
 
 #[cfg(test)]
 mod tests;

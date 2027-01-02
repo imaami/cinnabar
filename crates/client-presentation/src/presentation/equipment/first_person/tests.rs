@@ -3,10 +3,7 @@ use bevy::math::Quat;
 
 #[test]
 fn sword_pack_resolution_preserves_first_and_third_person_placement_in_both_modes() {
-    use crate::presentation::equipment::display::{
-        FirstPersonHand, first_person_display_for_profile,
-    };
-    use render_model::equipment::held_sprite_display;
+    use render_model::equipment::{FirstPersonHand, first_person_display, held_sprite_display};
     use render_model::java_animation::{self as java, JavaHand, JavaHeldItem, JavaItemMesh};
 
     let hand = FirstPersonHand {
@@ -19,8 +16,8 @@ fn sword_pack_resolution_preserves_first_and_third_person_placement_in_both_mode
         mirrored_art: false,
     };
     let native = [
-        first_person_display_for_profile(shape, hand, render_api::CombatVisuals::Legacy112),
-        first_person_display_for_profile(shape, hand, render_api::CombatVisuals::Modern),
+        first_person_display(shape, hand, render_api::CombatVisuals::Legacy112),
+        first_person_display(shape, hand, render_api::CombatVisuals::Modern),
         held_sprite_display(render_model::equipment::SpriteGrip::HandEquipped),
     ]
     .map(|display| {
