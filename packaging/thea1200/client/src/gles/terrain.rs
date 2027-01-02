@@ -1,7 +1,8 @@
 //! OpenGL ES 3.0 terrain shader pipeline (zero SSBOs, zero base-vertex, zero texture views).
 
+use super::WorldView;
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::Vec3;
 use glow::HasContext as _;
 use std::mem::offset_of;
 
@@ -66,6 +67,15 @@ impl From<CubeVertex> for TerrainVertex {
         }
     }
 }
+
+/// The passes that fill the depth buffer, in the order that wastes the least drawing.
+pub const OPAQUE_PASSES: &[RenderPass] = &[
+    RenderPass::Solid,
+    RenderPass::Cutout,
+    RenderPass::CutoutTwoSided,
+];
+/// Water, glass and ice, which whatever lies behind them has to precede.
+pub const TRANSLUCENT_PASSES: &[RenderPass] = &[RenderPass::Blend];
 
 /// Render pass order for sub-chunk draw spans.
 #[repr(u8)]
@@ -253,14 +263,9 @@ impl TerrainPipeline {
         }
     }
 
-    /// Binds shared terrain pipeline state and per-frame camera/fog uniforms.
-    pub fn begin_frame(
-        &self,
-        gl: &glow::Context,
-        view_proj: Mat4,
-        fog_range: [f32; 2],
-        fog_color: [f32; 3],
-    ) {
+    /// Binds shared terrain pipeline state and the view's camera and fog uniforms.
+    pub fn begin(&self, gl: &glow::Context, view: &WorldView) {
+        let (fog_range, fog_color) = (view.fog_range, view.fog_color);
         // SAFETY: `self.program` and `self.vao` are live on the current GLES context.
         unsafe {
             gl.use_program(Some(self.program));
@@ -269,7 +274,7 @@ impl TerrainPipeline {
             gl.uniform_matrix_4_f32_slice(
                 Some(&self.u_view_proj),
                 false,
-                &view_proj.to_cols_array(),
+                &view.view_proj.to_cols_array(),
             );
             gl.uniform_2_f32(Some(&self.u_fog_range), fog_range[0], fog_range[1]);
             gl.uniform_3_f32(
@@ -315,7 +320,7 @@ impl TerrainPipeline {
             VertexFormat::Cubes => 1.0,
             VertexFormat::Detailed => 1.0 / 256.0,
         };
-        // SAFETY: `self.program` is bound by `begin_frame`.
+        // SAFETY: `self.program` is bound by `begin`.
         unsafe {
             gl.uniform_4_f32(
                 Some(&self.u_chunk_offset),

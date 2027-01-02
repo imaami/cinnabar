@@ -12,6 +12,7 @@ mod gles;
 mod hud;
 mod input;
 mod launcher;
+mod loader;
 mod menu;
 mod mesh_expand;
 mod offline;

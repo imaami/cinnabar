@@ -1,13 +1,10 @@
 //! Bedrock's own inventory, crafting and container screens, laid out by the shared UI crates.
 
-mod loader;
 mod pad;
 mod pointer;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod trim;
-
-pub use loader::ScreenLoader;
 
 use crate::input::ScreenInput;
 use anyhow::{Context, Result};
@@ -97,6 +94,7 @@ impl Devices<'_> {
 /// Lays out the open inventory or container screen and applies the player's input to it.
 pub struct Screens {
     presentation: UiPresentationRuntime,
+    font: Arc<RuntimeFontCatalog>,
     /// What the player's figure wears under its armor.
     skin: Arc<[u8]>,
 }
@@ -131,8 +129,9 @@ impl Screens {
         skin: Arc<[u8]>,
         work: ImageWork,
     ) -> Result<Self> {
-        let mut presentation = UiPresentationRuntime::with_hud_and_icons(font, hud, icons)
-            .context("prepare the screens' pictures")?;
+        let mut presentation =
+            UiPresentationRuntime::with_hud_and_icons(Arc::clone(&font), hud, icons)
+                .context("prepare the screens' pictures")?;
         presentation
             .enable_prepared_json_ui_with_sources(definitions, Arc::new(NoDownloads), work)
             .map_err(anyhow::Error::msg)
@@ -141,7 +140,16 @@ impl Screens {
         let mut settings = SettingsOptions::default();
         settings.set(SettingId::ScreenAnimations.index(), 0);
         presentation.set_chat_settings_snapshot((Arc::new(settings), None));
-        Ok(Self { presentation, skin })
+        Ok(Self {
+            presentation,
+            font,
+            skin,
+        })
+    }
+
+    /// The letters of the screens, which signs use too.
+    pub fn font(&self) -> &Arc<RuntimeFontCatalog> {
+        &self.font
     }
 
     /// The shimmer over enchanted items.

@@ -2,9 +2,9 @@
 
 use crate::audio::{SoundEffect, SoundMixer};
 use crate::cli::{LocalGameMode, LocalWorldOptions};
-use crate::gles::entities::EntityRenderer;
+use crate::gles::WorldView;
 use crate::gles::screens::ScreenPainter;
-use crate::gles::sky::{SkyRenderer, sky_colors};
+use crate::gles::sky::sky_colors;
 use crate::gles::terrain::TerrainPipeline;
 use crate::gles::textures::GpuTerrainTextures;
 use crate::gles::ui::Ui2dRenderer;
@@ -12,12 +12,14 @@ use crate::hud::{DebugOverlayInfo, HudAssets, draw_hud, draw_loading_screen};
 use crate::input::{InputFocus, InputHost};
 use crate::menu::{MenuCommand, MenuState, PauseView};
 use crate::options::Options;
-use crate::screens::{self, Devices, ScreenLoader, Screens};
+use crate::screens::{self, Devices, Screens};
 use crate::sdl::Window;
+use crate::session::artwork;
 use crate::session::core_process::{CoreConnection, OwnedCore};
 use crate::session::items::PlayerItems;
 use crate::session::lighting::world_lightmap;
 use crate::session::local_server::OwnedLocalServer;
+use crate::session::painter::{Moment, Terrain, WorldPainter};
 use crate::session::tick_input::TickInput;
 use crate::session::world_state::{ActiveWorld, BootstrapParams};
 use crate::session::{apply_look_delta, camera_view_proj};
@@ -131,18 +133,18 @@ pub fn run_live(
     mut config: LiveSessionConfig,
 ) -> Result<()> {
     let atmosphere = load_atmosphere(config.assets_dir.as_deref());
-    let mut sky_renderer = SkyRenderer::new(gl, atmosphere.as_ref()).map_err(anyhow::Error::msg)?;
-    let mut entity_renderer = EntityRenderer::new(gl).map_err(anyhow::Error::msg)?;
     let mut ui_renderer = Ui2dRenderer::new(gl).map_err(anyhow::Error::msg)?;
     let mut screen_painter = ScreenPainter::new(gl).map_err(anyhow::Error::msg)?;
     let mut hud_assets = HudAssets::load(gl, &ui_renderer, config.assets_dir.as_deref());
     let mut audio = SoundMixer::load(config.assets_dir.as_deref());
     let player_skin = skin::load(config.assets_dir.as_deref());
-    let mut screens = load_screens(
+    let (block_entities, mut screens) = artwork::load(
         config.assets_dir.as_deref(),
-        &hud_assets,
+        hud_assets.pictures.clone().zip(hud_assets.icons.clone()),
         player_skin.rgba8.as_slice().into(),
     );
+    let mut world_painter =
+        WorldPainter::new(gl, atmosphere.as_ref(), block_entities).map_err(anyhow::Error::msg)?;
     let language = config
         .assets_dir
         .as_deref()
@@ -543,7 +545,7 @@ pub fn run_live(
                     semantic_input::InputMode::Touch => PlayerInputMode::Touch,
                     semantic_input::InputMode::KeyboardMouse => PlayerInputMode::Mouse,
                 };
-                active.interactions.refresh_highlight(
+                active.interactions.refresh_target(
                     active.stream.authority(),
                     &active.physics_tables,
                     &active.items,
@@ -556,7 +558,6 @@ pub fn run_live(
             // 3. Render current frame: Sky -> Terrain -> Entities/Outline -> Hand -> HUD/Menu.
             let [w, h] = window.size;
             let aspect = w as f32 / h.max(1) as f32;
-            let elapsed = started.elapsed().as_secs_f32();
             let (_, horizon) = sky_colors(time_ticks, underwater);
             let active_fog = if underwater {
                 [4.0, 22.0]
@@ -574,32 +575,27 @@ pub fn run_live(
 
             let mut draws = 0usize;
             if let Some(active) = &mut world {
-                sky_renderer.draw(gl, vp, camera_pos, time_ticks, underwater, elapsed);
-                draws = renderer.draw(gl, pipeline, textures, camera_pos, vp, active_fog, horizon);
-                let selected_block = active.interactions.highlighted_block().map(|(p, _)| p);
-                let mining_crack = active.interactions.mining_crack(&active.stream);
-                entity_renderer.draw_world_entities(
-                    gl,
-                    vp,
-                    camera_pos,
-                    active.stream.authority(),
-                    selected_block,
-                    mining_crack,
-                    partial_tick,
-                    elapsed,
-                );
-                let held = active.items.held_view();
-                entity_renderer.draw_first_person_hand(
-                    gl,
-                    aspect,
-                    &runtime_assets,
-                    active.stream.authority().network_id_mode(),
+                let terrain = Terrain {
+                    renderer,
+                    pipeline,
                     textures,
-                    held.as_ref().map(|h| h.identifier.as_str()),
-                    held.as_ref().map_or(0, |h| h.block_runtime_id),
-                    active.interactions.swing_progress(),
-                    active.walk_bob,
-                );
+                    assets: &runtime_assets,
+                };
+                let moment = Moment {
+                    view: WorldView {
+                        camera: camera_pos,
+                        view_proj: vp,
+                        fog_range: active_fog,
+                        fog_color: horizon,
+                    },
+                    aspect,
+                    underwater,
+                    partial_tick,
+                    seconds: started.elapsed().as_secs_f32(),
+                    frame_seconds: dt,
+                };
+                let font = screens.loaded().map(|screens| Arc::clone(screens.font()));
+                draws = world_painter.draw(gl, active, terrain, font.as_deref(), &moment);
 
                 ui_renderer.begin(gl, window.size);
                 if draws == 0 && renderer.resident_sub_chunks() == 0 {
@@ -645,7 +641,7 @@ pub fn run_live(
                         vbo_kib: renderer.total_vbo_bytes() / 1024,
                         mode_label,
                         time_ticks,
-                        target_block: selected_block,
+                        target_block: active.interactions.target().map(|target| target.block),
                     });
                     draw_hud(
                         gl,
@@ -732,18 +728,8 @@ pub fn run_live(
     hud_assets.destroy(gl);
     screen_painter.destroy(gl);
     ui_renderer.destroy(gl);
-    entity_renderer.destroy(gl);
-    sky_renderer.destroy(gl);
+    world_painter.destroy(gl);
     result
-}
-
-/// Starts to load the inventory screens, which a bundle without their files plays without.
-fn load_screens(assets_dir: Option<&Path>, hud: &HudAssets, skin: Arc<[u8]>) -> ScreenLoader {
-    let pictures = hud.pictures.clone().zip(hud.icons.clone());
-    match assets_dir.zip(pictures) {
-        Some((dir, (hud, icons))) => ScreenLoader::start(dir.to_owned(), hud, icons, skin),
-        None => ScreenLoader::default(),
-    }
 }
 
 /// Lays out and draws the open screen. With none open it prepares the inventory.

@@ -41,7 +41,7 @@ const PAD_A: u8 = 0;
 const PAD_RIGHT: u8 = 14;
 
 /// The locally built carriers, or a note about what the test needs.
-fn local_assets() -> Option<PathBuf> {
+pub(crate) fn local_assets() -> Option<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")
         .join(carriers::COMPILED_DIR);
@@ -62,12 +62,12 @@ fn local_assets() -> Option<PathBuf> {
     Some(dir)
 }
 
-fn icons(dir: &Path) -> Arc<RuntimeIconCatalog> {
+pub(crate) fn icons(dir: &Path) -> Arc<RuntimeIconCatalog> {
     let bytes = std::fs::read(dir.join(carriers::ICON.output)).unwrap();
     Arc::new(RuntimeIconCatalog::decode(&bytes).unwrap())
 }
 
-fn hud(dir: &Path) -> Arc<RuntimeHudCatalog> {
+pub(crate) fn hud(dir: &Path) -> Arc<RuntimeHudCatalog> {
     let bytes = std::fs::read(dir.join(carriers::HUD.output)).unwrap();
     Arc::new(RuntimeHudCatalog::decode(&bytes).unwrap())
 }
@@ -525,19 +525,6 @@ fn the_figure_wears_the_players_skin() {
     let red = [200, 0, 0, 255].repeat(64 * 64);
     game.screens = load(&dir, red.into());
     assert!(red_pixels(&mut game) > without_a_red_skin + 1_000);
-}
-
-#[test]
-fn screens_load_beside_the_session_or_not_at_all() {
-    let Some(dir) = local_assets() else { return };
-    let skin = crate::skin::load(Some(&dir)).rgba8;
-    let start = |files| ScreenLoader::start(files, hud(&dir), icons(&dir), skin.as_slice().into());
-    let mut screens = start(dir.clone());
-    eventually("the screens to load", || screens.loaded().is_some());
-    assert!(screens.wait().is_some());
-    let mut missing = start(dir.join("missing"));
-    assert!(missing.wait().is_none());
-    assert!(missing.loaded().is_none());
 }
 
 #[test]

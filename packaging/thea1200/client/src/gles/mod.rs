@@ -1,13 +1,27 @@
 //! OpenGL ES 3.0 diagnostics, texture array management, and terrain rendering.
 
+pub mod block_entities;
 pub mod entities;
+pub mod ring;
 pub mod screens;
 pub mod sky;
 pub mod terrain;
 pub mod textures;
 pub mod ui;
 
+use glam::{Mat4, Vec3};
 use glow::HasContext as _;
+
+/// How one frame looks at the world.
+#[derive(Clone, Copy, Debug)]
+pub struct WorldView {
+    pub camera: Vec3,
+    /// Projects positions relative to the camera.
+    pub view_proj: Mat4,
+    /// The distances at which fog starts and hides everything.
+    pub fog_range: [f32; 2],
+    pub fog_color: [f32; 3],
+}
 
 /// Queried GLES device identity and hardware limits relevant to texture sharding and budgets.
 #[derive(Clone, Debug)]

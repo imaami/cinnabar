@@ -1,12 +1,16 @@
 //! OpenGL ES 3.0 renderer for block selection outlines, mining cracks, dropped items,
 //! remote actors/mobs and the first-person held arm or block.
 
+use crate::gles::WorldView;
+use crate::gles::ring::{Attribute, VertexRing};
 use crate::gles::textures::GpuTerrainTextures;
+use crate::gles::ui::link_program;
 use assets::{BlockFace, NetworkIdMode, RuntimeAssets, VisualKind};
 use bytemuck::{Pod, Zeroable};
 use client_world::{DroppedItemView, WorldAuthority};
 use glam::{Mat4, Vec3};
 use glow::HasContext as _;
+use sim::Aabb;
 use std::f32::consts::PI;
 
 const COLOR_VERT: &str = r#"#version 300 es
@@ -93,30 +97,30 @@ struct HandCubeVertex {
     shade: f32,
 }
 
-// 6 slots for color (up to 2 uploads/frame * 3 frames in flight) and 3 for the held block.
-const COLOR_RING_SLOTS: usize = 6;
-const HAND_RING_SLOTS: usize = 3;
-const INITIAL_COLOR_VBO_BYTES: usize = 32 * 1024;
-const INITIAL_HAND_VBO_BYTES: usize = 4 * 1024;
+/// The fields of `ColorVertex`.
+const COLOR_VERTEX: [Attribute; 2] = [Attribute::Floats(3), Attribute::Floats(4)];
+/// The fields of `HandCubeVertex`.
+const HAND_VERTEX: [Attribute; 4] = [
+    Attribute::Floats(3),
+    Attribute::Floats(2),
+    Attribute::Floats(1),
+    Attribute::Floats(1),
+];
 
 /// Renders selection outlines, mining cracks, dropped items, remote actors and the held hand/block.
 pub struct EntityRenderer {
     color_program: glow::Program,
-    color_vaos: [glow::VertexArray; COLOR_RING_SLOTS],
-    color_vbos: [glow::Buffer; COLOR_RING_SLOTS],
-    color_caps: [usize; COLOR_RING_SLOTS],
-    color_ring: usize,
     u_color_vp: glow::UniformLocation,
+    actors: VertexRing,
+    cracks: VertexRing,
+    outline: VertexRing,
+    arm: VertexRing,
 
     hand_program: glow::Program,
-    hand_vaos: [glow::VertexArray; HAND_RING_SLOTS],
-    hand_vbos: [glow::Buffer; HAND_RING_SLOTS],
-    hand_caps: [usize; HAND_RING_SLOTS],
-    hand_ring: usize,
     u_hand_mvp: glow::UniformLocation,
     u_hand_tint: glow::UniformLocation,
+    hand: VertexRing,
 
-    lines: Vec<ColorVertex>,
     tris: Vec<ColorVertex>,
     hand_verts: Vec<HandCubeVertex>,
     dropped_scratch: Vec<DroppedItemView>,
@@ -125,36 +129,11 @@ pub struct EntityRenderer {
 impl EntityRenderer {
     pub fn new(gl: &glow::Context) -> Result<Self, String> {
         // SAFETY: current GLES 3.0 context on the owning main thread.
-        unsafe {
+        let (color_program, u_color_vp, hand_program, u_hand_mvp, u_hand_tint) = unsafe {
             let color_program = link_program(gl, COLOR_VERT, COLOR_FRAG)?;
             let u_color_vp = gl
                 .get_uniform_location(color_program, "u_view_proj")
                 .ok_or("missing u_view_proj")?;
-            let c_stride = size_of::<ColorVertex>() as i32;
-            let mut color_vaos_vec = Vec::with_capacity(COLOR_RING_SLOTS);
-            let mut color_vbos_vec = Vec::with_capacity(COLOR_RING_SLOTS);
-            for _ in 0..COLOR_RING_SLOTS {
-                let vao = gl.create_vertex_array()?;
-                let vbo = gl.create_buffer()?;
-                gl.bind_vertex_array(Some(vao));
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-                gl.buffer_data_size(
-                    glow::ARRAY_BUFFER,
-                    INITIAL_COLOR_VBO_BYTES as i32,
-                    glow::DYNAMIC_DRAW,
-                );
-                gl.enable_vertex_attrib_array(0);
-                gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, c_stride, 0);
-                gl.enable_vertex_attrib_array(1);
-                gl.vertex_attrib_pointer_f32(1, 4, glow::FLOAT, false, c_stride, 12);
-                color_vaos_vec.push(vao);
-                color_vbos_vec.push(vbo);
-            }
-            let color_vaos: [glow::VertexArray; COLOR_RING_SLOTS] =
-                color_vaos_vec.try_into().expect("fixed ring size");
-            let color_vbos: [glow::Buffer; COLOR_RING_SLOTS] =
-                color_vbos_vec.try_into().expect("fixed ring size");
-
             let hand_program = link_program(gl, HAND_VERT, HAND_FRAG)?;
             gl.use_program(Some(hand_program));
             gl.uniform_1_i32(
@@ -167,95 +146,44 @@ impl EntityRenderer {
             let u_hand_tint = gl
                 .get_uniform_location(hand_program, "u_tint")
                 .ok_or("missing u_tint")?;
-            let h_stride = size_of::<HandCubeVertex>() as i32;
-            let mut hand_vaos_vec = Vec::with_capacity(HAND_RING_SLOTS);
-            let mut hand_vbos_vec = Vec::with_capacity(HAND_RING_SLOTS);
-            for _ in 0..HAND_RING_SLOTS {
-                let vao = gl.create_vertex_array()?;
-                let vbo = gl.create_buffer()?;
-                gl.bind_vertex_array(Some(vao));
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-                gl.buffer_data_size(
-                    glow::ARRAY_BUFFER,
-                    INITIAL_HAND_VBO_BYTES as i32,
-                    glow::DYNAMIC_DRAW,
-                );
-                gl.enable_vertex_attrib_array(0);
-                gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, h_stride, 0);
-                gl.enable_vertex_attrib_array(1);
-                gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, h_stride, 12);
-                gl.enable_vertex_attrib_array(2);
-                gl.vertex_attrib_pointer_f32(2, 1, glow::FLOAT, false, h_stride, 20);
-                gl.enable_vertex_attrib_array(3);
-                gl.vertex_attrib_pointer_f32(3, 1, glow::FLOAT, false, h_stride, 24);
-                hand_vaos_vec.push(vao);
-                hand_vbos_vec.push(vbo);
-            }
-            let hand_vaos: [glow::VertexArray; HAND_RING_SLOTS] =
-                hand_vaos_vec.try_into().expect("fixed ring size");
-            let hand_vbos: [glow::Buffer; HAND_RING_SLOTS] =
-                hand_vbos_vec.try_into().expect("fixed ring size");
-
-            Ok(Self {
+            (
                 color_program,
-                color_vaos,
-                color_vbos,
-                color_caps: [INITIAL_COLOR_VBO_BYTES; COLOR_RING_SLOTS],
-                color_ring: 0,
                 u_color_vp,
                 hand_program,
-                hand_vaos,
-                hand_vbos,
-                hand_caps: [INITIAL_HAND_VBO_BYTES; HAND_RING_SLOTS],
-                hand_ring: 0,
                 u_hand_mvp,
                 u_hand_tint,
-                lines: Vec::with_capacity(64),
-                tris: Vec::with_capacity(512),
-                hand_verts: Vec::with_capacity(64),
-                dropped_scratch: Vec::new(),
-            })
-        }
+            )
+        };
+        Ok(Self {
+            color_program,
+            u_color_vp,
+            actors: VertexRing::new(gl, &COLOR_VERTEX)?,
+            cracks: VertexRing::new(gl, &COLOR_VERTEX)?,
+            outline: VertexRing::new(gl, &COLOR_VERTEX)?,
+            arm: VertexRing::new(gl, &COLOR_VERTEX)?,
+            hand_program,
+            u_hand_mvp,
+            u_hand_tint,
+            hand: VertexRing::new(gl, &HAND_VERTEX)?,
+            tris: Vec::with_capacity(512),
+            hand_verts: Vec::with_capacity(64),
+            dropped_scratch: Vec::new(),
+        })
     }
 
-    /// Draws the targeted block wireframe outline, survival mining crack box, dropped items, and actors.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_world_entities(
+    /// Draws dropped items and other actors. Translucent terrain belongs after them.
+    pub fn draw_actors(
         &mut self,
         gl: &glow::Context,
-        view_proj: Mat4,
-        camera_pos: Vec3,
+        view: &WorldView,
         authority: &WorldAuthority,
-        selected_block: Option<[i32; 3]>,
-        mining_crack: Option<([i32; 3], f32)>,
         partial_tick: f32,
         elapsed_seconds: f32,
     ) {
-        self.lines.clear();
+        let camera_pos = view.camera;
         self.tris.clear();
 
-        // 1. Targeted block selection wireframe outline.
-        if let Some([bx, by, bz]) = selected_block {
-            let min = Vec3::new(bx as f32, by as f32, bz as f32) - camera_pos - Vec3::splat(0.004);
-            let max = min + Vec3::splat(1.008);
-            push_wire_box(&mut self.lines, min, max, [0.05, 0.05, 0.05, 0.85]);
-        }
-
-        // 2. Survival mining crack progress overlay.
-        if let Some(([bx, by, bz], progress)) = mining_crack
-            && progress > 0.01
-        {
-            let inset = (1.0 - progress.clamp(0.05, 1.0)) * 0.42;
-            let base = Vec3::new(bx as f32, by as f32, bz as f32) - camera_pos;
-            push_crack_faces(
-                &mut self.tris,
-                base,
-                inset,
-                [0.04, 0.04, 0.04, 0.25 + 0.50 * progress],
-            );
-        }
-
-        // 3. Dropped item entities (spinning, gently bobbing 3D cubes).
+        // Dropped item entities (spinning, gently bobbing 3D cubes).
         self.dropped_scratch.clear();
         authority.dropped_items_into(partial_tick, &mut self.dropped_scratch);
         for item in &self.dropped_scratch {
@@ -273,7 +201,7 @@ impl EntityRenderer {
             push_rotated_box(&mut self.tris, center, Vec3::splat(0.14), rot, color);
         }
 
-        // 4. Remote actors / mobs / players (box-rigged shaded figures).
+        // Remote actors / mobs / players (box-rigged shaded figures).
         let local_id = authority.local_player_runtime_id();
         for (actor, life) in authority.actor_lives() {
             if actor.runtime_id == local_id || life.dead {
@@ -314,51 +242,82 @@ impl EntityRenderer {
                 head_col,
             );
         }
-
-        if self.tris.is_empty() && self.lines.is_empty() {
+        if self.tris.is_empty() {
             return;
         }
-        let tri_count = self.tris.len() as i32;
-        let line_first = tri_count;
-        let line_count = self.lines.len() as i32;
-        // Pack triangles and lines consecutively into one ring-VBO upload per frame.
-        self.tris.extend_from_slice(&self.lines);
-        let slot = self.color_ring;
-        self.color_ring = (self.color_ring + 1) % COLOR_RING_SLOTS;
-        let bytes: &[u8] = bytemuck::cast_slice(&self.tris);
-
-        // SAFETY: active GLES 3.0 context with owned ring buffers/program.
+        self.actors.write(gl, &self.tris);
+        self.bind_colored(gl, view.view_proj);
+        // SAFETY: plain state changes on the current context.
         unsafe {
+            gl.disable(glow::BLEND);
+            gl.depth_mask(true);
+        }
+        self.actors.draw(gl);
+    }
+
+    /// Draws the frame `outline` and how far `crack` has broken its block.
+    pub fn draw_target(
+        &mut self,
+        gl: &glow::Context,
+        view: &WorldView,
+        outline: Option<Aabb>,
+        crack: Option<([i32; 3], f32)>,
+    ) {
+        let corner =
+            |block: [i32; 3]| Vec3::from_array(block.map(|axis| axis as f32)) - view.camera;
+        self.tris.clear();
+        if let Some((block, progress)) = crack
+            && progress > 0.01
+        {
+            let inset = (1.0 - progress.clamp(0.05, 1.0)) * 0.42;
+            let color = [0.04, 0.04, 0.04, 0.25 + 0.50 * progress];
+            push_crack_faces(&mut self.tris, corner(block), inset, color);
+        }
+        self.cracks.write(gl, &self.tris);
+        self.tris.clear();
+        if let Some(Aabb { min, max }) = outline {
+            let corner = |at: sim::Vec3| glam::DVec3::new(at.x, at.y, at.z).as_vec3() - view.camera;
+            let gap = Vec3::splat(0.004);
+            push_wire_box(
+                &mut self.tris,
+                corner(min) - gap,
+                corner(max) + gap,
+                [0.05, 0.05, 0.05, 0.85],
+            );
+        }
+        self.outline.write(gl, &self.tris);
+        if self.cracks.is_empty() && self.outline.is_empty() {
+            return;
+        }
+        self.bind_colored(gl, view.view_proj);
+        // SAFETY: plain state changes on the current context.
+        unsafe {
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            gl.depth_mask(false);
+            gl.line_width(2.0);
+        }
+        self.cracks.draw(gl);
+        self.outline.draw_as(gl, glow::LINES);
+        // SAFETY: plain state changes on the current context.
+        unsafe {
+            gl.depth_mask(true);
+            gl.disable(glow::BLEND);
+        }
+    }
+
+    fn bind_colored(&self, gl: &glow::Context, view_proj: Mat4) {
+        // SAFETY: the context is current, and the program is this renderer's.
+        unsafe {
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_func(glow::LEQUAL);
+            gl.disable(glow::CULL_FACE);
             gl.use_program(Some(self.color_program));
-            gl.bind_vertex_array(Some(self.color_vaos[slot]));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.color_vbos[slot]));
-            if bytes.len() > self.color_caps[slot] {
-                let new_cap = bytes.len().next_power_of_two().max(INITIAL_COLOR_VBO_BYTES);
-                gl.buffer_data_size(glow::ARRAY_BUFFER, new_cap as i32, glow::DYNAMIC_DRAW);
-                self.color_caps[slot] = new_cap;
-            }
-            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes);
             gl.uniform_matrix_4_f32_slice(
                 Some(&self.u_color_vp),
                 false,
                 &view_proj.to_cols_array(),
             );
-            gl.enable(glow::DEPTH_TEST);
-            gl.enable(glow::BLEND);
-            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-
-            if tri_count > 0 {
-                gl.disable(glow::CULL_FACE);
-                gl.depth_mask(true);
-                gl.draw_arrays(glow::TRIANGLES, 0, tri_count);
-            }
-            if line_count > 0 {
-                gl.depth_mask(false);
-                gl.line_width(2.0);
-                gl.draw_arrays(glow::LINES, line_first, line_count);
-                gl.depth_mask(true);
-            }
-            gl.disable(glow::BLEND);
         }
     }
 
@@ -402,31 +361,21 @@ impl EntityRenderer {
         {
             self.hand_verts.clear();
             push_textured_cube(&mut self.hand_verts, 0.22, face_layers);
-            let slot = self.hand_ring;
-            self.hand_ring = (self.hand_ring + 1) % HAND_RING_SLOTS;
-            let bytes: &[u8] = bytemuck::cast_slice(&self.hand_verts);
+            self.hand.write(gl, &self.hand_verts);
             // SAFETY: active GLES 3.0 context; depth cleared so held block never clips terrain.
             unsafe {
+                gl.depth_mask(true);
                 gl.clear(glow::DEPTH_BUFFER_BIT);
                 gl.enable(glow::DEPTH_TEST);
-                gl.depth_mask(true);
                 gl.enable(glow::CULL_FACE);
                 gl.cull_face(glow::BACK);
                 gl.disable(glow::BLEND);
                 gl.use_program(Some(self.hand_program));
-                gl.bind_vertex_array(Some(self.hand_vaos[slot]));
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.hand_vbos[slot]));
-                if bytes.len() > self.hand_caps[slot] {
-                    let new_cap = bytes.len().next_power_of_two().max(INITIAL_HAND_VBO_BYTES);
-                    gl.buffer_data_size(glow::ARRAY_BUFFER, new_cap as i32, glow::DYNAMIC_DRAW);
-                    self.hand_caps[slot] = new_cap;
-                }
-                gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes);
                 gl.uniform_matrix_4_f32_slice(Some(&self.u_hand_mvp), false, &mvp.to_cols_array());
                 gl.uniform_3_f32(Some(&self.u_hand_tint), 1.0, 1.0, 1.0);
-                textures.bind_shard(gl, 0, shard);
-                gl.draw_arrays(glow::TRIANGLES, 0, self.hand_verts.len() as i32);
             }
+            textures.bind_shard(gl, 0, shard);
+            self.hand.draw(gl);
             return;
         }
 
@@ -465,46 +414,30 @@ impl EntityRenderer {
                 color,
             );
         }
-        let slot = self.color_ring;
-        self.color_ring = (self.color_ring + 1) % COLOR_RING_SLOTS;
-        let bytes: &[u8] = bytemuck::cast_slice(&self.tris);
+        self.arm.write(gl, &self.tris);
         // SAFETY: active GLES 3.0 context.
         unsafe {
-            gl.clear(glow::DEPTH_BUFFER_BIT);
-            gl.enable(glow::DEPTH_TEST);
             gl.depth_mask(true);
-            gl.disable(glow::CULL_FACE);
+            gl.clear(glow::DEPTH_BUFFER_BIT);
             gl.disable(glow::BLEND);
-            gl.use_program(Some(self.color_program));
-            gl.bind_vertex_array(Some(self.color_vaos[slot]));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.color_vbos[slot]));
-            if bytes.len() > self.color_caps[slot] {
-                let new_cap = bytes.len().next_power_of_two().max(INITIAL_COLOR_VBO_BYTES);
-                gl.buffer_data_size(glow::ARRAY_BUFFER, new_cap as i32, glow::DYNAMIC_DRAW);
-                self.color_caps[slot] = new_cap;
-            }
-            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes);
-            gl.uniform_matrix_4_f32_slice(Some(&self.u_color_vp), false, &mvp.to_cols_array());
-            gl.draw_arrays(glow::TRIANGLES, 0, self.tris.len() as i32);
         }
+        self.bind_colored(gl, mvp);
+        self.arm.draw(gl);
     }
 
-    pub fn destroy(&self, gl: &glow::Context) {
-        // SAFETY: deletes owned GL handles once at shutdown.
+    pub fn destroy(&mut self, gl: &glow::Context) {
+        for ring in [
+            &mut self.actors,
+            &mut self.cracks,
+            &mut self.outline,
+            &mut self.arm,
+            &mut self.hand,
+        ] {
+            ring.destroy(gl);
+        }
+        // SAFETY: deletes this renderer's own programs once, with the context current.
         unsafe {
-            for vbo in self.hand_vbos {
-                gl.delete_buffer(vbo);
-            }
-            for vao in self.hand_vaos {
-                gl.delete_vertex_array(vao);
-            }
             gl.delete_program(self.hand_program);
-            for vbo in self.color_vbos {
-                gl.delete_buffer(vbo);
-            }
-            for vao in self.color_vaos {
-                gl.delete_vertex_array(vao);
-            }
             gl.delete_program(self.color_program);
         }
     }
@@ -799,35 +732,4 @@ pub fn item_accent_color(id: &str) -> [f32; 4] {
         _ => (c, 0.0, x),
     };
     [r + m, g + m, b + m, 1.0]
-}
-
-unsafe fn link_program(
-    gl: &glow::Context,
-    vert: &str,
-    frag: &str,
-) -> Result<glow::Program, String> {
-    // SAFETY: compiles and links GLES 3.0 shaders on active context.
-    unsafe {
-        let program = gl.create_program()?;
-        for (kind, src) in [(glow::VERTEX_SHADER, vert), (glow::FRAGMENT_SHADER, frag)] {
-            let shader = gl.create_shader(kind)?;
-            gl.shader_source(shader, src);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                let log = gl.get_shader_info_log(shader);
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-                return Err(format!("entity shader compile failed: {log}"));
-            }
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            let log = gl.get_program_info_log(program);
-            gl.delete_program(program);
-            return Err(format!("entity shader link failed: {log}"));
-        }
-        Ok(program)
-    }
 }

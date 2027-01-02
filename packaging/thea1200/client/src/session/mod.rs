@@ -1,5 +1,7 @@
 //! Live Bedrock session orchestration, core process management, and camera math.
 
+mod artwork;
+mod block_entities;
 pub mod client;
 pub mod core_process;
 pub mod interact;
@@ -7,6 +9,9 @@ mod interact_blocks;
 pub mod items;
 mod lighting;
 pub mod local_server;
+mod painter;
+#[cfg(test)]
+mod test_world;
 mod tick_clock;
 mod tick_input;
 mod world_state;

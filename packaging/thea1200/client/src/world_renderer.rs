@@ -1,5 +1,6 @@
 //! Resident sub-chunk VBO cache, frustum culling, VRAM budgeting and multi-pass GLES 3.0 drawing.
 
+use crate::gles::WorldView;
 use crate::gles::terrain::{RenderPass, TerrainPipeline, VertexFormat};
 use crate::gles::textures::GpuTerrainTextures;
 use crate::mesh_expand::{DrawSpan, ExpandedSubChunk};
@@ -66,7 +67,74 @@ impl Frustum {
     }
 }
 
-/// Owns all resident GPU sub-chunk buffers and draws visible passes in GLES 3.0.
+/// The sub-chunks in view, nearest first.
+pub struct VisibleTerrain<'a> {
+    view: WorldView,
+    chunks: Vec<(&'a GpuSubChunk, f32)>,
+}
+
+impl VisibleTerrain<'_> {
+    /// Draws `passes` and returns the number of draw calls.
+    pub fn draw(
+        &self,
+        gl: &glow::Context,
+        pipeline: &TerrainPipeline,
+        textures: &GpuTerrainTextures,
+        passes: &[RenderPass],
+    ) -> usize {
+        pipeline.begin(gl, &self.view);
+        textures.bind_lightmap(gl, 1);
+
+        let mut draw_calls = 0usize;
+        let mut bound_shard: Option<u16> = None;
+
+        for &pass in passes {
+            let mut active = false;
+            for i in 0..self.chunks.len() {
+                // Transparent surfaces composite from back to front.
+                let index = if pass == RenderPass::Blend {
+                    self.chunks.len() - 1 - i
+                } else {
+                    i
+                };
+                let (chunk, _) = self.chunks[index];
+                let mut offset_set = false;
+                for span in &chunk.spans {
+                    if span.pass != pass {
+                        continue;
+                    }
+                    if !active {
+                        pipeline.begin_pass(gl, pass);
+                        active = true;
+                    }
+                    if !offset_set {
+                        pipeline.set_chunk_offset(
+                            gl,
+                            chunk.world_origin - self.view.camera,
+                            chunk.format,
+                        );
+                        offset_set = true;
+                    }
+                    if bound_shard != Some(span.shard) {
+                        textures.bind_shard(gl, 0, span.shard);
+                        bound_shard = Some(span.shard);
+                    }
+                    pipeline.draw_span(
+                        gl,
+                        chunk.vbo,
+                        chunk.format,
+                        span.first_quad,
+                        span.quad_count,
+                    );
+                    draw_calls += 1;
+                }
+            }
+        }
+        draw_calls
+    }
+}
+
+/// Owns all resident GPU sub-chunk buffers and finds the visible ones.
 pub struct WorldRenderer {
     chunks: HashMap<SubChunkKey, GpuSubChunk>,
     total_vbo_bytes: usize,
@@ -167,88 +235,25 @@ impl WorldRenderer {
         self.total_vbo_bytes = 0;
     }
 
-    /// Draws all frustum-visible resident sub-chunks in Solid -> Cutout -> Two-Sided -> Blend order.
-    pub fn draw(
-        &self,
-        gl: &glow::Context,
-        pipeline: &TerrainPipeline,
-        textures: &GpuTerrainTextures,
-        camera_pos: Vec3,
-        view_proj_rel: Mat4,
-        fog_range: [f32; 2],
-        fog_color: [f32; 3],
-    ) -> usize {
-        let frustum = Frustum::from_view_proj(view_proj_rel);
+    /// The resident sub-chunks that `view` can see.
+    pub fn visible(&self, view: WorldView) -> VisibleTerrain<'_> {
+        let frustum = Frustum::from_view_proj(view.view_proj);
         let side = SUB_CHUNK_SIDE as f32;
-        let mut visible: Vec<(&GpuSubChunk, f32)> = self
+        let mut chunks: Vec<(&GpuSubChunk, f32)> = self
             .chunks
             .values()
             .filter_map(|chunk| {
-                let min = chunk.world_origin - camera_pos - Vec3::splat(1.0);
+                let min = chunk.world_origin - view.camera - Vec3::splat(1.0);
                 let max = min + Vec3::splat(side + 2.0);
                 frustum
                     .intersects_aabb(min, max)
-                    .then(|| (chunk, (chunk.center - camera_pos).length_squared()))
+                    .then(|| (chunk, (chunk.center - view.camera).length_squared()))
             })
             .collect();
 
         // Front-to-back reduces overdraw on Mali-T720 tile-based early-Z during opaque passes.
-        visible.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
-
-        pipeline.begin_frame(gl, view_proj_rel, fog_range, fog_color);
-        textures.bind_lightmap(gl, 1);
-
-        let mut draw_calls = 0usize;
-        let mut bound_shard: Option<u16> = None;
-
-        for pass in [
-            RenderPass::Solid,
-            RenderPass::Cutout,
-            RenderPass::CutoutTwoSided,
-            RenderPass::Blend,
-        ] {
-            let mut active = false;
-            for i in 0..visible.len() {
-                // Transparent surfaces composite from back to front.
-                let index = if pass == RenderPass::Blend {
-                    visible.len() - 1 - i
-                } else {
-                    i
-                };
-                let (chunk, _) = visible[index];
-                let mut offset_set = false;
-                for span in &chunk.spans {
-                    if span.pass != pass {
-                        continue;
-                    }
-                    if !active {
-                        pipeline.begin_pass(gl, pass);
-                        active = true;
-                    }
-                    if !offset_set {
-                        pipeline.set_chunk_offset(
-                            gl,
-                            chunk.world_origin - camera_pos,
-                            chunk.format,
-                        );
-                        offset_set = true;
-                    }
-                    if bound_shard != Some(span.shard) {
-                        textures.bind_shard(gl, 0, span.shard);
-                        bound_shard = Some(span.shard);
-                    }
-                    pipeline.draw_span(
-                        gl,
-                        chunk.vbo,
-                        chunk.format,
-                        span.first_quad,
-                        span.quad_count,
-                    );
-                    draw_calls += 1;
-                }
-            }
-        }
-        draw_calls
+        chunks.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+        VisibleTerrain { view, chunks }
     }
 
     fn evict_to_fit(&mut self, gl: &glow::Context, incoming: usize, camera_pos: Vec3) {

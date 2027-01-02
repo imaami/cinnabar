@@ -6,11 +6,16 @@ rust-version.workspace = true
 publish = false
 
 [package.metadata.cinnabar]
-reads = ["packaging/thea1200/README.md", "packaging/thea1200/build-armhf.sh"]
+reads = [
+    "crates/assets/data/block-physics-v2259.bin",
+    "packaging/thea1200/README.md",
+    "packaging/thea1200/build-armhf.sh",
+]
 
 [dependencies]
 anyhow.workspace = true
 assets = { path = "../../../crates/assets" }
+block-entity-presentation = { path = "../../../crates/block-entity-presentation" }
 block-transform = { path = "../../../crates/block-transform" }
 bridge = { path = "../../../crates/bridge" }
 bytemuck = { version = "1", features = ["derive"] }
@@ -52,6 +57,7 @@ libc = "0.2"
 client-ui = { path = "../../../crates/client-ui", features = ["test-support"] }
 protocol = { path = "../../../crates/protocol", features = ["test-support"] }
 test-time = { path = "../../../crates/test-time" }
+ui-engine = { path = "../../../crates/ui-engine", features = ["test-support"] }
 
 [lints]
 workspace = true

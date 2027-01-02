@@ -144,6 +144,8 @@ into `assets/` beside `run.sh`:
 - `vanilla-v2259.mcbea` (block/terrain textures)
 - `vanilla-v1.mcbehud` (HUD hearts, hunger, armor, hotbar)
 - `vanilla-v1.mcbeico` (item & block icons)
+- `vanilla-v1.mcbeben` and `vanilla-v1.mcbeent` (chests, beds, signs, banners and heads in the world,
+  which are invisible without them)
 - `vanilla-v1.mcbeatm` (sun, moon, clouds)
 - `vanilla-v1.mcbesnd` (sound bank)
 - `vanilla-v1.mcbeui` and `ui-cinnangles-sans-v1.mcbefont` (inventory, crafting and container

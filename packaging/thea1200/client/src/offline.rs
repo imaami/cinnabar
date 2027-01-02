@@ -1,7 +1,8 @@
 //! Offline meshed-terrain runner for hardware verification without a Bedrock server.
 
 use crate::cli::RunMode;
-use crate::gles::terrain::TerrainPipeline;
+use crate::gles::WorldView;
+use crate::gles::terrain::{OPAQUE_PASSES, TRANSLUCENT_PASSES, TerrainPipeline};
 use crate::gles::textures::GpuTerrainTextures;
 use crate::input::InputHost;
 use crate::mesh_expand::expand_chunk_mesh;
@@ -292,7 +293,16 @@ pub fn run_offline(
             fog_end + 32.0,
         );
         pipeline.clear_frame(gl, window.size, CLEAR_SKY);
-        let spans = renderer.draw(gl, pipeline, textures, camera_pos, vp, fog_range, CLEAR_SKY);
+        let terrain = renderer.visible(WorldView {
+            camera: camera_pos,
+            view_proj: vp,
+            fog_range,
+            fog_color: CLEAR_SKY,
+        });
+        let spans = [OPAQUE_PASSES, TRANSLUCENT_PASSES]
+            .map(|passes| terrain.draw(gl, pipeline, textures, passes))
+            .into_iter()
+            .sum::<usize>();
         if !interactive && checked_frames < 2 {
             let pixel = pipeline
                 .verify_center_pixel(gl, window.size)

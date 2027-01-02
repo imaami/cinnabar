@@ -34,7 +34,7 @@ use pack_runtime::{
 };
 use protocol::PlayerInputMode;
 use semantic_input::{Action, ActionSnapshot};
-use sim::{BlockHit, PaletteWorld, Vec3};
+use sim::{Aabb, BlockHit, PaletteWorld, Vec3};
 use std::time::Duration;
 
 /// Audio cues emitted by local interactions so SDL2 audio responds immediately.
@@ -52,6 +52,14 @@ pub struct Aim {
     pub direction: [f32; 3],
     pub position: [f32; 3],
     pub input_mode: PlayerInputMode,
+}
+
+/// The block in the crosshair.
+#[derive(Clone, Copy, Debug)]
+pub struct Target {
+    pub block: [i32; 3],
+    /// The frame to draw around it. Some blocks have none.
+    pub outline: Option<Aabb>,
 }
 
 /// Nearest target in reach along an `Aim` ray.
@@ -163,7 +171,7 @@ pub struct InteractionState {
     pub item_use: ItemUseRuntime,
     pub destroy: PackDestroy,
     pub aim: Option<Aim>,
-    pub last_block_hit: Option<BlockHit>,
+    target: Option<Target>,
     pub cues: Vec<InteractionCue>,
     swing_visual: f32,
     local_crack: Option<([i32; 3], f32)>,
@@ -179,7 +187,7 @@ impl InteractionState {
             item_use: Default::default(),
             destroy,
             aim: None,
-            last_block_hit: None,
+            target: None,
             cues: Vec::new(),
             swing_visual: 0.0,
             local_crack: None,
@@ -218,11 +226,9 @@ impl InteractionState {
         }
     }
 
-    /// Currently targeted block `(position, face)` for wireframe selection rendering.
-    pub fn highlighted_block(&self) -> Option<([i32; 3], u8)> {
-        self.last_block_hit
-            .as_ref()
-            .map(|hit| (hit.block_pos, hit.face))
+    /// The block in the crosshair, if one is within reach.
+    pub fn target(&self) -> Option<Target> {
+        self.target
     }
 
     /// Active block-breaking target and normalized progress (`0.0..=1.0`) if mining in survival.
@@ -245,7 +251,7 @@ impl InteractionState {
         self.blocks.clear_press();
         self.item_use.cancel_pending_input();
         self.aim = None;
-        self.last_block_hit = None;
+        self.target = None;
         self.local_crack = None;
     }
 
@@ -264,8 +270,8 @@ impl InteractionState {
             .start_cooldown(&protocol::ItemAttackCooldown { category, ticks }, tick);
     }
 
-    /// Updates the highlighted block every render frame so the outline tracks the camera smoothly.
-    pub fn refresh_highlight(
+    /// Finds the block in the crosshair. Every frame does, so that its outline follows the camera.
+    pub fn refresh_target(
         &mut self,
         world: &WorldAuthority,
         collisions: &PhysicsCollisionRegistries,
@@ -274,14 +280,15 @@ impl InteractionState {
         rotation: [f32; 2],
         input_mode: PlayerInputMode,
     ) {
-        let Some(aim) = Aim::from_physics(physics, rotation, input_mode) else {
-            self.last_block_hit = None;
-            return;
-        };
-        match aim.resolve(world, collisions, items) {
-            AimTarget::Block(hit) => self.last_block_hit = Some(*hit),
-            _ => self.last_block_hit = None,
-        }
+        self.target = Aim::from_physics(physics, rotation, input_mode).and_then(|aim| {
+            let AimTarget::Block(hit) = aim.resolve(world, collisions, items) else {
+                return None;
+            };
+            Some(Target {
+                block: hit.block_pos,
+                outline: aim.outline(world, collisions, items, &hit),
+            })
+        });
     }
 
     /// Runs pre-movement interactions (drops, block placement/use, held-break completion).
@@ -397,12 +404,6 @@ impl InteractionState {
         self.swings
             .published_progress(scene.ticker.completed_tick());
         self.aim = Aim::from_physics(scene.physics, scene.rotation, scene.input_mode);
-        if let Some(aim) = self.aim {
-            self.last_block_hit = match aim.resolve(scene.world(), scene.collisions, scene.items) {
-                AimTarget::Block(hit) => Some(*hit),
-                _ => None,
-            };
-        }
     }
 
     pub(super) fn vetoed(&self, scene: &TickScene<'_>) -> bool {
@@ -588,17 +589,14 @@ impl Aim {
         }
     }
 
-    fn cast(
+    fn cast<T>(
         &self,
         world: &WorldAuthority,
         collisions: &PhysicsCollisionRegistries,
         items: &PlayerItems,
         liquids: bool,
-        query: impl FnOnce(
-            &PaletteWorld<'_>,
-            [Vec3; 2],
-        ) -> Result<Option<BlockHit>, sim::WorldQueryError>,
-    ) -> Option<BlockHit> {
+        query: impl FnOnce(&PaletteWorld<'_>, [Vec3; 2]) -> Result<Option<T>, sim::WorldQueryError>,
+    ) -> Option<T> {
         let dimension = world.current_dimension();
         let mut context = pick_context(
             world,
@@ -666,6 +664,27 @@ impl Aim {
                 .filter(|hit| block_pick_in_range(hit.block_pos, self.position, reach))
                 .map_or(AimTarget::Miss, |hit| AimTarget::Block(Box::new(hit))),
             Crosshair::Miss => AimTarget::Miss,
+        }
+    }
+
+    /// The box that frames the block of `hit`. Some blocks have none.
+    fn outline(
+        &self,
+        world: &WorldAuthority,
+        collisions: &PhysicsCollisionRegistries,
+        items: &PlayerItems,
+        hit: &BlockHit,
+    ) -> Option<Aabb> {
+        let game_mode = items.player.facts.player_game_mode();
+        if !collisions.selection_overlay_visible(world.network_id_mode(), hit.runtime_id, game_mode)
+        {
+            return None;
+        }
+        match hit.overlay {
+            Some(overlay) => Some(overlay.outline),
+            None => self.cast(world, collisions, items, false, |palette, _| {
+                palette.block_outline(hit.block_pos, hit.runtime_id)
+            }),
         }
     }
 
@@ -747,3 +766,7 @@ impl Aim {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "interact_tests.rs"]
+mod tests;

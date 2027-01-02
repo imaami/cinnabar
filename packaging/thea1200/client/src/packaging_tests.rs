@@ -2,10 +2,12 @@
 
 use assets::carriers::{self, Carrier};
 
-const READ: [&Carrier; 10] = [
+const READ: [&Carrier; 12] = [
     &carriers::WORLD,
     &carriers::HUD,
     &carriers::ICON,
+    &carriers::BLOCK_ENTITY,
+    &carriers::ENTITY,
     &carriers::ATMOSPHERE,
     &carriers::AUDIO_BANK,
     &carriers::UI,
