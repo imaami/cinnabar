@@ -38,6 +38,8 @@ therefore freezes for seconds at a time. In an emulation of the console, a fligh
 settles at about 190 MiB for the client, its two Go programs and the GPU together. Measure that
 before and after adding anything that stays in memory, and where possible:
 
+- draw only what the player can see: `session/sight.rs` leaves out caves and land behind hills,
+  `mesh_expand/facing.rs` the sides of blocks that face away,
 - leave files on the stick with `memory::file`, since the system may drop what it can read again,
 - keep pictures only on the GPU once they are uploaded,
 - write changing vertices through `gles/ring.rs`, because the driver takes new memory for every

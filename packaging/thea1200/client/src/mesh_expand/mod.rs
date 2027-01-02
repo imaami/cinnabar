@@ -5,6 +5,7 @@
 //! Cinnabar's exact meshing output while running natively on OpenGL ES 3.0.
 
 mod cubes;
+mod facing;
 mod liquids;
 mod models;
 mod shading;
@@ -14,15 +15,18 @@ mod tests;
 use crate::gles::terrain::{CubeVertex, RenderPass, TerrainVertex, VertexFormat};
 use crate::gles::textures::TextureAtlasPlan;
 use assets::{ResolvedBiomeTints, RuntimeAssets};
+use facing::{Corner, Facing};
 use meshing::{ChunkMesh, PackedBiomeRecord};
 use std::collections::BTreeMap;
 use world::SubChunkKey;
 
-/// Contiguous quad slice inside a sub-chunk VBO sharing one pass and one texture shard.
+/// Contiguous quad slice inside a sub-chunk VBO sharing one pass, texture shard and facing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DrawSpan {
     pub pass: RenderPass,
     pub shard: u16,
+    /// Where the quads look if only their fronts are drawn.
+    pub facing: Option<Facing>,
     pub first_quad: u32,
     pub quad_count: u32,
 }
@@ -45,40 +49,74 @@ impl ExpandedSubChunk {
             Vertices::Detailed(v) => (VertexFormat::Detailed, bytemuck::cast_slice(v)),
         }
     }
+
+    /// Consists of `quads`, each with its pass and shard.
+    #[cfg(test)]
+    pub fn of(quads: impl IntoIterator<Item = (RenderPass, u16, [CubeVertex; 4])>) -> Self {
+        let mut builder = SpanBuilder::default();
+        for (pass, shard, quad) in quads {
+            builder.push_quad(pass, shard, quad);
+        }
+        let (vertices, spans) = builder.finish();
+        Self {
+            vertices: Vertices::Cubes(vertices),
+            spans,
+        }
+    }
 }
 
-/// Groups quads by pass and shard for one sub-chunk VBO upload.
+/// Groups quads by pass, shard and facing for one sub-chunk VBO upload.
 #[derive(Default)]
 pub(crate) struct SpanBuilder<V = TerrainVertex> {
-    buckets: BTreeMap<(RenderPass, u16), Vec<V>>,
+    buckets: BTreeMap<(RenderPass, u16, u8), Bucket<V>>,
 }
 
-impl<V: Copy> SpanBuilder<V> {
+struct Bucket<V> {
+    facing: Option<Facing>,
+    vertices: Vec<V>,
+}
+
+impl<V: Corner> SpanBuilder<V> {
     pub(crate) fn push_quad(&mut self, pass: RenderPass, shard: u16, quad: [V; 4]) {
-        self.buckets
-            .entry((pass, shard))
-            .or_default()
-            .extend_from_slice(&quad);
+        let corners = || quad.map(|corner| corner.place());
+        let facing = pass
+            .leaves_out_backs()
+            .then(|| Facing::of(corners()))
+            .flatten();
+        let bucket = self.buckets.entry((pass, shard, Facing::order(facing)));
+        let bucket = bucket.or_insert(Bucket {
+            facing,
+            vertices: Vec::new(),
+        });
+        if let (Some(joined), Some(facing)) = (&mut bucket.facing, facing) {
+            joined.join(facing);
+        }
+        bucket.vertices.extend_from_slice(&quad);
     }
 
     fn finish(self) -> (Vec<V>, Vec<DrawSpan>) {
-        // Reuse the first bucket directly. A single-pass, single-shard mesh
-        // needs no second vertex allocation or bulk copy.
-        let total_vertices: usize = self.buckets.values().map(Vec::len).sum();
+        // Reuse the first bucket directly. A mesh with a single bucket needs no second vertex
+        // allocation or bulk copy.
+        let total_vertices: usize = self
+            .buckets
+            .values()
+            .map(|bucket| bucket.vertices.len())
+            .sum();
         let mut vertices = Vec::new();
         let mut spans = Vec::with_capacity(self.buckets.len());
-        for ((pass, shard), bucket) in self.buckets {
+        for ((pass, shard, _), bucket) in self.buckets {
             let first_quad = (vertices.len() / 4) as u32;
-            let quad_count = (bucket.len() / 4) as u32;
+            let quad_count = (bucket.vertices.len() / 4) as u32;
             if vertices.is_empty() {
-                vertices = bucket;
+                vertices = bucket.vertices;
                 vertices.reserve_exact(total_vertices - vertices.len());
             } else {
-                vertices.extend_from_slice(&bucket);
+                vertices.extend_from_slice(&bucket.vertices);
             }
             spans.push(DrawSpan {
                 pass,
                 shard,
+                facing: bucket.facing,
                 first_quad,
                 quad_count,
             });

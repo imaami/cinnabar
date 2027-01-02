@@ -50,6 +50,13 @@ fn cube_expansion_preserves_outward_winding_and_lighting() {
             "face {face:?}: got {cross:?}, expected {:?}",
             expected_normal * 6.0
         );
+        let facing = expanded.spans[0]
+            .facing
+            .expect("the GPU leaves out its back");
+        let middle = (p[0] + p[2]) / 2.0;
+        assert!(facing.seen_from(middle + expected_normal * 0.01));
+        assert!(!facing.seen_from(middle));
+        assert!(!facing.seen_from(middle - expected_normal * 0.01));
         assert_eq!(vertices[0].light_shade[0], meshing::FULL_BRIGHT_BLOCK_LIGHT);
         assert_eq!(vertices[0].light_shade[1], meshing::FULL_BRIGHT_SKY_LIGHT);
     }
@@ -79,7 +86,7 @@ fn single_bucket_retains_its_allocation_and_mixed_passes_stay_ordered() {
     let cube = CubeVertex::default();
     let mut builder = SpanBuilder::default();
     builder.push_quad(RenderPass::Solid, 1, [cube; 4]);
-    let ptr = builder.buckets[&(RenderPass::Solid, 1)].as_ptr();
+    let ptr = builder.buckets.values().next().unwrap().vertices.as_ptr();
     let (vertices, _) = builder.finish();
     assert_eq!(vertices.as_ptr(), ptr);
 
@@ -95,15 +102,68 @@ fn single_bucket_retains_its_allocation_and_mixed_passes_stay_ordered() {
             DrawSpan {
                 pass: RenderPass::Solid,
                 shard: 1,
+                facing: None,
                 first_quad: 0,
                 quad_count: 2
             },
             DrawSpan {
                 pass: RenderPass::Blend,
                 shard: 2,
+                facing: None,
                 first_quad: 2,
                 quad_count: 1
             },
         ]
     );
+}
+
+/// A quad whose corners lie at `corners`, in blocks.
+fn quad(corners: [[u8; 3]; 4]) -> [CubeVertex; 4] {
+    corners.map(|position| CubeVertex {
+        position,
+        ..Default::default()
+    })
+}
+
+#[test]
+fn quads_are_kept_apart_by_the_way_they_face() {
+    let up = |y| [[0, y, 0], [0, y, 1], [1, y, 1], [1, y, 0]];
+    let mut down = up(5);
+    down.reverse();
+    let mut builder = SpanBuilder::default();
+    for corners in [up(9), down, up(3)] {
+        builder.push_quad(RenderPass::Solid, 0, quad(corners));
+    }
+    let (_, spans) = builder.finish();
+    let seen = |y: f32| {
+        let eye = Vec3::new(40.0, y, 0.0);
+        let seen = |span: &&DrawSpan| span.facing.unwrap().seen_from(eye);
+        spans
+            .iter()
+            .filter(seen)
+            .map(|span| span.quad_count)
+            .sum::<u32>()
+    };
+    // An eye between both tops sees one of them, and gets both.
+    assert_eq!([2.0, 4.0, 6.0].map(seen), [1, 3, 2]);
+}
+
+#[test]
+fn what_shows_both_sides_or_lies_askew_has_no_facing() {
+    let flat = [[0, 0, 0], [0, 0, 1], [1, 0, 1], [1, 0, 0]];
+    let askew = [[0, 0, 0], [0, 0, 1], [1, 1, 1], [1, 1, 0]];
+    let bent = [[0, 0, 0], [0, 0, 1], [1, 0, 1], [1, 1, 0]];
+    let twisted = [[0, 0, 0], [0, 0, 1], [1, 0, 0], [1, 0, 1]];
+    let facing = |pass, corners| {
+        let mut builder = SpanBuilder::default();
+        builder.push_quad(pass, 0, quad(corners));
+        builder.finish().1[0].facing
+    };
+    assert!(facing(RenderPass::Cutout, flat).is_some());
+    for pass in [RenderPass::CutoutTwoSided, RenderPass::Blend] {
+        assert_eq!(facing(pass, flat), None);
+    }
+    for corners in [askew, bent, twisted] {
+        assert_eq!(facing(RenderPass::Solid, corners), None);
+    }
 }

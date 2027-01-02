@@ -1,6 +1,7 @@
 //! CPU expansion of packed greedy cube quads matching `crates/render/src/chunk.wesl`.
 
 use super::SpanBuilder;
+use super::facing::Corner;
 use super::shading::{
     material_pass, material_texture, pack_light_shade, sample_biome_tint, vertex_flags,
 };
@@ -14,7 +15,7 @@ use glam::Vec3;
 use meshing::{ChunkMesh, Face, PackedBiomeRecord, PackedQuadLighting};
 
 /// Expands all cube quads in `mesh` into vertex-buffer quads grouped by pass and texture shard.
-pub(super) fn expand_cubes<V: Copy + From<CubeVertex>>(
+pub(super) fn expand_cubes<V: Corner + From<CubeVertex>>(
     chunk_origin: [i32; 3],
     mesh: &ChunkMesh,
     assets: &RuntimeAssets,

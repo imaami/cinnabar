@@ -91,14 +91,22 @@ pub fn air_column(stream: &WorldStream) -> WorldEvent {
 }
 
 /// The same, `x` and `z` columns away.
-pub fn column_of_air(stream: &WorldStream, [x, z]: [i32; 2]) -> WorldEvent {
+pub fn column_of_air(stream: &WorldStream, at: [i32; 2]) -> WorldEvent {
+    column_of(stream, at, &[])
+}
+
+/// The same, except that the sub-chunks at the heights in `solid` consist of a block that hides
+/// what is behind it in a world with the looks of the offline demo.
+pub fn column_of(stream: &WorldStream, [x, z]: [i32; 2], solid: &[i32]) -> WorldEvent {
+    let air = wire_id(stream, AIR).unwrap();
     let base = protocol::vanilla_dimension_range(0)
         .unwrap()
         .base_sub_chunk_y;
     let mut payload = Vec::new();
-    for _ in base..=0 {
+    for y in base..=0 {
         payload.extend_from_slice(&[8, 1, 1]);
-        varint(wire_id(stream, AIR).unwrap() * 2, &mut payload);
+        let block = if solid.contains(&y) { 1 } else { air };
+        varint(block * 2, &mut payload);
     }
     WorldEvent::LevelChunk(LevelChunkEvent {
         dimension: 0,

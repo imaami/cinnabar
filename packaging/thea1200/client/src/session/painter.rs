@@ -14,9 +14,10 @@ use crate::session::block_entities::{BlockEntities, Surroundings};
 use crate::session::happenings::Happenings;
 use crate::session::objects::{Around, Objects, figures};
 use crate::session::particles::{self, Particles};
+use crate::session::sight::Sight;
 use crate::session::world_state::ActiveWorld;
 use crate::session::{FIELD_OF_VIEW_DEGREES, camera_from_world, hand};
-use crate::world_renderer::WorldRenderer;
+use crate::world_renderer::{Drawn, WorldRenderer};
 use assets::{RuntimeAssets, RuntimeFontCatalog};
 
 /// The moment a frame shows, and from where.
@@ -49,6 +50,7 @@ pub struct Terrain<'a> {
 /// Draws all of the world but the terrain's own blocks, which it puts in between.
 pub struct WorldPainter {
     sky: SkyRenderer,
+    sight: Sight,
     entities: EntityRenderer,
     models: BlockEntityRenderer,
     block_entities: Loader<BlockEntities>,
@@ -71,6 +73,7 @@ impl WorldPainter {
         let sheet = sky.weather.as_ref().map(|textures| &textures.weather);
         Ok(Self {
             sky: SkyRenderer::new(gl, sky)?,
+            sight: Sight::default(),
             entities: EntityRenderer::new(gl)?,
             models: BlockEntityRenderer::new(gl)?,
             block_entities,
@@ -82,7 +85,7 @@ impl WorldPainter {
         })
     }
 
-    /// Draws `world` and the player's hand. Returns the number of draw calls for terrain.
+    /// Draws `world` and the player's hand. Returns how much of it was terrain.
     /// Signs stay blank without `font`.
     pub fn draw(
         &mut self,
@@ -91,7 +94,7 @@ impl WorldPainter {
         terrain: Terrain<'_>,
         font: Option<&RuntimeFontCatalog>,
         moment: &Moment<'_>,
-    ) -> usize {
+    ) -> Drawn {
         let view = &moment.view;
         let Terrain {
             pipeline, textures, ..
@@ -104,8 +107,9 @@ impl WorldPainter {
             world.world_time_ticks,
             moment.seconds,
         );
-        let blocks = terrain.renderer.visible(*view);
-        let mut draw_calls = blocks.draw(gl, pipeline, textures, OPAQUE_PASSES);
+        let in_sight = self.sight.before(&world.stream, view.camera);
+        let blocks = terrain.renderer.visible(*view, Some(in_sight));
+        let mut drawn = blocks.draw(gl, pipeline, textures, OPAQUE_PASSES);
 
         let crack = world.interactions.mining_crack(&world.stream);
         let mut plain_crack = crack;
@@ -147,7 +151,7 @@ impl WorldPainter {
         self.follow_particles(gl, world, moment);
         self.particle_renderer.draw_solid(gl, textures, view);
 
-        draw_calls += blocks.draw(gl, pipeline, textures, TRANSLUCENT_PASSES);
+        drawn += blocks.draw(gl, pipeline, textures, TRANSLUCENT_PASSES);
         self.models.draw_effects(gl, textures, view);
         self.particle_renderer.draw_translucent(gl, textures, view);
         let (falling, bolts) = (world.weather.falling(), world.weather.bolts());
@@ -156,7 +160,7 @@ impl WorldPainter {
         if world.death.is_some() || world.items.ui.local_sleeping() {
             // Bedrock shows the dead from outside, where neither hand nor target is, and the hands
             // of sleepers rest.
-            return draw_calls;
+            return drawn;
         }
         let outline = world.interactions.target().and_then(|at| at.outline);
         self.entities.draw_target(gl, view, outline, plain_crack);
@@ -166,7 +170,7 @@ impl WorldPainter {
         let hand = self.objects.hand(&around, &hand);
         self.object_renderer
             .draw_hand(gl, textures, &hand, world_from_camera, aspect);
-        draw_calls
+        drawn
     }
 
     /// Lets the particles fly on and takes over what `moment` shows of them.

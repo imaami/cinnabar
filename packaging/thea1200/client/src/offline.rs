@@ -287,14 +287,17 @@ pub fn run_offline(
         let aspect = w as f32 / h.max(1) as f32;
         let vp = camera_view_proj(rotation, 70_f32.to_radians(), aspect, fog_end + 32.0);
         pipeline.clear_frame(gl, window.size, CLEAR_SKY);
-        let terrain = renderer.visible(WorldView {
-            camera: camera_pos,
-            view_proj: vp,
-            fog_range,
-            fog_color: CLEAR_SKY,
-        });
+        let terrain = renderer.visible(
+            WorldView {
+                camera: camera_pos,
+                view_proj: vp,
+                fog_range,
+                fog_color: CLEAR_SKY,
+            },
+            None,
+        );
         let spans = [OPAQUE_PASSES, TRANSLUCENT_PASSES]
-            .map(|passes| terrain.draw(gl, pipeline, textures, passes))
+            .map(|passes| terrain.draw(gl, pipeline, textures, passes).calls)
             .into_iter()
             .sum::<usize>();
         if !interactive && checked_frames < 2 {

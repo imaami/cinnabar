@@ -23,6 +23,7 @@ mod painter;
 mod particles;
 #[cfg(test)]
 mod play_tests;
+mod sight;
 mod sign;
 #[cfg(test)]
 pub mod test_world;

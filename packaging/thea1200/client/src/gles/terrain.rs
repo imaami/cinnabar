@@ -87,6 +87,13 @@ pub enum RenderPass {
     Blend = 3,
 }
 
+impl RenderPass {
+    /// Whether it draws only the fronts of quads.
+    pub const fn leaves_out_backs(self) -> bool {
+        matches!(self, Self::Solid | Self::Cutout)
+    }
+}
+
 const VERT_SRC: &str = r#"#version 300 es
 precision highp float;
 
@@ -292,20 +299,18 @@ impl TerrainPipeline {
         unsafe {
             gl.enable(glow::DEPTH_TEST);
             gl.depth_func(glow::LEQUAL);
+            if pass.leaves_out_backs() {
+                gl.enable(glow::CULL_FACE);
+                gl.cull_face(glow::BACK);
+            } else {
+                gl.disable(glow::CULL_FACE);
+            }
             match pass {
-                RenderPass::Solid | RenderPass::Cutout => {
-                    gl.enable(glow::CULL_FACE);
-                    gl.cull_face(glow::BACK);
-                    gl.disable(glow::BLEND);
-                    gl.depth_mask(true);
-                }
-                RenderPass::CutoutTwoSided => {
-                    gl.disable(glow::CULL_FACE);
+                RenderPass::Solid | RenderPass::Cutout | RenderPass::CutoutTwoSided => {
                     gl.disable(glow::BLEND);
                     gl.depth_mask(true);
                 }
                 RenderPass::Blend => {
-                    gl.disable(glow::CULL_FACE);
                     gl.enable(glow::BLEND);
                     gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
                     gl.depth_mask(false);

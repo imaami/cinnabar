@@ -131,13 +131,19 @@ unsafe extern "system" fn glDeleteBuffers(count: i32, names: *const u32) {
 extern "system" fn glBindBuffer(target: u32, name: u32) {
     gpu(|gpu| gpu.bound.insert(target, name));
 }
-extern "system" fn glBufferData(target: u32, bytes: isize, data: *const c_void, _: u32) {
+unsafe extern "system" fn glBufferData(target: u32, bytes: isize, data: *const c_void, usage: u32) {
     assert!(
-        data.is_null(),
-        "contents are written apart from the allocation"
+        data.is_null() || usage == glow::STATIC_DRAW,
+        "contents that change are written apart from the allocation"
     );
+    let contents = if data.is_null() {
+        vec![0; bytes as usize]
+    } else {
+        // SAFETY: as OpenGL requires.
+        unsafe { std::slice::from_raw_parts(data.cast::<u8>(), bytes as usize) }.to_vec()
+    };
     gpu(|gpu| {
-        *gpu.buffer(target) = vec![0; bytes as usize];
+        *gpu.buffer(target) = contents;
         gpu.allocations += 1;
     });
 }

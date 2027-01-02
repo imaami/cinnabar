@@ -33,7 +33,7 @@ use crate::session::{
     item_facts,
 };
 use crate::skin;
-use crate::world_renderer::WorldRenderer;
+use crate::world_renderer::{Drawn, WorldRenderer};
 use crate::worlds::{WorldEntry, device_profile_file, open_world, save_world};
 use anyhow::{Result, bail, ensure};
 use assets::RuntimeAssets;
@@ -645,7 +645,7 @@ pub fn run_live(
             let vp = camera_view_proj(rotation, FIELD_OF_VIEW_DEGREES.to_radians(), aspect, far);
             pipeline.clear_frame(gl, window.size, backdrop.horizon);
 
-            let mut draws = 0usize;
+            let mut drawn = Drawn::default();
             if let Some(active) = &mut world {
                 let terrain = Terrain {
                     renderer,
@@ -669,11 +669,11 @@ pub fn run_live(
                     happenings: &happenings,
                 };
                 let font = screens.loaded().map(|screens| Arc::clone(screens.font()));
-                draws = world_painter.draw(gl, active, terrain, font.as_deref(), &moment);
+                drawn = world_painter.draw(gl, active, terrain, font.as_deref(), &moment);
                 frame_log.did("to draw the world", Instant::now());
 
                 ui_renderer.begin(gl, window.size);
-                if draws == 0 && renderer.resident_sub_chunks() == 0 {
+                if drawn.calls == 0 && renderer.resident_sub_chunks() == 0 {
                     if let Some(screens) = screens.loaded() {
                         // Behind the loading screen the closed inventory gets ready, or its
                         // first opening would pause the game. An opening reports any error.
@@ -778,7 +778,7 @@ pub fn run_live(
             frame_log.did("to draw screens", Instant::now());
             audio.pump(window, now);
 
-            if config.smoke && draws > 0 {
+            if config.smoke && drawn.calls > 0 {
                 let pixel = pipeline
                     .verify_center_pixel(gl, window.size)
                     .map_err(anyhow::Error::msg)?;
@@ -800,7 +800,8 @@ pub fn run_live(
                     .unwrap_or((0, 0));
                 window.swap();
                 println!(
-                    "live smoke: spans={draws} hotbar_items={hotbar_items} creative_catalog={creative_items} center={pixel:?}"
+                    "live smoke: spans={} hotbar_items={hotbar_items} creative_catalog={creative_items} center={pixel:?}",
+                    drawn.calls
                 );
                 break;
             }
