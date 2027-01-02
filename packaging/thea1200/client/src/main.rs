@@ -15,6 +15,7 @@ mod launcher;
 mod loader;
 mod menu;
 mod mesh_expand;
+mod model;
 mod offline;
 mod options;
 #[cfg(test)]

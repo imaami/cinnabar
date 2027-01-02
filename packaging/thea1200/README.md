@@ -23,8 +23,8 @@ confirmed:
 ARM32 `bedrock-core` and `bedrock-local-server` binaries. Its native GLES 3.0 renderer draws the
 sky dome, sun/moon/stars, drifting clouds, terrain chunks (16-byte cube vertices and 24-byte
 model/liquid vertices with `GL_MAX_ARRAY_TEXTURE_LAYERS` sharding), block selection outlines,
-mining cracks, dropped items, remote actors, first-person held blocks/arm, 2D HUD and pause menu,
-with queued SDL2 stereo audio. `client-ui` lays out Bedrock's own JSON-UI inventory, crafting and
+mining cracks, items in the hand and on the ground, thrown things, remote actors, 2D HUD and pause
+menu, with queued SDL2 stereo audio. `client-ui` lays out Bedrock's own JSON-UI inventory, crafting and
 container screens, as on the desktop, and `gles/screens.rs` draws them. To fit the console's memory,
 the client keeps only the definitions and artwork these screens use, and a font without Chinese,
 Japanese and Korean characters.
@@ -145,7 +145,8 @@ into `assets/` beside `run.sh`:
 - `vanilla-v1.mcbehud` (HUD hearts, hunger, armor, hotbar)
 - `vanilla-v1.mcbeico` (item & block icons)
 - `vanilla-v1.mcbeben` and `vanilla-v1.mcbeent` (chests, beds, signs, banners and heads in the world,
-  which are invisible without them)
+  which are invisible without them, and which items look like blocks in the hand)
+- `vanilla-v1.mcbeact` (arrows, firework rockets, End crystals, wind charges and experience orbs)
 - `vanilla-v1.mcbeatm` (sun, moon, clouds)
 - `vanilla-v1.mcbesnd` (sound bank)
 - `vanilla-v1.mcbeui` and `ui-cinnangles-sans-v1.mcbefont` (inventory, crafting and container
@@ -153,4 +154,4 @@ into `assets/` beside `run.sh`:
 - `vanilla-v1.mcbelang` (names of items and texts of the screens)
 - `vanilla-v1.mcbeeqp` (what can be eaten, which is nothing without it, and the armor of the
   player's figure)
-- `vanilla-v1.mcbeskn` (skin of the player's figure)
+- `vanilla-v1.mcbeskn` (skin of the player's figure and arm)

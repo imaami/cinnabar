@@ -124,7 +124,7 @@ impl Game {
             None,
         );
         assert!(world.seed_item_registry(registry.clone()));
-        let skin = crate::skin::load(Some(dir));
+        let skin = crate::skin::load(Some(dir)).shown;
         Self {
             items,
             world,

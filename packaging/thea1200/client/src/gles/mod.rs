@@ -2,6 +2,7 @@
 
 pub mod block_entities;
 pub mod entities;
+pub mod objects;
 pub mod ring;
 pub mod screens;
 pub mod sky;

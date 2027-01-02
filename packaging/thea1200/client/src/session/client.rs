@@ -14,14 +14,16 @@ use crate::menu::{MenuCommand, MenuState, PauseView};
 use crate::options::Options;
 use crate::screens::{self, Devices, Screens};
 use crate::sdl::Window;
+use crate::session::artwork::{self, Artwork};
 use crate::session::core_process::{CoreConnection, OwnedCore};
 use crate::session::items::PlayerItems;
 use crate::session::lighting::WorldLight;
 use crate::session::local_server::OwnedLocalServer;
+use crate::session::objects::Objects;
 use crate::session::painter::{Moment, Terrain, WorldPainter};
 use crate::session::tick_input::TickInput;
 use crate::session::world_state::{ActiveWorld, BootstrapParams};
-use crate::session::{apply_look_delta, artwork, camera_view_proj, item_facts};
+use crate::session::{apply_look_delta, camera_view_proj, item_facts};
 use crate::skin;
 use crate::world_renderer::WorldRenderer;
 use crate::worlds::{WorldEntry, device_profile_file, open_world, save_world};
@@ -140,14 +142,19 @@ pub fn run_live(
     let player_skin = skin::load(config.assets_dir.as_deref());
     let assets_dir = config.assets_dir.as_deref();
     let item_facts = assets_dir.and_then(item_facts::load);
-    let (block_entities, mut screens) = artwork::load(
+    let Artwork {
+        block_entities,
+        objects,
+        mut screens,
+    } = artwork::load(
         config.assets_dir.as_deref(),
         hud_assets.pictures.clone().zip(hud_assets.icons.clone()),
-        player_skin.rgba8.as_slice().into(),
+        player_skin.shown.rgba8.as_slice().into(),
         item_facts.clone(),
     );
-    let mut world_painter =
-        WorldPainter::new(gl, atmosphere.as_ref(), block_entities).map_err(anyhow::Error::msg)?;
+    let objects = Objects::new(hud_assets.icons.clone(), objects, player_skin.arm);
+    let mut world_painter = WorldPainter::new(gl, atmosphere.as_ref(), block_entities, objects)
+        .map_err(anyhow::Error::msg)?;
     let language = config
         .assets_dir
         .as_deref()
@@ -161,7 +168,7 @@ pub fn run_live(
         client_random_id: ClientRandomId::new(i64::from(std::process::id()).max(1)).unwrap(),
         client_blob_cache: None,
         packet_capture: None,
-        player_skin,
+        player_skin: player_skin.shown,
         login_settings: LoginSettings {
             // Unix local-server sockets have no host:port; use ":0" (matching vanilla LAN logins)
             // so gophertunnel's ClientData validation passes with zero DNS or loopback lookup.
@@ -570,13 +577,7 @@ pub fn run_live(
             } else {
                 [fog_end * 0.62, fog_end]
             };
-            let vp = camera_view_proj(
-                rotation[0],
-                rotation[1],
-                70_f32.to_radians(),
-                aspect,
-                fog_end + 48.0,
-            );
+            let vp = camera_view_proj(rotation, 70_f32.to_radians(), aspect, fog_end + 48.0);
             pipeline.clear_frame(gl, window.size, horizon);
 
             let mut draws = 0usize;

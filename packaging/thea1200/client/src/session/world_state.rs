@@ -3,10 +3,12 @@
 use crate::audio::SoundEffect;
 use crate::gles::textures::GpuTerrainTextures;
 use crate::mesh_expand::expand_chunk_mesh;
+use crate::session::hand;
 use crate::session::interact::{InteractionCue, InteractionState, PackDestroy, TickScene};
 use crate::session::items::PlayerItems;
 use crate::session::tick_clock::TickClock;
 use crate::world_renderer::WorldRenderer;
+use actor_animation::EquipAnimation;
 use anyhow::{Context, Result, bail, ensure};
 use assets::{NetworkIdMode, RuntimeAssets};
 use chunk_pipeline::{WorldMeshChange, WorldStream};
@@ -79,6 +81,8 @@ pub struct ActiveWorld {
     pub world_time_ticks: i64,
     pub daylight_cycle: bool,
     pub walk_bob: f32,
+    /// The player's arm as it takes up another item.
+    pub arm: EquipAnimation,
     last_step_bucket: i32,
     last_sequence: u64,
     chat_sequence: u64,
@@ -206,6 +210,7 @@ impl ActiveWorld {
             world_time_ticks: params.initial_time,
             daylight_cycle: true,
             walk_bob: 0.0,
+            arm: EquipAnimation::default(),
             last_step_bucket: 0,
             last_sequence: 0,
             chat_sequence: 0,
@@ -743,6 +748,7 @@ impl ActiveWorld {
                 InteractionCue::Burp => SoundEffect::Burp,
             });
         }
+        hand::tick(&mut self.arm, &self.items);
         self.stream.advance_actor_interpolation_ticks(1);
         Ok(sounds)
     }

@@ -3,12 +3,15 @@
 use crate::gles::WorldView;
 use crate::gles::block_entities::BlockEntityRenderer;
 use crate::gles::entities::EntityRenderer;
+use crate::gles::objects::ObjectRenderer;
 use crate::gles::sky::SkyRenderer;
 use crate::gles::terrain::{OPAQUE_PASSES, TRANSLUCENT_PASSES, TerrainPipeline};
 use crate::gles::textures::GpuTerrainTextures;
 use crate::loader::Loader;
 use crate::session::block_entities::{BlockEntities, Surroundings};
+use crate::session::objects::{Around, Objects, figures};
 use crate::session::world_state::ActiveWorld;
+use crate::session::{camera_from_world, hand};
 use crate::world_renderer::WorldRenderer;
 use assets::{RuntimeAssets, RuntimeAtmosphereAssets, RuntimeFontCatalog};
 
@@ -41,6 +44,8 @@ pub struct WorldPainter {
     entities: EntityRenderer,
     models: BlockEntityRenderer,
     block_entities: Loader<BlockEntities>,
+    object_renderer: ObjectRenderer,
+    objects: Objects,
 }
 
 impl WorldPainter {
@@ -49,12 +54,15 @@ impl WorldPainter {
         gl: &glow::Context,
         atmosphere: Option<&RuntimeAtmosphereAssets>,
         block_entities: Loader<BlockEntities>,
+        objects: Objects,
     ) -> Result<Self, String> {
         Ok(Self {
             sky: SkyRenderer::new(gl, atmosphere)?,
             entities: EntityRenderer::new(gl)?,
             models: BlockEntityRenderer::new(gl)?,
             block_entities,
+            object_renderer: ObjectRenderer::new(gl)?,
+            objects,
         })
     }
 
@@ -104,33 +112,36 @@ impl WorldPainter {
             }
         }
         self.models.draw_models(gl, textures, view);
-        let authority = world.stream.authority();
-        let (partial_tick, seconds) = (moment.partial_tick, moment.seconds);
-        self.entities
-            .draw_actors(gl, view, authority, partial_tick, seconds);
+        let world_from_camera = camera_from_world(world.rotation).transpose();
+        let around = Around {
+            stream: &world.stream,
+            registries: &world.physics_tables,
+            assets: terrain.assets,
+            eye: view.camera,
+            world_from_camera,
+            yaw: world.rotation[1],
+            partial_tick: moment.partial_tick,
+        };
+        let objects = self.objects.frame(&around);
+        self.object_renderer.draw(gl, textures, view, objects);
+        self.entities.draw_figures(gl, view, figures(&around));
 
         draw_calls += blocks.draw(gl, pipeline, textures, TRANSLUCENT_PASSES);
         self.models.draw_effects(gl, textures, view);
         let outline = world.interactions.target().and_then(|at| at.outline);
         self.entities.draw_target(gl, view, outline, plain_crack);
 
-        let held = world.items.held_view();
-        self.entities.draw_first_person_hand(
-            gl,
-            moment.aspect,
-            terrain.assets,
-            authority.network_id_mode(),
-            textures,
-            held.as_ref().map(|held| held.identifier.as_str()),
-            held.as_ref().map_or(0, |held| held.block_runtime_id),
-            world.interactions.swing_progress(moment.partial_tick),
-            world.walk_bob,
-        );
+        let aspect = moment.aspect;
+        let hand = hand::view(world, moment.partial_tick, aspect);
+        let hand = self.objects.hand(&around, &hand);
+        self.object_renderer
+            .draw_hand(gl, textures, &hand, world_from_camera, aspect);
         draw_calls
     }
 
     pub fn destroy(&mut self, gl: &glow::Context) {
         self.models.destroy(gl);
+        self.object_renderer.destroy(gl);
         self.entities.destroy(gl);
         self.sky.destroy(gl);
     }

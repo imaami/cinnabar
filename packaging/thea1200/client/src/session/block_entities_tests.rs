@@ -1,6 +1,7 @@
 //! Follows block entities from the packets that place them to the models they become.
 
 use super::*;
+use crate::session::artwork::entity_shapes;
 use crate::session::test_world::Field::{self, Int, Text};
 use crate::session::test_world::{AIR, TestWorld, record};
 use assets::BlockEntityPlacement;
@@ -191,6 +192,7 @@ fn the_game_files_have_the_models_children_build_with() {
     let Some(dir) = crate::screens::tests::local_assets() else {
         return;
     };
+    let shapes = entity_shapes(&dir).unwrap();
     for (block, id, fields) in [
         (CHEST, "Chest", &[] as &[(&str, Field<'_>)]),
         ("minecraft:ender_chest", "EnderChest", &[]),
@@ -203,7 +205,7 @@ fn the_game_files_have_the_models_children_build_with() {
         ("minecraft:decorated_pot", "DecoratedPot", &[]),
         ("minecraft:frame", "ItemFrame", &[]),
     ] {
-        let mut scene = Scene::new(BlockEntities::load(&dir).unwrap().scene);
+        let mut scene = Scene::new(BlockEntities::load(&dir, Some(&shapes)).unwrap().scene);
         scene
             .world
             .set_block_entity(HERE, block, record(id, fields));

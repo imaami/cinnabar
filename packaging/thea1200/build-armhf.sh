@@ -24,6 +24,7 @@ CARRIERS=(
     vanilla-v1.mcbeico
     vanilla-v1.mcbeben
     vanilla-v1.mcbeent
+    vanilla-v1.mcbeact
     vanilla-v1.mcbeatm
     vanilla-v1.mcbesnd
     vanilla-v1.mcbeui

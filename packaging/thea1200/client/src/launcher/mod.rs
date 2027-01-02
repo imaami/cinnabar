@@ -87,7 +87,7 @@ pub fn run_launcher(
         let time_ticks = 4800i64;
         let (_, horizon) = sky_colors(time_ticks, false);
         let yaw = (elapsed * 3.5).rem_euclid(360.0);
-        let vp = camera_view_proj(-8.0, yaw, 70_f32.to_radians(), aspect, 256.0);
+        let vp = camera_view_proj([-8.0, yaw], 70_f32.to_radians(), aspect, 256.0);
 
         pipeline.clear_frame(gl, window.size, horizon);
         sky.draw(

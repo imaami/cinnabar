@@ -1483,6 +1483,11 @@ literal = "lava"
 reason = "Wire value of the liquidType field in a server block's liquid detection rule."
 
 [[identifier_literal_exceptions]]
+path = "packaging/thea1200/client/src/session/objects/thrown.rs"
+literal = "wind_charge"
+reason = "Bone of the wind charge's geometry, whose name is independent of the item and the actors."
+
+[[identifier_literal_exceptions]]
 path = "crates/launcher-host/src/local_worlds/local_terrain/companion.rs"
 literal = "the_end"
 reason = "Script API name of the End dimension, not a biome or block identifier."

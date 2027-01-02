@@ -1,8 +1,9 @@
 //! Plays whole ticks of a world over a network whose packets the test reads.
 
-use super::item_facts;
+use super::objects::HandView;
 use super::test_world::{PLAYER, air_column, block_change, receive, wire_id};
 use super::world_state::{ActiveWorld, BootstrapParams};
+use super::{hand, item_facts};
 use crate::audio::SoundEffect;
 use crate::input::InputHost;
 use assets::equipment::CompiledItemUseOverlay;
@@ -278,6 +279,19 @@ impl Play {
         sent
     }
 
+    /// What a frame shows of the player's hand at the end of the last tick.
+    fn hand(&self) -> HandView {
+        hand::view(&self.world, 1.0, 1.5)
+    }
+
+    /// The name and the variant of the picture in the hand.
+    fn hand_picture(&self) -> String {
+        let item = self.hand().item;
+        item.map_or_else(String::new, |item| {
+            format!("{} {}", item.identifier, item.metadata)
+        })
+    }
+
     fn is_using(&self) -> bool {
         self.world.interactions.item_use.is_using()
     }
@@ -507,4 +521,68 @@ fn the_arm_swings_all_the_way_while_mining() {
     assert!(farthest > 0.5, "{swings:?}");
     let starts = swings.windows(2).filter(|pair| pair[1] < pair[0]);
     assert!((1..=3).contains(&starts.count()), "{swings:?}");
+}
+
+#[test]
+fn a_bow_shows_how_far_it_is_drawn() {
+    let mut play = Play::new(PlayerGameMode::Survival);
+    play.give(&[("minecraft:bow", 1), ("minecraft:arrow", 5)]);
+    play.face(UP);
+    play.tick(10);
+    play.press(Action::Use);
+    let mut pictures = vec![play.hand_picture()];
+    for _ in 0..30 {
+        play.tick(1);
+        pictures.push(play.hand_picture());
+    }
+    pictures.dedup();
+    assert_eq!(
+        pictures,
+        [
+            "minecraft:bow 0",
+            "minecraft:bow_pulling 0",
+            "minecraft:bow_pulling 1",
+            "minecraft:bow_pulling 2"
+        ]
+    );
+    play.release(Action::Use);
+    play.tick(1);
+    assert_eq!(play.hand_picture(), "minecraft:bow 0");
+}
+
+#[test]
+fn the_hand_sinks_before_it_shows_another_item() {
+    let mut play = Play::new(PlayerGameMode::Survival);
+    play.give(&[(BREAD, 1), ("minecraft:stick", 1)]);
+    play.tick(10);
+    assert_eq!(play.hand().pose.equip, 1.0);
+    assert_eq!(play.hand_picture(), "minecraft:bread 0");
+
+    play.press(Action::Hotbar2);
+    play.world.handle_hotbar_input(&play.actions, 0, &play.net);
+    play.tick(1);
+    assert!(play.hand().pose.equip < 1.0);
+    assert_eq!(play.hand_picture(), "minecraft:bread 0");
+    play.tick(10);
+    assert_eq!(play.hand().pose.equip, 1.0);
+    assert_eq!(play.hand_picture(), "minecraft:stick 0");
+}
+
+#[test]
+fn bread_goes_to_the_mouth_while_the_player_eats() {
+    let mut play = Play::new(PlayerGameMode::Survival);
+    play.give(&[(BREAD, 3)]);
+    play.set_hunger(10.0);
+    play.face(UP);
+    assert_eq!(play.hand().pose.consume, None);
+    play.press(Action::Use);
+    play.tick(MEAL / 2);
+    let Some((eaten, all)) = play.hand().pose.consume else {
+        panic!("the bread stays down");
+    };
+    assert_eq!(all, MEAL as f32);
+    assert!((1.0..all).contains(&eaten), "{eaten}");
+    play.release(Action::Use);
+    play.tick(1);
+    assert_eq!(play.hand().pose.consume, None);
 }

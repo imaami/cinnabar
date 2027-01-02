@@ -3,38 +3,74 @@
 use crate::loader::Loader;
 use crate::screens::Screens;
 use crate::session::block_entities::BlockEntities;
-use assets::{RuntimeEquipmentCatalog, RuntimeHudCatalog, RuntimeIconCatalog};
+use crate::session::objects::ObjectArtwork;
+use anyhow::{Context as _, Result};
+use assets::{
+    RuntimeEntityAssets, RuntimeEquipmentCatalog, RuntimeHudCatalog, RuntimeIconCatalog, carriers,
+};
 use std::path::Path;
 use std::sync::Arc;
 
-/// Starts to read the models of chests, beds and signs, and then the inventory screens. A bundle
-/// without their files plays without them. `skin` is the player's, and `armor` has the pictures of
-/// what the player wears over it.
+/// What loads, each part once it is ready.
+#[derive(Default)]
+pub struct Artwork {
+    pub block_entities: Loader<BlockEntities>,
+    pub objects: Loader<ObjectArtwork>,
+    pub screens: Loader<Screens>,
+}
+
+/// Starts to read the models of chests, beds and signs, then those of items and thrown things, and
+/// at last the inventory screens. A bundle without their files plays without them. `skin` is the
+/// player's, and `armor` has the pictures of what the player wears over it.
 pub fn load(
     assets_dir: Option<&Path>,
     pictures: Option<(Arc<RuntimeHudCatalog>, Arc<RuntimeIconCatalog>)>,
     skin: Arc<[u8]>,
     armor: Option<Arc<RuntimeEquipmentCatalog>>,
-) -> (Loader<BlockEntities>, Loader<Screens>) {
-    let (to_world, block_entities) = Loader::pair();
-    let (to_ui, screens) = Loader::pair();
-    if let Some(dir) = assets_dir.map(Path::to_owned) {
-        // One after the other, because reading both at once would need more memory.
-        std::thread::spawn(move || {
-            match BlockEntities::load(&dir) {
-                Ok(loaded) => drop(to_world.send(Box::new(loaded))),
-                Err(error) => eprintln!("chests, beds and signs stay invisible: {error:#}"),
+) -> Artwork {
+    let Some(dir) = assets_dir.map(Path::to_owned) else {
+        return Artwork::default();
+    };
+    let (to_block_entities, block_entities) = Loader::pair();
+    let (to_objects, objects) = Loader::pair();
+    let (to_screens, screens) = Loader::pair();
+    // One after the other, because reading all at once would need more memory.
+    std::thread::spawn(move || {
+        let shapes = entity_shapes(&dir)
+            .inspect_err(|error| eprintln!("beds, arrows and some heads have no shape: {error:#}"))
+            .ok();
+        let mut special = None;
+        match BlockEntities::load(&dir, shapes.as_ref()) {
+            Ok(loaded) => {
+                special = loaded.item_models();
+                drop(to_block_entities.send(Box::new(loaded)));
             }
-            let Some((hud, icons)) = pictures else {
-                return;
-            };
-            match Screens::load(&dir, hud, icons, skin, armor) {
-                Ok(loaded) => drop(to_ui.send(Box::new(loaded))),
-                Err(error) => eprintln!("no inventory screens: {error:#}"),
-            }
-        });
+            Err(error) => eprintln!("chests, beds and signs stay invisible: {error:#}"),
+        }
+        if let Some(shapes) = shapes {
+            let loaded = ObjectArtwork::load(&dir, &shapes, special);
+            drop(to_objects.send(Box::new(loaded)));
+        }
+        let Some((hud, icons)) = pictures else {
+            return;
+        };
+        match Screens::load(&dir, hud, icons, skin, armor) {
+            Ok(loaded) => drop(to_screens.send(Box::new(loaded))),
+            Err(error) => eprintln!("no inventory screens: {error:#}"),
+        }
+    });
+    Artwork {
+        block_entities,
+        objects,
+        screens,
     }
-    (block_entities, screens)
+}
+
+/// The shapes of everything that moves, which take a lot of memory.
+pub fn entity_shapes(assets_dir: &Path) -> Result<RuntimeEntityAssets> {
+    let path = assets_dir.join(carriers::ENTITY.output);
+    let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+    Ok(RuntimeEntityAssets::decode(&bytes)?)
 }
 
 #[cfg(test)]
@@ -46,17 +82,20 @@ mod tests {
     #[test]
     fn artwork_loads_beside_the_session_or_not_at_all() {
         let Some(dir) = local_assets() else { return };
-        let skin = crate::skin::load(Some(&dir)).rgba8;
+        let skin = crate::skin::load(Some(&dir)).shown.rgba8;
         let start = |files: &Path| {
             let pictures = (hud(&dir), icons(&dir));
             load(Some(files), Some(pictures), skin.as_slice().into(), None)
         };
-        let (mut block_entities, mut screens) = start(&dir);
+        let mut artwork = start(&dir);
         eventually("the artwork to load", || {
-            block_entities.loaded().is_some() && screens.loaded().is_some()
+            artwork.block_entities.loaded().is_some()
+                && artwork.objects.loaded().is_some()
+                && artwork.screens.loaded().is_some()
         });
-        let (mut block_entities, mut screens) = start(&dir.join("missing"));
-        assert!(block_entities.wait().is_none());
-        assert!(screens.wait().is_none());
+        let mut artwork = start(&dir.join("missing"));
+        assert!(artwork.block_entities.wait().is_none());
+        assert!(artwork.objects.wait().is_none());
+        assert!(artwork.screens.wait().is_none());
     }
 }

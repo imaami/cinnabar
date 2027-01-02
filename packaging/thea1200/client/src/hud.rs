@@ -1,6 +1,5 @@
 //! In-game HUD rendering: crosshair, 9-slot hotbar, survival bars, chat feed and F3 debug overlay.
 
-use crate::gles::entities::item_accent_color;
 use crate::gles::ui::Ui2dRenderer;
 use crate::session::items::PlayerItems;
 use assets::{HudTextureRole, RuntimeHudCatalog, RuntimeIconCatalog};
@@ -562,4 +561,28 @@ fn draw_vital_icon(
             );
         }
     }
+}
+
+/// Deterministic recognizable fallback color for items/blocks without an icon texture.
+pub fn item_accent_color(id: &str) -> [f32; 4] {
+    let mut hash: u32 = 2_166_136_261;
+    for byte in id.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    let hue = (hash % 360) as f32;
+    let sat = 0.45 + ((hash >> 9) & 0x3f) as f32 / 63.0 * 0.35;
+    let val = 0.58 + ((hash >> 15) & 0x3f) as f32 / 63.0 * 0.32;
+    let c = val * sat;
+    let x = c * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let m = val - c;
+    let (r, g, b) = match (hue as u32) / 60 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    [r + m, g + m, b + m, 1.0]
 }

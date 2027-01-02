@@ -33,6 +33,20 @@ summary = "cinnabar-thea1200 draws no beacon beams, no plants in flower pots, an
 closes_when = "cinnabar-thea1200 draws the same parts of these blocks as the desktop client."
 
 [[gap]]
+id = "platform-thea1200-objects"
+kind = "defect"
+paths = ["packaging/thea1200/client/src/session/objects/items.rs", "packaging/thea1200/client/src/session/objects/thrown.rs"]
+summary = "cinnabar-thea1200 draws no enchantment glint, off-hand item, effect cloud or lightning, shows shields, tridents and spyglasses as their flat pictures and clocks and compasses in a single position, and keeps the wind of a wind charge from drifting."
+closes_when = "cinnabar-thea1200 draws held, lying and thrown things like the desktop client."
+
+[[gap]]
+id = "platform-thea1200-figures"
+kind = "defect"
+paths = ["packaging/thea1200/client/src/gles/entities.rs"]
+summary = "cinnabar-thea1200 draws other players and creatures as plain boxes without their models, skins, armor, held items and animations."
+closes_when = "cinnabar-thea1200 draws other players and creatures like the desktop client."
+
+[[gap]]
 id = "platform-thea1200-riptide-rain"
 kind = "defect"
 paths = ["packaging/thea1200/client/src/session/interact_items.rs"]

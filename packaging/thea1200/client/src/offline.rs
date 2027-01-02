@@ -285,13 +285,7 @@ pub fn run_offline(
 
         let [w, h] = window.size;
         let aspect = w as f32 / h.max(1) as f32;
-        let vp = camera_view_proj(
-            rotation[0],
-            rotation[1],
-            70_f32.to_radians(),
-            aspect,
-            fog_end + 32.0,
-        );
+        let vp = camera_view_proj(rotation, 70_f32.to_radians(), aspect, fog_end + 32.0);
         pipeline.clear_frame(gl, window.size, CLEAR_SKY);
         let terrain = renderer.visible(WorldView {
             camera: camera_pos,

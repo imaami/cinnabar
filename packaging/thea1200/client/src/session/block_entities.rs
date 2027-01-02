@@ -1,7 +1,7 @@
 //! The chests, beds, signs and other block entities around the player, as they look right now.
 
 use anyhow::{Context, Result};
-use assets::carriers::{self, Carrier};
+use assets::carriers;
 use assets::{RuntimeBlockEntityAssets, RuntimeEntityAssets, RuntimeFontCatalog};
 use block_entity_presentation::{
     bell_rings::{BELL_RING_EVENT_TYPE, BellRings, bell_elapsed, prune_bell_rings},
@@ -19,6 +19,7 @@ use chunk_pipeline::WorldStream;
 use client_world::ActiveBlockCrack;
 use gameplay::movement::PhysicsCollisionRegistries;
 use glam::Vec3;
+use render_model::block_entity::PreparedHeldBlockModels;
 use render_model::{
     BellModel, BlockEntityFrame, BlockEntityKind, BlockEntityScene, BlockEntitySubmission,
     ChestPair, ConduitModel, CrackInstance, CrackShapeCache, SceneClock, SignFace, SignModel,
@@ -84,23 +85,22 @@ pub struct BlockEntities {
 }
 
 impl BlockEntities {
-    /// Reads the models and their pictures in `assets_dir`.
-    pub fn load(assets_dir: &Path) -> Result<Self> {
-        let read = |carrier: &Carrier| {
-            let path = assets_dir.join(carrier.output);
-            std::fs::read(&path).with_context(|| format!("read {}", path.display()))
-        };
+    /// Reads the models and their pictures in `assets_dir`. Without `shapes`, beds, statues and
+    /// some heads stay invisible.
+    pub fn load(assets_dir: &Path, shapes: Option<&RuntimeEntityAssets>) -> Result<Self> {
+        let path = assets_dir.join(carriers::BLOCK_ENTITY.output);
+        let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
         let mut scene = BlockEntityScene::default();
-        scene.install_assets(&RuntimeBlockEntityAssets::decode(&read(
-            &carriers::BLOCK_ENTITY,
-        )?)?);
-        let shapes = read(&carriers::ENTITY)
-            .and_then(|bytes| RuntimeEntityAssets::decode(&bytes).context("read entity shapes"));
-        match shapes {
-            Ok(shapes) => scene.install_entity_assets(&shapes),
-            Err(error) => eprintln!("beds, statues and some heads stay invisible: {error:#}"),
+        scene.install_assets(&RuntimeBlockEntityAssets::decode(&bytes)?);
+        if let Some(shapes) = shapes {
+            scene.install_entity_assets(shapes);
         }
         Ok(Self::new(scene))
+    }
+
+    /// The models of chests, heads and their like as items.
+    pub fn item_models(&self) -> Option<PreparedHeldBlockModels> {
+        self.scene.held_models().cloned()
     }
 
     fn new(scene: BlockEntityScene) -> Self {

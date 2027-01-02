@@ -4,6 +4,7 @@ mod artwork;
 mod block_entities;
 pub mod client;
 pub mod core_process;
+mod hand;
 pub mod interact;
 mod interact_blocks;
 mod interact_items;
@@ -11,6 +12,7 @@ pub mod item_facts;
 pub mod items;
 mod lighting;
 pub mod local_server;
+mod objects;
 mod painter;
 #[cfg(test)]
 mod play_tests;
@@ -20,26 +22,24 @@ mod tick_clock;
 mod tick_input;
 mod world_state;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat3, Mat4, Vec3};
+
+/// Turns the axes of the world into those of a camera that looks along Bedrock's `[pitch, yaw]`
+/// in degrees: to the right, up and back.
+pub fn camera_from_world([pitch, yaw]: [f32; 2]) -> Mat3 {
+    let dir = sim::view_direction(pitch, yaw);
+    let forward = Vec3::new(dir.x as f32, dir.y as f32, dir.z as f32).normalize_or(Vec3::Z);
+    Mat3::from_mat4(glam::camera::rh::view::look_at_mat4(
+        Vec3::ZERO,
+        forward,
+        Vec3::Y,
+    ))
+}
 
 /// Builds a right-handed OpenGL camera-relative view-projection matrix from Bedrock `[pitch, yaw]` degrees.
-pub fn camera_view_proj(
-    pitch_deg: f32,
-    yaw_deg: f32,
-    fov_y_rad: f32,
-    aspect: f32,
-    far: f32,
-) -> Mat4 {
-    let dir = sim::view_direction(pitch_deg, yaw_deg);
-    let forward = Vec3::new(dir.x as f32, dir.y as f32, dir.z as f32).normalize_or_zero();
-    let target = if forward.length_squared() > 1e-6 {
-        forward
-    } else {
-        Vec3::Z
-    };
+pub fn camera_view_proj(rotation: [f32; 2], fov_y_rad: f32, aspect: f32, far: f32) -> Mat4 {
     let proj = glam::camera::rh::proj::opengl::perspective(fov_y_rad, aspect.max(0.1), 0.1, far);
-    let view = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, target, Vec3::Y);
-    proj * view
+    proj * Mat4::from_mat3(camera_from_world(rotation))
 }
 
 /// Applies look deltas in degrees, clamping pitch to Bedrock's vertical bounds.

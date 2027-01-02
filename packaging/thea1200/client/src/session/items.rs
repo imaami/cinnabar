@@ -19,13 +19,12 @@ const MAX_CHAT_LINES: usize = 6;
 const CHAT_TTL: Duration = Duration::from_secs(10);
 const ACTION_BAR_TTL: Duration = Duration::from_secs(3);
 
-/// Display snapshot of one hotbar slot for HUD and held-item rendering.
+/// What the HUD shows of one hotbar slot.
 #[derive(Clone, Debug)]
 pub struct HotbarSlotView {
     pub identifier: String,
     pub metadata: u32,
     pub count: u16,
-    pub block_runtime_id: i32,
 }
 
 /// Authoritative local player inventory, hotbar, vitals and recent chat text.
@@ -102,7 +101,6 @@ impl PlayerItems {
                 identifier,
                 metadata: stack.metadata,
                 count: stack.count,
-                block_runtime_id: stack.block_runtime_id,
             })
         })
     }
