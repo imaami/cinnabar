@@ -39,15 +39,19 @@ pub fn run_launcher(
     let mut sky =
         SkyRenderer::new(gl, &SkyArtwork::load(assets_dir)).map_err(anyhow::Error::msg)?;
     let mut ui = Ui2dRenderer::new(gl).map_err(anyhow::Error::msg)?;
-    let mut input = InputHost::default();
+    let mut input = InputHost::with_gamepads(window.gamepads());
     let mut events = Vec::new();
     let mut launcher = LauncherState::new(default_worlds_root(), initial_notice);
 
     window.set_relative_mouse(false);
     let started = Instant::now();
+    let mut last_frame = started;
     let choice = loop {
+        let now = Instant::now();
+        let since = now.duration_since(std::mem::replace(&mut last_frame, now));
         window.poll_events(&mut events);
         input.ingest_launcher(&events);
+        input.repeat_steps(since.as_secs_f32());
         if input.quit_requested {
             break LauncherChoice::Quit;
         }

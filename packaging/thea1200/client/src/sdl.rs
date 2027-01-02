@@ -3,8 +3,11 @@
 //! Resolves `libSDL2-2.0.so.0` at runtime so cross-compiled ARM32 binaries run directly against
 //! the console's Pandory Linux `malifb` SDL2 build without matching dev headers in the sysroot.
 
+mod pads;
+
 use libloading::Library;
-use std::collections::HashMap;
+pub use pads::PadModel;
+use pads::{Pads, SdlGuid};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr;
 
@@ -37,6 +40,7 @@ const SDL_MOUSEMOTION: u32 = 0x400;
 const SDL_MOUSEBUTTONDOWN: u32 = 0x401;
 const SDL_MOUSEBUTTONUP: u32 = 0x402;
 const SDL_MOUSEWHEEL: u32 = 0x403;
+const SDL_JOYDEVICEADDED: u32 = 0x605;
 const SDL_CONTROLLERAXISMOTION: u32 = 0x650;
 const SDL_CONTROLLERBUTTONDOWN: u32 = 0x651;
 const SDL_CONTROLLERBUTTONUP: u32 = 0x652;
@@ -241,12 +245,22 @@ sdl_api! {
     SDL_ShowCursor(i32) -> i32;
     SDL_WarpMouseInWindow(Handle, i32, i32) -> ();
     SDL_StartTextInput() -> ();
+    SDL_GetVersion(*mut [u8; 3]) -> ();
+    SDL_free(*mut c_void) -> ();
     SDL_NumJoysticks() -> i32;
+    SDL_JoystickNameForIndex(i32) -> *const c_char;
+    SDL_JoystickGetDeviceGUID(i32) -> SdlGuid;
+    SDL_JoystickOpen(i32) -> Handle;
+    SDL_JoystickClose(Handle) -> ();
+    SDL_JoystickInstanceID(Handle) -> i32;
+    SDL_JoystickNumAxes(Handle) -> i32;
+    SDL_JoystickNumButtons(Handle) -> i32;
+    SDL_JoystickNumHats(Handle) -> i32;
     SDL_IsGameController(i32) -> i32;
+    SDL_GameControllerAddMapping(*const c_char) -> i32;
     SDL_GameControllerOpen(i32) -> Handle;
     SDL_GameControllerClose(Handle) -> ();
-    SDL_GameControllerGetJoystick(Handle) -> Handle;
-    SDL_JoystickInstanceID(Handle) -> i32;
+    SDL_GameControllerMapping(Handle) -> *mut c_char;
     SDL_OpenAudioDevice(*const c_char, i32, *const SdlAudioSpec, *mut SdlAudioSpec, i32) -> u32;
     SDL_PauseAudioDevice(u32, i32) -> ();
     SDL_QueueAudio(u32, *const c_void, u32) -> i32;
@@ -302,6 +316,7 @@ pub enum SdlEvent {
     },
     ControllerAdded {
         instance_id: i32,
+        model: PadModel,
     },
     ControllerRemoved {
         instance_id: i32,
@@ -336,7 +351,7 @@ pub struct Window {
     handle: Handle,
     context: Handle,
     audio_device: u32,
-    controllers: HashMap<i32, Handle>,
+    pads: Pads,
     pub driver: String,
     pub size: [i32; 2],
     pub swap_interval: i32,
@@ -351,7 +366,7 @@ impl Window {
             handle: ptr::null_mut(),
             context: ptr::null_mut(),
             audio_device: 0,
-            controllers: HashMap::new(),
+            pads: Pads::default(),
             driver: String::new(),
             size: [0, 0],
             swap_interval: 0,
@@ -381,6 +396,15 @@ impl Window {
                 (s.SDL_SetHint)(c"SDL_VIDEODRIVER".as_ptr(), c"malifb".as_ptr());
             }
             (s.SDL_SetHint)(c"SDL_VIDEO_X11_FORCE_EGL".as_ptr(), c"1".as_ptr());
+            let mut displays = ["DISPLAY", "WAYLAND_DISPLAY"]
+                .map(std::env::var_os)
+                .into_iter();
+            if displays.all(|display| display.is_none_or(|name| name.is_empty())) {
+                // SDL keeps quiet about gamepads while no window has the focus, and without a
+                // desktop nothing may give it to one.
+                let hint = c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS";
+                (s.SDL_SetHint)(hint.as_ptr(), c"1".as_ptr());
+            }
             if (s.SDL_Init)(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0 {
                 return Err(error());
             }
@@ -438,7 +462,7 @@ impl Window {
             let _ = (s.SDL_GL_SetSwapInterval)(1);
             window.swap_interval = (s.SDL_GL_GetSwapInterval)();
             (s.SDL_StartTextInput)();
-            window.open_connected_controllers();
+            window.open_connected_pads();
             window.try_open_audio();
         }
         Ok(window)
@@ -584,20 +608,18 @@ impl Window {
                             out.push(SdlEvent::MouseWheel { dy });
                         }
                     }
-                    SDL_CONTROLLERDEVICEADDED => {
-                        if let Some(instance_id) = self.open_controller(raw.controller_device.which)
-                        {
-                            out.push(SdlEvent::ControllerAdded { instance_id });
+                    SDL_JOYDEVICEADDED | SDL_CONTROLLERDEVICEADDED => {
+                        let index = raw.controller_device.which;
+                        if let Some((instance_id, model)) = self.pads.open(&self.api, index) {
+                            out.push(SdlEvent::ControllerAdded { instance_id, model });
                         }
                     }
                     SDL_CONTROLLERDEVICEREMOVED => {
                         let instance_id = raw.controller_device.which;
-                        if let Some(handle) = self.controllers.remove(&instance_id) {
-                            (self.api.SDL_GameControllerClose)(handle);
-                        }
+                        self.pads.close(&self.api, instance_id);
                         out.push(SdlEvent::ControllerRemoved { instance_id });
                     }
-                    SDL_CONTROLLERAXISMOTION => {
+                    SDL_CONTROLLERAXISMOTION if self.pads.steers(raw.controller_axis.which) => {
                         let raw_val = raw.controller_axis.value;
                         let normalized = if raw_val < 0 {
                             (f32::from(raw_val) / 32768.0).clamp(-1.0, 1.0)
@@ -611,10 +633,13 @@ impl Window {
                         });
                     }
                     SDL_CONTROLLERBUTTONDOWN | SDL_CONTROLLERBUTTONUP => {
+                        let instance_id = raw.controller_button.which;
+                        let pressed = raw.kind == SDL_CONTROLLERBUTTONDOWN;
+                        let button = raw.controller_button.button;
                         out.push(SdlEvent::ControllerButton {
-                            instance_id: raw.controller_button.which,
-                            button: raw.controller_button.button,
-                            pressed: raw.kind == SDL_CONTROLLERBUTTONDOWN,
+                            instance_id,
+                            button: self.pads.button(instance_id, button, pressed),
+                            pressed,
                         });
                     }
                     _ => {}
@@ -623,40 +648,23 @@ impl Window {
         }
     }
 
-    /// SAFETY: caller holds initialized SDL2 game-controller subsystem on main thread.
-    unsafe fn open_connected_controllers(&mut self) {
-        // SAFETY: forwarded from caller invariant.
-        unsafe {
-            let count = (self.api.SDL_NumJoysticks)();
-            for index in 0..count {
-                let _ = self.open_controller(index);
-            }
-        }
+    /// The connected gamepads, by the numbers their events carry.
+    pub fn gamepads(&self) -> Vec<(i32, PadModel)> {
+        self.pads.models()
     }
 
     /// SAFETY: caller holds initialized SDL2 game-controller subsystem on main thread.
-    unsafe fn open_controller(&mut self, device_index: i32) -> Option<i32> {
-        // SAFETY: validates non-null SDL handles before querying instance ID.
+    unsafe fn open_connected_pads(&mut self) {
+        // SAFETY: forwarded from caller invariant.
         unsafe {
-            if (self.api.SDL_IsGameController)(device_index) == 0 {
-                return None;
+            let mut version = [0; 3];
+            (self.api.SDL_GetVersion)(&mut version);
+            let count = (self.api.SDL_NumJoysticks)();
+            let [major, minor, patch] = version;
+            println!("gamepads: {count} found by SDL {major}.{minor}.{patch}");
+            for index in 0..count {
+                let _ = self.pads.open(&self.api, index);
             }
-            let controller = (self.api.SDL_GameControllerOpen)(device_index);
-            if controller.is_null() {
-                return None;
-            }
-            let joystick = (self.api.SDL_GameControllerGetJoystick)(controller);
-            if joystick.is_null() {
-                (self.api.SDL_GameControllerClose)(controller);
-                return None;
-            }
-            let instance_id = (self.api.SDL_JoystickInstanceID)(joystick);
-            if instance_id < 0 || self.controllers.contains_key(&instance_id) {
-                (self.api.SDL_GameControllerClose)(controller);
-                return None;
-            }
-            self.controllers.insert(instance_id, controller);
-            Some(instance_id)
         }
     }
 }
@@ -669,9 +677,7 @@ impl Drop for Window {
             if self.audio_device != 0 {
                 (self.api.SDL_CloseAudioDevice)(self.audio_device);
             }
-            for (_, controller) in self.controllers.drain() {
-                (self.api.SDL_GameControllerClose)(controller);
-            }
+            self.pads.close_all(&self.api);
             if !self.context.is_null() {
                 (self.api.SDL_GL_DeleteContext)(self.context);
             }

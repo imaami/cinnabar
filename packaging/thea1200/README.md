@@ -126,8 +126,28 @@ While running on `malifb`, `cinnabar-thea1200` silences Linux `fbcon` console ec
 raw `termios`, restored on exit/signal/panic) so held movement keys never draw over graphics.
 Local worlds start `bedrock-local-server` (`-generator hills -starter-kit`) and `bedrock-core` over
 private Unix sockets with low-memory Go caps (`GOMEMLIMIT=48MiB` for the server, `32MiB` for core on
-`< 1.5 GiB` RAM hosts). Press `E` (or gamepad `Select`/`Y`) for the inventory, `Esc` (or `Start`)
-for the Game Menu and `F3` for the debug overlay.
+`< 1.5 GiB` RAM hosts). Press `E` for the inventory, `Esc` for the Game Menu and `F3` for the debug
+overlay.
+
+Gamepads play too. Those with two sticks have Bedrock's default controls. THEGAMEPAD, which comes
+with the console, and others without a second stick have their own:
+
+| | Two sticks | THEGAMEPAD |
+| --- | --- | --- |
+| Walk | Left stick | Direction pad up, down |
+| Look around | Right stick | Direction pad left, right and `Y`, `A` |
+| Sprint | Press the left stick | Up twice |
+| Jump, and fly with two presses | `A` | `B` |
+| Sneak, fly down | `B` | `X` |
+| Break, attack | `RT` | `R` |
+| Place, use | `LT` | `L` |
+| Choose an item | `LB`/`RB` | `Home` held, direction pad left, right |
+| Drop an item | D-pad down | `Home` held, direction pad down |
+| Inventory | `Y` or `Select` | `Home` |
+| Game Menu, and back to the game | `Start` | `Menu` |
+
+Without labels like THEGAMEPAD's, `Select` is its `Home` and `Start` its `Menu`. A gamepad that SDL
+does not know gets the mapping most of them have. The log names each one it finds.
 
 The inventory lists every item in Creative, and in Survival the recipes of the 2×2 grid. Crafting
 tables, furnaces, chests, barrels, anvils, brewing stands and the like open with Place/Use. In all
@@ -139,7 +159,7 @@ of them:
 | Take half, put down one | Right click | `X` |
 | Move a stack across | `Shift` + left click | `Y` |
 | Choose a slot | Mouse | D-pad or left stick |
-| Scroll the list | Wheel | Right stick |
+| Scroll the list | Wheel | Right stick, or the D-pad past the edge |
 | Change tab | Left click | `LB`/`RB` |
 | Close | `E` or `Esc` | `B`, `Select` or `Start` |
 

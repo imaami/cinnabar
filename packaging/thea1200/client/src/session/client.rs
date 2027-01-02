@@ -2,6 +2,7 @@
 
 use crate::audio::SoundMixer;
 use crate::cli::{LocalGameMode, LocalWorldOptions};
+use crate::controls;
 use crate::gles::WorldView;
 use crate::gles::screens::ScreenPainter;
 use crate::gles::sky::{Backdrop, Sky, SkyArtwork};
@@ -225,7 +226,7 @@ pub fn run_live(
     )?;
 
     let mut world: Option<ActiveWorld> = None;
-    let mut input = InputHost::default();
+    let mut input = InputHost::with_gamepads(window.gamepads());
     let mut presses = TickInput::default();
     let mut menu = MenuState::default();
     let mut options = Options::load();
@@ -272,6 +273,7 @@ pub fn run_live(
             }
             window.poll_events(&mut events);
             input.ingest_live(&events, mouse_captured, focus);
+            input.repeat_steps(dt);
             if input.toggle_debug_requested {
                 show_debug = !show_debug;
             }
@@ -731,6 +733,7 @@ pub fn run_live(
                         time_ticks,
                         target_block: active.interactions.target().map(|target| target.block),
                     });
+                    let pad = input.gamepad_in_use();
                     if active.death.is_none() {
                         draw_hud(
                             gl,
@@ -738,7 +741,7 @@ pub fn run_live(
                             &hud_assets,
                             &active.items,
                             window.size,
-                            menu.is_open(),
+                            (!menu.is_open()).then(|| controls::hint(pad)),
                             underwater,
                             dbg.as_ref(),
                         );
@@ -748,6 +751,9 @@ pub fn run_live(
                         draw_wait(gl, &mut ui_renderer, window.size);
                     }
                     menu.draw(gl, &mut ui_renderer, window.size, view);
+                    if menu.is_open() {
+                        controls::draw_guide(gl, &mut ui_renderer, window.size, pad);
+                    }
                     if menu.is_open() && input.mouse_pointer_visible {
                         ui_renderer.cursor(gl, input.mouse_pos);
                     }

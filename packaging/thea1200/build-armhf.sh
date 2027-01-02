@@ -193,12 +193,22 @@ Manual launch from the standalone Pandory Linux terminal:
   sh run.sh --offline                   Explore synthetic terrain without starting a server
   sh bench.sh                           Check and time terrain radii 2, 3 and 5
 
-Controls (keyboard + mouse, or USB gamepad):
+Controls (keyboard + mouse, or USB gamepad with two sticks):
   WASD / Left Stick         Move        Space / A (double-tap)  Jump / Fly
   Mouse / Right Stick       Look        Left Click / RT         Break / Attack
   Right Click / LT          Place/Use   1-9 / Wheel / LB-RB     Hotbar slot
   E / Select / Y            Inventory   Esc / Start             Game Menu (see below)
-  Q                         Drop item   F3                      FPS / coordinates overlay
+  Shift / B                 Sneak       Ctrl / press the stick  Sprint
+  Q / D-Pad Down            Drop item   F3                      FPS / coordinates overlay
+
+Controls with THEGAMEPAD, which the Game Menu also shows:
+  Up / Down                 Move        Left / Right            Turn
+  Y / A                     Look up / down                      B (double-tap)    Jump / Fly
+  R                         Break / Attack                      L                 Place/Use
+  X                         Sneak       Up (double-tap)         Sprint
+  Home                      Inventory   Menu                    Game Menu (see below)
+  Home + Left / Right       Hotbar slot                         Home + Down       Drop item
+  Other gamepads without a second stick have Select for Home and Start for Menu.
 
 In the inventory, and in chests, furnaces and other blocks opened with Place/Use:
   Left Click / A            Take or put down a stack            Right Click / X   Half or one

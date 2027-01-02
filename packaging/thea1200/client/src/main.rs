@@ -8,6 +8,7 @@
 mod audio;
 mod cli;
 mod console;
+mod controls;
 mod gles;
 mod hud;
 mod input;

@@ -110,7 +110,7 @@ pub fn draw_hud(
     hud: &HudAssets,
     items: &PlayerItems,
     viewport: [i32; 2],
-    menu_open: bool,
+    hint: Option<&str>,
     underwater: bool,
     debug: Option<&DebugOverlayInfo<'_>>,
 ) {
@@ -119,7 +119,7 @@ pub fn draw_hud(
     let gui_scale = ((h / 240.0).floor()).clamp(2.0, 4.0);
 
     // 1. Crosshair (inverted blend, hidden when a menu overlay is active).
-    if !menu_open {
+    if hint.is_some() {
         let cx = (w * 0.5).round();
         let cy = (h * 0.5).round();
         if let Some(tex) = hud.sprite(HudTextureRole::Crosshair) {
@@ -437,8 +437,7 @@ pub fn draw_hud(
     }
 
     // 6. Controls hint (top-right, subtle) and optional F3 debug bar (top-left).
-    if !menu_open {
-        let hint = "E: INVENTORY  ESC: MENU  F3: INFO";
+    if let Some(hint) = hint {
         let hw = ui.measure_text(hint, 1.5);
         ui.rect(
             gl,

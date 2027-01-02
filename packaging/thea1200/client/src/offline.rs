@@ -222,7 +222,7 @@ pub fn run_offline(
     render_distance: u8,
     mode: RunMode,
 ) -> Result<()> {
-    let mut input = InputHost::default();
+    let mut input = InputHost::with_gamepads(window.gamepads());
     let mut events = Vec::new();
     let mut checked_frames = 0;
     let interactive = mode == RunMode::Interactive;

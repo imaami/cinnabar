@@ -1,9 +1,12 @@
 //! Translates SDL2 keyboard, mouse and controller events into Cinnabar's `semantic-input` router.
 
+mod gamepad;
+
 use crate::sdl::SdlEvent;
+use gamepad::Gamepad;
 use semantic_input::{
-    Action, ActionSnapshot, ButtonEdges, ControllerFrame, DeviceFrame, InputContext, InputMode,
-    KEYBOARD_USAGES, KeyboardKey, KeyboardMouseFrame, ModifierChord, SemanticInputRouter,
+    Action, ActionSnapshot, ButtonEdges, DeviceFrame, InputContext, InputMode, KEYBOARD_USAGES,
+    KeyboardKey, KeyboardMouseFrame, ModifierChord, SemanticInputRouter,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -132,12 +135,12 @@ impl ScreenInput {
     }
 }
 
-/// Controller buttons, as [`map_sdl_controller_button`] numbers them.
+/// Controller buttons, by the numbers the router knows them by.
 pub mod pad {
     pub const A: u8 = 0;
     pub const B: u8 = 1;
-    pub const X: u8 = 2;
-    pub const Y: u8 = 3;
+    pub const Y: u8 = 2;
+    pub const X: u8 = 3;
     pub const LEFT_SHOULDER: u8 = 4;
     pub const RIGHT_SHOULDER: u8 = 5;
     pub const BACK: u8 = 6;
@@ -152,15 +155,6 @@ pub mod pad {
 const MOUSE_DEGREES_PER_PIXEL: f32 = 0.15;
 /// Controller right-stick look speed in degrees per second at full deflection.
 const GAMEPAD_LOOK_DEGREES_PER_SECOND: f32 = 160.0;
-
-#[derive(Default)]
-struct ControllerState {
-    axes: [f32; 8],
-    buttons: BTreeSet<u8>,
-    pressed: Vec<u8>,
-    released: Vec<u8>,
-    activity: u64,
-}
 
 /// Bridges SDL2 raw device state into Cinnabar's device-independent `SemanticInputRouter`.
 pub struct InputHost {
@@ -186,8 +180,10 @@ pub struct InputHost {
     receives_text: bool,
     km_activity: u64,
     activity_counter: u64,
-    controllers: BTreeMap<i32, ControllerState>,
+    gamepads: BTreeMap<i32, Gamepad>,
     disconnected: Vec<u32>,
+    /// What had the input of the last frame.
+    focus: InputFocus,
     focus_lost: bool,
     pub quit_requested: bool,
     pub toggle_capture_requested: bool,
@@ -220,8 +216,9 @@ impl Default for InputHost {
             // while any subsequent controller event receives stamp >= 2 and wins mode selection.
             km_activity: 1,
             activity_counter: 1,
-            controllers: BTreeMap::new(),
+            gamepads: BTreeMap::new(),
             disconnected: Vec::new(),
+            focus: InputFocus::Game,
             focus_lost: false,
             quit_requested: false,
             toggle_capture_requested: false,
@@ -254,6 +251,9 @@ impl InputHost {
     ) {
         let menu_open = focus == InputFocus::Menu;
         let playing = focus == InputFocus::Game;
+        if std::mem::replace(&mut self.focus, focus) != focus {
+            self.rest_gamepads();
+        }
         if matches!(focus, InputFocus::Screen { .. }) {
             self.screen.next_frame();
         } else {
@@ -417,15 +417,11 @@ impl InputHost {
                         self.menu_events.push(MenuEvent::Down);
                     }
                 }
-                SdlEvent::ControllerAdded { instance_id } => {
-                    let activity = self.next_activity();
-                    let state = self.controllers.entry(instance_id).or_default();
-                    if state.activity == 0 {
-                        state.activity = activity;
-                    }
+                SdlEvent::ControllerAdded { instance_id, model } => {
+                    self.connect_gamepad(instance_id, model);
                 }
                 SdlEvent::ControllerRemoved { instance_id } => {
-                    self.controllers.remove(&instance_id);
+                    self.gamepads.remove(&instance_id);
                     self.screen.pad.clear();
                     if let Ok(id) = u32::try_from(instance_id) {
                         self.disconnected.push(id);
@@ -435,59 +431,12 @@ impl InputHost {
                     instance_id,
                     axis,
                     value,
-                } => {
-                    if let Some((slot, sign)) = map_sdl_controller_axis(axis) {
-                        let activity = self.next_activity();
-                        let state = self.controllers.entry(instance_id).or_default();
-                        state.axes[slot] = (value * sign).clamp(-1.0, 1.0);
-                        state.activity = activity;
-                    }
-                }
+                } => self.gamepad_axis(instance_id, axis, value),
                 SdlEvent::ControllerButton {
                     instance_id,
                     button,
                     pressed,
-                } => {
-                    if let InputFocus::Screen { .. } = focus {
-                        if let Some(mapped) = map_sdl_controller_button(button) {
-                            if pressed && matches!(mapped, pad::B | pad::START | pad::BACK) {
-                                self.toggle_inventory_requested = true;
-                            }
-                            self.screen.pad.entry(mapped).or_default().set(pressed);
-                        }
-                    } else if pressed {
-                        self.mouse_pointer_visible = false;
-                        if live_menus && button == 6 {
-                            // Start (SDL 6) opens Pause in live sessions.
-                            self.toggle_pause_requested = true;
-                        } else if live_menus && (button == 4 || (playing && button == 3)) {
-                            // Back/Select (SDL 4) or Y (SDL 3) opens the inventory.
-                            self.toggle_inventory_requested = true;
-                        } else if menu_open {
-                            match button {
-                                0 | 6 => self.menu_events.push(MenuEvent::Confirm), // A / Start
-                                1 => self.menu_events.push(MenuEvent::Back),        // B
-                                11 => self.menu_events.push(MenuEvent::Up),
-                                12 => self.menu_events.push(MenuEvent::Down),
-                                13 => self.menu_events.push(MenuEvent::Left),
-                                14 => self.menu_events.push(MenuEvent::Right),
-                                _ => {}
-                            }
-                        }
-                    }
-                    if let Some(mapped) = map_sdl_controller_button(button) {
-                        let activity = self.next_activity();
-                        let state = self.controllers.entry(instance_id).or_default();
-                        state.activity = activity;
-                        if pressed {
-                            if playing && state.buttons.insert(mapped) {
-                                state.pressed.push(mapped);
-                            }
-                        } else if state.buttons.remove(&mapped) {
-                            state.released.push(mapped);
-                        }
-                    }
-                }
+                } => self.gamepad_button(instance_id, button, pressed, live_menus),
             }
         }
         if !playing {
@@ -521,18 +470,6 @@ impl InputHost {
         }
     }
 
-    /// The furthest pushed left and right sticks of the connected controllers, up positive.
-    pub fn sticks(&self) -> [[f32; 2]; 2] {
-        let length = |stick: [f32; 2]| stick[0].hypot(stick[1]);
-        [0, 2].map(|axis| {
-            self.controllers
-                .values()
-                .map(|state| [state.axes[axis], state.axes[axis + 1]])
-                .max_by(|a, b| length(*a).total_cmp(&length(*b)))
-                .unwrap_or_default()
-        })
-    }
-
     /// Produces the finalized semantic action snapshot and `[delta_yaw, delta_pitch]` in degrees.
     pub fn sample(&mut self, dt_seconds: f32) -> (ActionSnapshot, [f32; 2]) {
         let mouse_motion = std::mem::take(&mut self.mouse_motion);
@@ -555,20 +492,11 @@ impl InputHost {
                 modifiers: self.modifiers(),
             }),
             controllers: self
-                .controllers
+                .gamepads
                 .iter_mut()
-                .filter_map(|(&id, state)| {
+                .filter_map(|(&id, gamepad)| {
                     let device_id = u32::try_from(id).ok()?;
-                    Some(ControllerFrame {
-                        device_id,
-                        activity_sequence: state.activity,
-                        axes: state.axes,
-                        buttons: state.buttons.iter().copied().collect(),
-                        button_edges: ButtonEdges {
-                            pressed: std::mem::take(&mut state.pressed),
-                            released: std::mem::take(&mut state.released),
-                        },
-                    })
+                    Some(gamepad.frame(device_id, dt_seconds))
                 })
                 .collect(),
             touches: Vec::new(),
@@ -652,44 +580,10 @@ pub fn map_sdl_mouse_button(button: u8) -> Option<u8> {
     }
 }
 
-/// Maps SDL2 GameController axes to Cinnabar's portable controller axes (`+Y` up/forward).
-pub fn map_sdl_controller_axis(axis: u8) -> Option<(usize, f32)> {
-    match axis {
-        0 => Some((0, 1.0)),  // Left X
-        1 => Some((1, -1.0)), // Left Y (+forward)
-        2 => Some((2, 1.0)),  // Right X
-        3 => Some((3, -1.0)), // Right Y (+up)
-        4 => Some((4, 1.0)),  // Left trigger
-        5 => Some((5, 1.0)),  // Right trigger
-        _ => None,
-    }
-}
-
-/// Maps SDL2 `SDL_GameControllerButton` enum values to Cinnabar's controller button indices.
-pub fn map_sdl_controller_button(button: u8) -> Option<u8> {
-    match button {
-        0 => Some(0),   // A
-        1 => Some(1),   // B
-        2 => Some(2),   // X
-        3 => Some(3),   // Y
-        4 => Some(6),   // Back
-        6 => Some(7),   // Start
-        7 => Some(8),   // Left stick
-        8 => Some(9),   // Right stick
-        9 => Some(4),   // Left shoulder
-        10 => Some(5),  // Right shoulder
-        11 => Some(11), // D-pad up
-        12 => Some(12), // D-pad down
-        13 => Some(13), // D-pad left
-        14 => Some(14), // D-pad right
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sdl::TypedText;
+    use crate::sdl::{PadModel, TypedText};
 
     #[test]
     fn wasd_and_mouse_motion_route_through_semantic_input() {
@@ -727,7 +621,10 @@ mod tests {
         let mut host = InputHost::default();
         host.ingest(
             &[
-                SdlEvent::ControllerAdded { instance_id: 0 },
+                SdlEvent::ControllerAdded {
+                    instance_id: 0,
+                    model: PadModel::default(),
+                },
                 SdlEvent::ControllerAxis {
                     instance_id: 0,
                     axis: 1, // SDL Left Y: -1 is push forward
@@ -750,7 +647,8 @@ mod tests {
     fn merged_sticks_turn_once_and_yield_to_mouse_motion() {
         let mut host = InputHost::default();
         for instance_id in [1, 2] {
-            host.ingest(&[SdlEvent::ControllerAdded { instance_id }], true);
+            let model = PadModel::default();
+            host.ingest(&[SdlEvent::ControllerAdded { instance_id, model }], true);
         }
         let _ = host.sample(0.02);
         for instance_id in [1, 2] {
@@ -897,7 +795,10 @@ mod tests {
                     pressed: false,
                     repeat: false,
                 },
-                SdlEvent::ControllerAdded { instance_id: 2 },
+                SdlEvent::ControllerAdded {
+                    instance_id: 2,
+                    model: PadModel::default(),
+                },
             ],
             true,
         );

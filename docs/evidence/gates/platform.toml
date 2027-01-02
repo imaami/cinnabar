@@ -89,6 +89,13 @@ summary = "cinnabar-thea1200 plays no music, records, moods of caves, sounds of 
 closes_when = "cinnabar-thea1200 plays everything that the desktop client plays."
 
 [[gap]]
+id = "platform-thea1200-gamepads"
+kind = "unverified"
+paths = ["packaging/thea1200/client/src/input/gamepad.rs", "packaging/thea1200/client/src/sdl/pads.rs"]
+summary = "cinnabar-thea1200 has played with no physical gamepad yet, its controls for gamepads without a second stick have no retail counterpart, and it lacks the off-hand swap, perspectives, emotes and chat that Bedrock has on X and the direction pad."
+closes_when = "THEGAMEPAD and a gamepad with two sticks play a session on a physical THEA1200, and X and the direction pad do what they do in Bedrock."
+
+[[gap]]
 id = "platform-thea1200-memory"
 kind = "unverified"
 paths = ["packaging/thea1200/client/src/memory.rs", "packaging/thea1200/client/src/session/frame_log.rs", "tools/localserver/thrifty_db.go"]

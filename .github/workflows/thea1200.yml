@@ -101,7 +101,9 @@ jobs:
           printf '#!/bin/sh\nexec qemu-arm "%s" "$@"\n' \
             "$PWD/.local/dist/thea1200-armhf/bedrock-core" > "$THEA1200_TEST_CORE"
           chmod +x "$THEA1200_TEST_CORE"
-          cargo test --locked -p cinnabar-thea1200 packaged_core_starts_and_stops
+          # Both need what was installed above.
+          cargo test --locked -p cinnabar-thea1200 -- \
+            packaged_core_starts_and_stops gamepads_sdl_does_not_know_play_too
 
       - name: Summarize build artifacts
         run: |
