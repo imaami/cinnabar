@@ -15,7 +15,10 @@ pub use server_defined_blocks::{
     ServerDefinedBlock, server_defined_blocks, server_defined_blocks_for_registry,
 };
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    borrow::Cow,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use crate::{
     Animation, BlockFace, BlockFlags, BlockVisual, CompiledBiomeAssets, ContributorRole,
@@ -148,7 +151,7 @@ pub struct RuntimeAssets {
     materials: Box<[Material]>,
     model_templates: Box<[ModelTemplate]>,
     model_random_offsets: Box<[(u32, block_transform::random_offset::RandomOffsetComponent)]>,
-    model_quads: Box<[ModelQuad]>,
+    model_quads: Cow<'static, [ModelQuad]>,
     animations: Box<[Animation]>,
     animation_frames: Box<[TextureRef]>,
     texture_pages: Box<[TexturePage]>,
@@ -203,7 +206,7 @@ impl RuntimeAssets {
             .into_boxed_slice(),
             model_templates: Box::new([]),
             model_random_offsets: Box::new([]),
-            model_quads: Box::new([]),
+            model_quads: Cow::Borrowed(&[]),
             animations: Box::new([]),
             animation_frames: Box::new([]),
             texture_pages: vec![TexturePage::new(TextureArray {
@@ -542,7 +545,7 @@ impl RuntimeAssets {
             .then_some(template)
     }
     #[must_use]
-    pub const fn model_quads(&self) -> &[ModelQuad] {
+    pub fn model_quads(&self) -> &[ModelQuad] {
         &self.model_quads
     }
     #[must_use]

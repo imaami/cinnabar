@@ -211,6 +211,17 @@ fn world_carrier_exact_bytes() {
     assert_eq!(runtime.model_quads(), fixture.model_quads.as_ref());
     assert_eq!(runtime.animations(), fixture.animations.as_ref());
     assert_eq!(runtime.provenance(), &FIXTURE_PROVENANCE);
+
+    // Bytes that stay readable keep the quads, unless these start at an odd address.
+    for lead in [0, 1] {
+        let bytes: &'static [u8] = [&vec![0; lead], &*bytes].concat().leak();
+        let blob = &bytes[lead..];
+        let runtime = assets::RuntimeAssets::decode_static(blob).expect("decode bytes that stay");
+        let quads = runtime.model_quads();
+        assert_eq!(quads, fixture.model_quads.as_ref());
+        let in_place = blob.as_ptr_range().contains(&quads.as_ptr().cast());
+        assert_eq!(in_place, lead == 0);
+    }
 }
 
 #[test]

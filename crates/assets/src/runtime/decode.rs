@@ -28,7 +28,7 @@ use crate::{
     model::model_quad_flags_are_valid,
     provenance::BlobProvenance,
 };
-use std::sync::atomic::AtomicU64;
+use std::{borrow::Cow, sync::atomic::AtomicU64};
 use topology::runtime_connected_bases;
 
 impl RuntimeAssets {
@@ -38,8 +38,21 @@ impl RuntimeAssets {
         Self::decode_sealed(bytes).map(|(assets, _)| assets)
     }
 
+    /// [`Self::decode`] for bytes that stay readable for good, such as a mapped file. The largest
+    /// table, the model quads, is then read from there instead of taking memory of its own.
+    pub fn decode_static(bytes: &'static [u8]) -> Result<Self, AssetError> {
+        Self::decode_tables(bytes, quads_in_place).map(|(assets, _)| assets)
+    }
+
     /// [`Self::decode`], also returning the SHA-256 of the whole carrier from its envelope check.
     pub fn decode_sealed(bytes: &[u8]) -> Result<(Self, [u8; 32]), AssetError> {
+        Self::decode_tables(bytes, |quads| decode_quads(quads).into())
+    }
+
+    fn decode_tables<'a>(
+        bytes: &'a [u8],
+        model_quads: impl FnOnce(&'a [u8]) -> Cow<'static, [ModelQuad]>,
+    ) -> Result<(Self, [u8; 32]), AssetError> {
         let header = Header::decode(bytes)?;
         let provenance = decode_provenance(bytes)?;
         header.validate_layout(bytes)?;
@@ -65,7 +78,7 @@ impl RuntimeAssets {
             model_templates: decode_templates(sections[3]),
             model_random_offsets: Box::new([]),
             cull_groups: Box::new([]),
-            model_quads: decode_quads(sections[4]),
+            model_quads: model_quads(sections[4]),
             animations: decode_animations(sections[5]),
             animation_frames: decode_frames(sections[6])?,
             texture_pages: decode_pages(sections[8], &page_meta)?,
@@ -765,7 +778,14 @@ fn decode_templates(bytes: &[u8]) -> Box<[ModelTemplate]> {
         .collect::<Vec<_>>()
         .into_boxed_slice()
 }
-fn decode_quads(bytes: &[u8]) -> Box<[ModelQuad]> {
+/// The carrier stores quads the way little-endian machines keep them in memory.
+fn quads_in_place(bytes: &'static [u8]) -> Cow<'static, [ModelQuad]> {
+    match bytemuck::try_cast_slice(bytes) {
+        Ok(quads) if cfg!(target_endian = "little") => Cow::Borrowed(quads),
+        _ => decode_quads(bytes).into(),
+    }
+}
+fn decode_quads(bytes: &[u8]) -> Vec<ModelQuad> {
     bytes
         .as_chunks::<QUAD_BYTES>()
         .0
@@ -786,8 +806,7 @@ fn decode_quads(bytes: &[u8]) -> Box<[ModelQuad]> {
                 flags: u32_at(r, 44),
             }
         })
-        .collect::<Vec<_>>()
-        .into_boxed_slice()
+        .collect()
 }
 fn decode_animations(bytes: &[u8]) -> Box<[Animation]> {
     bytes

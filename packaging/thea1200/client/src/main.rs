@@ -290,8 +290,8 @@ fn load_world_assets(args: &ClientArgs) -> Result<(Arc<RuntimeAssets>, Option<Pa
 }
 
 fn decode_world_carrier(path: &Path) -> Result<RuntimeAssets> {
-    let bytes = std::fs::read(path)
+    let bytes = memory::file(path)
         .with_context(|| format!("read world assets carrier {}", path.display()))?;
-    RuntimeAssets::decode(&bytes)
+    RuntimeAssets::decode_static(bytes)
         .map_err(|e| anyhow::anyhow!("decode world assets {}: {e}", path.display()))
 }

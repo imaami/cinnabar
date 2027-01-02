@@ -625,7 +625,7 @@ impl RuntimeAssets {
             materials: materials.into_boxed_slice(),
             model_templates: model_templates.into_boxed_slice(),
             model_random_offsets: model_random_offsets.into_boxed_slice(),
-            model_quads: model_quads.into_boxed_slice(),
+            model_quads: model_quads.into(),
             animations: animations.into_boxed_slice(),
             animation_frames: animation_frames.into_boxed_slice(),
             texture_pages: texture_pages.into_boxed_slice(),

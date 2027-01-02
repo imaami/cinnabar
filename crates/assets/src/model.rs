@@ -516,7 +516,17 @@ pub const MODEL_UV_SCALE: u16 = 4096;
 
 /// Fixed-point template quad. Position coordinates use 1/256 block units.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    PartialEq,
+    serde::Serialize,
+    serde::Deserialize,
+    bytemuck::Pod,
+    bytemuck::Zeroable,
+)]
 pub struct ModelQuad {
     pub positions: [[i16; 3]; 4],
     /// Per-vertex UV coordinates in 1/4096 texture-tile units. Values above

@@ -41,6 +41,7 @@ protocol-ids = { path = "../protocol-ids" }
 render-api = { path = "../render-api" }
 block-transform = { path = "../block-transform" }
 bitflags = { version = "2", features = ["serde"] }
+bytemuck = { version = "1", features = ["derive"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 glam.workspace = true
 png = "0.18"

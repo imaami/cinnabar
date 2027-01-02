@@ -1,5 +1,9 @@
 //! The memory of the machine, of which the console has 471 MiB and no swap.
 
+use std::fs::File;
+use std::io;
+use std::path::Path;
+
 const MACHINE: &str = "/proc/meminfo";
 const PROGRAM: &str = "/proc/self/status";
 
@@ -36,6 +40,15 @@ pub fn is_scarce() -> bool {
 pub fn summary() -> String {
     let files = [MACHINE, PROGRAM].map(|path| std::fs::read_to_string(path).unwrap_or_default());
     summary_of(&files)
+}
+
+/// A file's contents for the rest of the game. They stay on disk: the system reads what is needed
+/// and may forget it again, which it cannot do with a copy in this program's memory.
+pub fn file(path: &Path) -> io::Result<&'static [u8]> {
+    let file = File::open(path)?;
+    // SAFETY: nothing writes to the game's files while it runs.
+    let contents = unsafe { memmap2::Mmap::map(&file)? };
+    Ok(Box::leak(Box::new(contents)))
 }
 
 /// Gives memory back to the system that was freed but kept for later.
@@ -81,6 +94,23 @@ mod tests {
             "MemTotal=482304 kB MemFree=61220 kB Buffers=1024 kB Cached=152000 kB \
              AnonPages=201000 kB Shmem=812 kB VmHWM=180000 kB VmRSS=170000 kB"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_stays_on_disk_while_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("world");
+        std::fs::write(&path, b"blocks").unwrap();
+        let contents = file(&path).unwrap();
+        assert_eq!(contents, b"blocks");
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let mapped = maps.lines().any(|line| {
+            let (start, _) = line.split_once('-').unwrap();
+            usize::from_str_radix(start, 16) == Ok(contents.as_ptr().addr())
+                && line.ends_with(path.to_str().unwrap())
+        });
+        assert!(mapped, "it takes memory of its own");
     }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]

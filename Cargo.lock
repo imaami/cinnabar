@@ -486,6 +486,7 @@ version = "0.4.6"
 dependencies = [
  "bitflags 2.13.0",
  "block-transform",
+ "bytemuck",
  "flate2",
  "fontdue",
  "glam 0.34.4",
@@ -2552,6 +2553,7 @@ dependencies = [
  "launcher",
  "libc",
  "libloading",
+ "memmap2",
  "meshing",
  "oreui",
  "pack-json",
