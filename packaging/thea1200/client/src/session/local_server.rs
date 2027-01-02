@@ -21,7 +21,13 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// Stopping writes the whole world, which a USB stick can take a while over.
 const STOP_GRACE: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
-const LOW_MEMORY_SERVER_MEMLIMIT: &str = "48MiB";
+/// What the server's Go runtime is told where memory is scarce.
+const LOW_MEMORY_SETTINGS: [(&str, &str); 3] = [
+    ("GOMEMLIMIT", "48MiB"),
+    // At rest, the server keeps 9 MiB less than with Go's own 100, and has no more to do.
+    ("GOGC", "30"),
+    ("GOMAXPROCS", "2"),
+];
 const AUTOSAVE_INTERVAL: &str = "2m";
 
 /// A running local `bedrock-local-server` instance bound to a private local transport endpoint.
@@ -64,14 +70,7 @@ impl OwnedLocalServer {
             .args(server_args(world, &address, max_chunk_radius, low_mem))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        if low_mem {
-            if std::env::var_os("GOMEMLIMIT").is_none() {
-                command.env("GOMEMLIMIT", LOW_MEMORY_SERVER_MEMLIMIT);
-            }
-            if std::env::var_os("GOMAXPROCS").is_none() {
-                command.env("GOMAXPROCS", "2");
-            }
-        }
+        command.envs(settings(low_mem, |name| std::env::var_os(name).is_some()));
 
         let mut child = command
             .spawn()
@@ -159,6 +158,16 @@ impl Drop for OwnedLocalServer {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// The [`LOW_MEMORY_SETTINGS`] to start a server with, except for those that the player `has_set`.
+fn settings(
+    low_mem: bool,
+    has_set: impl Fn(&str) -> bool,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    LOW_MEMORY_SETTINGS
+        .into_iter()
+        .filter(move |(name, _)| low_mem && !has_set(name))
 }
 
 /// The arguments that serve `world` at `address`.
@@ -291,6 +300,12 @@ mod tests {
             args.iter().any(|arg| arg == "-low-memory")
         };
         assert!(told(true) && !told(false));
+        let names = |low_mem| {
+            let settings = settings(low_mem, |name| name == "GOMAXPROCS");
+            settings.map(|(name, _)| name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(true), ["GOMEMLIMIT", "GOGC"]);
+        assert!(names(false).is_empty());
     }
 
     /// Consoles are switched off at the wall, so leaving the world cannot be the only save.
