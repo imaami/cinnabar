@@ -413,7 +413,7 @@ impl Sweep {
             ms(&self.swap_times, 50),
             ms(&self.swap_times, 95),
             self.spans,
-            crate::gles::memory_summary(),
+            crate::memory::summary(),
         );
         Ok(true)
     }

@@ -21,6 +21,7 @@ mod bookkeeping;
 mod cosmetic_tests;
 #[cfg(test)]
 mod event_tests;
+mod pictures;
 
 use bookkeeping::Bookkeeping;
 
@@ -123,11 +124,6 @@ impl ParticleSystem {
         self.library.len()
     }
 
-    #[must_use]
-    pub fn atlas(&self) -> &ParticleAtlas {
-        &self.atlas
-    }
-
     pub fn set_camera(&mut self, position: [f32; 3]) {
         self.camera = position;
     }
@@ -168,11 +164,6 @@ impl ParticleSystem {
         self.bookkeeping.clear(&mut self.atlas);
         self.sounds.clear();
         self.actor_emitters.clear();
-    }
-
-    /// The atlas's static-region snapshot; see [`ParticleAtlas::base`].
-    pub fn atlas_base(&mut self) -> std::sync::Arc<[u8]> {
-        self.atlas.base()
     }
 
     /// Borrows render expression state in creation order; callers must preserve emitter

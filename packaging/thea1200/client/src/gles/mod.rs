@@ -106,45 +106,6 @@ pub fn probe_gpu(gl: &glow::Context) -> Result<GpuInfo, String> {
     }
 }
 
-/// Reads total Linux physical memory in bytes from `/proc/meminfo`, or 0 if unavailable.
-pub fn total_memory_bytes() -> u64 {
-    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
-        return 0;
-    };
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("MemTotal:") {
-            let kib = rest
-                .split_whitespace()
-                .next()
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(0);
-            return kib.saturating_mul(1024);
-        }
-    }
-    0
-}
-
-/// Formats selected Linux RAM and process RSS counters as one diagnostic line.
-pub fn memory_summary() -> String {
-    let mut parts = Vec::new();
-    for path in ["/proc/meminfo", "/proc/self/status"] {
-        let Ok(data) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        for line in data.lines() {
-            if let Some((key, value)) = line.split_once(':')
-                && matches!(
-                    key,
-                    "MemTotal" | "MemAvailable" | "MemFree" | "VmHWM" | "VmRSS"
-                )
-            {
-                parts.push(format!("{key}={}", value.trim()));
-            }
-        }
-    }
-    parts.join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

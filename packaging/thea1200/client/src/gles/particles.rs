@@ -180,10 +180,11 @@ const int SOLID = {};
         self.solid = 0..solid;
         self.blended = solid..solid + blended;
         self.shining = solid + blended..solid + blended + shining;
+        // The pictures go to the GPU as the world starts, or the first particle would take longer.
+        self.follow_atlas(gl, system)?;
         if self.shining.end == 0 {
             return Ok(());
         }
-        self.follow_atlas(gl, system)?;
         self.current = (self.current + 1) % self.buffers.len();
         let size = size_of::<ParticleInstance>();
         // SAFETY: the context is current, and the lists fill the buffer's parts exactly.
@@ -211,7 +212,11 @@ const int SOLID = {};
     ) -> Result<(), String> {
         let atlas = match &mut self.atlas {
             Some(atlas) => atlas,
-            none => none.insert(upload(gl, system.atlas().side(), &system.atlas_base())?),
+            none => none.insert(upload(
+                gl,
+                system.atlas().side(),
+                &system.take_atlas_base(),
+            )?),
         };
         let changes = system.atlas().patch_seq();
         if atlas.changes == changes {

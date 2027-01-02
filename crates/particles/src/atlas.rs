@@ -171,6 +171,13 @@ impl ParticleAtlas {
         Arc::clone(self.base.get_or_insert_with(|| zeroed(side)))
     }
 
+    /// Hands the snapshot over to a renderer that uploads it only once, so that it leaves memory
+    /// afterwards. Every later snapshot is empty.
+    #[must_use]
+    pub fn take_base(&mut self) -> Arc<[u8]> {
+        self.base.take().unwrap_or_else(|| zeroed(self.side))
+    }
+
     /// Bumps whenever a dynamic tile is written.
     #[must_use]
     pub fn patch_seq(&self) -> u64 {
@@ -488,18 +495,25 @@ mod tests {
         }
     }
 
-    /// The packed atlas is retained for the session, so packing keeps a single atlas-sized
-    /// buffer rather than a working copy beside the uploaded snapshot.
-    #[test]
-    fn packing_allocates_one_atlas_buffer() {
+    const PICTURE: &str = "textures/particle/particles";
+
+    /// A carrier of one picture, all bytes of which are 5.
+    fn one_picture() -> RuntimeParticleAssets {
         let texture = assets::ParticleTexture {
-            path: "textures/particle/particles".into(),
+            path: PICTURE.into(),
             width: 16,
             height: 16,
             rgba8: vec![5; 16 * 16 * 4].into(),
         };
         let carrier = assets::encode_particle_catalog([1; 32], &[texture], &[]).unwrap();
-        let assets = RuntimeParticleAssets::decode(&carrier).unwrap();
+        RuntimeParticleAssets::decode(&carrier).unwrap()
+    }
+
+    /// The packed atlas is retained for the session, so packing keeps a single atlas-sized
+    /// buffer rather than a working copy beside the uploaded snapshot.
+    #[test]
+    fn packing_allocates_one_atlas_buffer() {
+        let assets = one_picture();
         let (mut atlas, allocated) = test_alloc::measure(|| ParticleAtlas::from_assets(&assets));
         let atlas_bytes = (atlas.side() * atlas.side() * 4) as usize;
         assert!(
@@ -507,10 +521,21 @@ mod tests {
             "packing allocated {} bytes for a {atlas_bytes}-byte atlas",
             allocated.bytes
         );
-        let placement = atlas.placement("textures/particle/particles").unwrap();
+        let placement = atlas.placement(PICTURE).unwrap();
         let at = ((placement.y * atlas.side() + placement.x) * 4) as usize;
         assert_eq!(&atlas.base()[at..at + 4], &[5; 4]);
         assert_eq!(&atlas.pixels()[at..at + 4], &[5; 4]);
+    }
+
+    #[test]
+    fn a_snapshot_taken_for_its_only_upload_leaves_the_atlas() {
+        let mut atlas = ParticleAtlas::from_assets(&one_picture());
+        let placement = atlas.placement(PICTURE);
+        let mut taken = atlas.take_base();
+        assert!(taken.contains(&5));
+        assert!(Arc::get_mut(&mut taken).is_some(), "the atlas holds it too");
+        assert_eq!(atlas.placement(PICTURE), placement);
+        assert!(!atlas.base().contains(&5));
     }
 
     #[test]

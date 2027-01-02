@@ -1,6 +1,6 @@
 //! Lifecycle management for the sibling `bedrock-core` Go process.
 
-use crate::gles::total_memory_bytes;
+use crate::memory;
 use crate::worlds::write_durably;
 use anyhow::{Context, Result, ensure};
 use std::io::Write;
@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const STOP_GRACE: Duration = Duration::from_secs(2);
-const LOW_MEMORY_THRESHOLD_BYTES: u64 = 1_536 * 1024 * 1024;
 const LOW_MEMORY_GO_MEMLIMIT: &str = "32MiB";
 
 /// Either an owned `bedrock-core` child process or an external socket directory.
@@ -68,11 +67,8 @@ impl OwnedCore {
             command.arg("-device-file").arg(&lent_profile);
         }
         // Keep the Go runtime GC well below the console's 471 MiB zero-swap RAM limit.
-        if std::env::var_os("GOMEMLIMIT").is_none() {
-            let mem = total_memory_bytes();
-            if mem > 0 && mem < LOW_MEMORY_THRESHOLD_BYTES {
-                command.env("GOMEMLIMIT", LOW_MEMORY_GO_MEMLIMIT);
-            }
+        if std::env::var_os("GOMEMLIMIT").is_none() && memory::is_scarce() {
+            command.env("GOMEMLIMIT", LOW_MEMORY_GO_MEMLIMIT);
         }
 
         let child = command

@@ -1,6 +1,7 @@
 //! The artwork that loads while the world starts.
 
 use crate::loader::Loader;
+use crate::memory;
 use crate::screens::Screens;
 use crate::session::block_entities::BlockEntities;
 use crate::session::objects::ObjectArtwork;
@@ -65,6 +66,7 @@ pub fn load(
             Ok(loaded) => drop(to_screens.send(Box::new(loaded))),
             Err(error) => eprintln!("no inventory screens: {error:#}"),
         }
+        memory::release_unused();
     });
     Artwork {
         block_entities,

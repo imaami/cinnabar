@@ -140,6 +140,9 @@ Day* in `worlds/<world>/cinnabar-world.txt`; the brightness holds for all of the
 Worlds are saved every two minutes, whenever the Game Menu opens and on quitting. Open the menu
 before switching the console off at the wall, or up to two minutes of play are lost.
 
+`cinnabar.log` beside `run.sh` has the messages of the last start. Its lines with `MemTotal=` tell how
+much of the console's memory was in use as the game started and as a world closed.
+
 `worlds/cinnabar-device.json` tells the worlds who the player is. Keep it with them when copying
 them to another drive: without it every world greets a new player, at the spawn point with an empty
 inventory.

@@ -4,7 +4,7 @@
 //! working even when `lo`/`127.0.0.1` is down on offline consoles) or loopback `127.0.0.1`
 //! (on non-Unix hosts), with zero Wi-Fi or external server required.
 
-use crate::gles::total_memory_bytes;
+use crate::memory;
 use crate::worlds::WorldEntry;
 use anyhow::{Context, Result, bail, ensure};
 use std::ffi::OsString;
@@ -21,7 +21,6 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// Stopping writes the whole world, which a USB stick can take a while over.
 const STOP_GRACE: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
-const LOW_MEMORY_THRESHOLD_BYTES: u64 = 1_536 * 1024 * 1024;
 const LOW_MEMORY_SERVER_MEMLIMIT: &str = "48MiB";
 const AUTOSAVE_INTERVAL: &str = "2m";
 
@@ -59,10 +58,7 @@ impl OwnedLocalServer {
             let port = pick_loopback_port()?;
             format!("127.0.0.1:{port}")
         };
-        let low_mem = {
-            let mem = total_memory_bytes();
-            mem > 0 && mem < LOW_MEMORY_THRESHOLD_BYTES
-        };
+        let low_mem = memory::is_scarce();
         let mut command = Command::new(&executable);
         command
             .args(server_args(world, &address, max_chunk_radius, low_mem))

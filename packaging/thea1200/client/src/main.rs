@@ -13,6 +13,7 @@ mod hud;
 mod input;
 mod launcher;
 mod loader;
+mod memory;
 mod menu;
 mod mesh_expand;
 mod model;
@@ -42,8 +43,6 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use world_renderer::{DESKTOP_VBO_BUDGET_BYTES, LOW_MEMORY_VBO_BUDGET_BYTES, WorldRenderer};
 
-const LOW_MEMORY_HOST_BYTES: u64 = 1_536 * 1024 * 1024;
-
 fn main() -> ExitCode {
     match ClientArgs::parse_env() {
         Ok(ParseOutcome::Help) => {
@@ -69,7 +68,7 @@ fn run(args: ClientArgs) -> Result<()> {
         "cinnabar-thea1200 | arch={} | render_distance={} | {}",
         std::env::consts::ARCH,
         args.render_distance,
-        gles::memory_summary()
+        memory::summary()
     );
 
     let (runtime_assets, assets_dir) = load_world_assets(&args)?;
@@ -117,8 +116,7 @@ fn run(args: ClientArgs) -> Result<()> {
         textures.uploaded_bytes / 1024
     );
 
-    let total_ram = gles::total_memory_bytes();
-    let vbo_budget = if total_ram > 0 && total_ram < LOW_MEMORY_HOST_BYTES {
+    let vbo_budget = if memory::is_scarce() {
         LOW_MEMORY_VBO_BUDGET_BYTES
     } else {
         DESKTOP_VBO_BUDGET_BYTES
@@ -138,7 +136,7 @@ fn run(args: ClientArgs) -> Result<()> {
                 quads,
                 renderer.total_vbo_bytes(),
                 elapsed.as_secs_f64() * 1000.0,
-                gles::memory_summary()
+                memory::summary()
             );
             offline::run_offline(
                 &mut window,

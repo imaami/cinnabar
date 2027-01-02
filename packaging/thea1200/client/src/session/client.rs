@@ -2,14 +2,15 @@
 
 use crate::audio::SoundMixer;
 use crate::cli::{LocalGameMode, LocalWorldOptions};
+use crate::gles::WorldView;
 use crate::gles::screens::ScreenPainter;
 use crate::gles::sky::{Backdrop, Sky, SkyArtwork};
 use crate::gles::terrain::TerrainPipeline;
 use crate::gles::textures::GpuTerrainTextures;
 use crate::gles::ui::Ui2dRenderer;
-use crate::gles::{self, WorldView};
 use crate::hud::{DebugOverlayInfo, HudAssets, draw_hud, draw_loading_screen};
 use crate::input::{InputFocus, InputHost};
+use crate::memory;
 use crate::menu::{MenuCommand, MenuState, PauseView};
 use crate::options::Options;
 use crate::screens::{self, Devices, Screens};
@@ -188,7 +189,7 @@ pub fn run_live(
             } else {
                 config.server_address.clone()
             },
-            memory_tier: protocol::login_memory_tier(crate::gles::total_memory_bytes()),
+            memory_tier: protocol::login_memory_tier(memory::total_bytes()),
             view_distance_chunks: config.render_distance,
             device_view_distance_chunks: config.render_distance,
             resource_pack_cache_dir: core.pack_cache().map(Path::to_path_buf),
@@ -230,6 +231,7 @@ pub fn run_live(
     let mut events = Vec::new();
     let mut wants_mouse = !config.smoke;
     let mut mouse_captured = false;
+    let mut on_screen = false;
     let started = Instant::now();
     let mut last_frame = started;
     let mut show_debug = false;
@@ -250,6 +252,12 @@ pub fn run_live(
 
             let was_open = menu.is_open();
             let focus = input_focus(&menu, world.as_ref());
+            let was_on_screen =
+                std::mem::replace(&mut on_screen, matches!(focus, InputFocus::Screen { .. }));
+            if was_on_screen && !on_screen {
+                // Lists of items leave a lot behind.
+                memory::release_unused();
+            }
             if mouse_captured != (wants_mouse && focus == InputFocus::Game) {
                 mouse_captured = !mouse_captured;
                 window.set_relative_mouse(mouse_captured);
@@ -773,7 +781,7 @@ pub fn run_live(
     })();
 
     // The server still runs, so this tells how much memory a world leaves.
-    println!("the world closes: {}", gles::memory_summary());
+    println!("the world closes: {}", memory::summary());
     network.shutdown();
     options.store();
     if let Some(local) = config.local.take() {
