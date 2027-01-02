@@ -2,6 +2,9 @@
 
 pub mod block_entities;
 pub mod entities;
+#[cfg(test)]
+#[expect(non_snake_case, reason = "OpenGL's own names")]
+pub mod fake;
 pub mod objects;
 pub mod particles;
 pub mod ring;

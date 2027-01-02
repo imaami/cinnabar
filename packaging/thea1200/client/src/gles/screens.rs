@@ -1,5 +1,6 @@
 //! Draws the screens that the shared UI crates lay out.
 
+use super::ring::IndexedRing;
 use super::ui::link_program;
 use glow::HasContext as _;
 use render_model::{
@@ -7,9 +8,6 @@ use render_model::{
     UiRenderVertex, UiTextureFormat, UiTexturePage,
 };
 use std::mem::offset_of;
-
-/// Buffer sets used in turn, so that an upload never waits for the GPU to finish the last frame.
-const RING_SLOTS: usize = 3;
 
 /// How textures are filtered, and what lies past their edges.
 const PAGE_SAMPLING: [u32; 2] = [glow::NEAREST, glow::CLAMP_TO_EDGE];
@@ -94,12 +92,6 @@ void main() {
 }
 "#;
 
-struct Buffers {
-    layout: glow::VertexArray,
-    vertices: glow::Buffer,
-    indices: glow::Buffer,
-}
-
 /// A page on the GPU and the pixels it holds.
 struct Page {
     identity: [u8; 32],
@@ -113,9 +105,8 @@ pub struct ScreenPainter {
     page_size: Option<glow::UniformLocation>,
     coverage: Option<glow::UniformLocation>,
     seconds: Option<glow::UniformLocation>,
-    ring: Vec<Buffers>,
-    slot: usize,
-    /// The frame whose geometry `slot` holds.
+    triangles: IndexedRing,
+    /// The frame that `triangles` show.
     revision: Option<u64>,
     /// The uploaded pages, at their place in the frame's list.
     pages: Vec<Option<Page>>,
@@ -139,17 +130,13 @@ impl ScreenPainter {
             gl.use_program(Some(program));
             gl.uniform_1_i32(gl.get_uniform_location(program, "u_page").as_ref(), 0);
             gl.uniform_1_i32(gl.get_uniform_location(program, "u_glint").as_ref(), 1);
-            let ring = (0..RING_SLOTS)
-                .map(|_| Buffers::new(gl))
-                .collect::<Result<_, _>>()?;
             Ok(Self {
                 program,
                 viewport: gl.get_uniform_location(program, "u_viewport"),
                 page_size: gl.get_uniform_location(program, "u_page_size"),
                 coverage: gl.get_uniform_location(program, "u_coverage"),
                 seconds: gl.get_uniform_location(program, "u_seconds"),
-                ring,
-                slot: 0,
+                triangles: IndexedRing::new(gl, || describe_vertices(gl))?,
                 revision: None,
                 pages: Vec::new(),
                 glint: None,
@@ -168,8 +155,7 @@ impl ScreenPainter {
     ) -> Result<(), String> {
         self.upload(gl, frame, glint)?;
         let [width, height] = frame.viewport_size;
-        let buffers = &self.ring[self.slot];
-        // SAFETY: the context is current, and the layout, buffers and textures are this painter's.
+        // SAFETY: the context is current, and the triangles and textures are this painter's.
         unsafe {
             gl.disable(glow::DEPTH_TEST);
             gl.depth_mask(false);
@@ -180,7 +166,7 @@ impl ScreenPainter {
             gl.use_program(Some(self.program));
             gl.uniform_2_f32(self.viewport.as_ref(), width as f32, height as f32);
             gl.uniform_1_f32(self.seconds.as_ref(), seconds % 3600.0);
-            gl.bind_vertex_array(Some(buffers.layout));
+            self.triangles.bind(gl);
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(
                 glow::TEXTURE_2D,
@@ -244,24 +230,7 @@ impl ScreenPainter {
         if let Some(source) = glint {
             replace_page(gl, &mut self.glint, source, GLINT_SAMPLING)?;
         }
-        self.slot = (self.slot + 1) % self.ring.len();
-        let buffers = &self.ring[self.slot];
-        // SAFETY: the context is current; the slices outlive the calls that copy them.
-        unsafe {
-            gl.bind_vertex_array(Some(buffers.layout));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffers.vertices));
-            gl.buffer_data_u8_slice(
-                glow::ARRAY_BUFFER,
-                bytemuck::cast_slice(&frame.vertices),
-                glow::DYNAMIC_DRAW,
-            );
-            gl.buffer_data_u8_slice(
-                glow::ELEMENT_ARRAY_BUFFER,
-                bytemuck::cast_slice(&frame.indices),
-                glow::DYNAMIC_DRAW,
-            );
-            gl.bind_vertex_array(None);
-        }
+        self.triangles.write(gl, &frame.vertices, &frame.indices);
         self.revision = Some(frame.revision);
         Ok(())
     }
@@ -273,48 +242,34 @@ impl ScreenPainter {
             for page in pages {
                 gl.delete_texture(page.texture);
             }
-            for buffers in self.ring.drain(..) {
-                gl.delete_vertex_array(buffers.layout);
-                gl.delete_buffer(buffers.vertices);
-                gl.delete_buffer(buffers.indices);
-            }
             gl.delete_program(self.program);
         }
+        self.triangles.destroy(gl);
     }
 }
 
-impl Buffers {
-    fn new(gl: &glow::Context) -> Result<Self, String> {
-        let stride = size_of::<UiRenderVertex>() as i32;
-        let position = offset_of!(UiRenderVertex, position) as i32;
-        let uv = offset_of!(UiRenderVertex, uv) as i32;
-        let color = offset_of!(UiRenderVertex, color) as i32;
-        let style = offset_of!(UiRenderVertex, style_flags) as i32;
-        let overlay = offset_of!(UiRenderVertex, overlay_color) as i32;
-        // SAFETY: the context is current; the attributes describe `UiRenderVertex`.
-        unsafe {
-            let layout = gl.create_vertex_array()?;
-            let vertices = gl.create_buffer()?;
-            let indices = gl.create_buffer()?;
-            gl.bind_vertex_array(Some(layout));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertices));
-            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(indices));
-            for attribute in 0..5 {
-                gl.enable_vertex_attrib_array(attribute);
-            }
-            // The clip-space depth and divisor follow the position directly.
-            gl.vertex_attrib_pointer_f32(0, 4, glow::FLOAT, false, stride, position);
-            gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, stride, uv);
-            gl.vertex_attrib_pointer_f32(2, 4, glow::UNSIGNED_BYTE, true, stride, color);
-            gl.vertex_attrib_pointer_i32(3, 1, glow::UNSIGNED_INT, stride, style);
-            gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, overlay);
-            gl.bind_vertex_array(None);
-            Ok(Self {
-                layout,
-                vertices,
-                indices,
-            })
+/// What the vertices of the bound buffer look like.
+///
+/// # Safety
+/// The context is current, with a layout and a buffer bound.
+unsafe fn describe_vertices(gl: &glow::Context) {
+    let stride = size_of::<UiRenderVertex>() as i32;
+    let position = offset_of!(UiRenderVertex, position) as i32;
+    let uv = offset_of!(UiRenderVertex, uv) as i32;
+    let color = offset_of!(UiRenderVertex, color) as i32;
+    let style = offset_of!(UiRenderVertex, style_flags) as i32;
+    let overlay = offset_of!(UiRenderVertex, overlay_color) as i32;
+    // SAFETY: the caller bound what the attributes of `UiRenderVertex` belong to.
+    unsafe {
+        for attribute in 0..5 {
+            gl.enable_vertex_attrib_array(attribute);
         }
+        // The clip-space depth and divisor follow the position directly.
+        gl.vertex_attrib_pointer_f32(0, 4, glow::FLOAT, false, stride, position);
+        gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, stride, uv);
+        gl.vertex_attrib_pointer_f32(2, 4, glow::UNSIGNED_BYTE, true, stride, color);
+        gl.vertex_attrib_pointer_i32(3, 1, glow::UNSIGNED_INT, stride, style);
+        gl.vertex_attrib_pointer_f32(4, 4, glow::FLOAT, false, stride, overlay);
     }
 }
 

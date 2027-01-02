@@ -1,5 +1,6 @@
 //! OpenGL ES 3.0 sky dome, sun, moon, starfield and drifting Minecraft cloud deck.
 
+use super::ring::{Attribute, VertexRing};
 use anyhow::{Context as _, Result};
 use assets::weather_textures::{WeatherImage, WeatherTextures, decode_weather_textures};
 use assets::{AtmosphereRole, RuntimeAtmosphereAssets, carriers};
@@ -236,9 +237,6 @@ impl Backdrop {
     }
 }
 
-const SKY_RING_SLOTS: usize = 3;
-const INITIAL_SKY_VBO_BYTES: usize = 64 * 1024;
-
 /// GLES 3.0 sky, sun, moon, stars, and drifting cloud renderer.
 pub struct SkyRenderer {
     sky_program: glow::Program,
@@ -254,10 +252,7 @@ pub struct SkyRenderer {
     end_sky_tex: Option<glow::Texture>,
 
     quad_program: glow::Program,
-    quad_vaos: [glow::VertexArray; SKY_RING_SLOTS],
-    quad_vbos: [glow::Buffer; SKY_RING_SLOTS],
-    quad_caps: [usize; SKY_RING_SLOTS],
-    ring_idx: usize,
+    quads: VertexRing,
     u_quad_vp: glow::UniformLocation,
     u_quad_use_tex: glow::UniformLocation,
     u_quad_fog_start: glow::UniformLocation,
@@ -319,32 +314,12 @@ impl SkyRenderer {
                 .get_uniform_location(quad_program, "u_fog_color")
                 .ok_or("missing u_fog_color")?;
 
-            let stride = size_of::<SkyQuadVertex>() as i32;
-            let mut quad_vaos_vec = Vec::with_capacity(SKY_RING_SLOTS);
-            let mut quad_vbos_vec = Vec::with_capacity(SKY_RING_SLOTS);
-            for _ in 0..SKY_RING_SLOTS {
-                let vao = gl.create_vertex_array()?;
-                let vbo = gl.create_buffer()?;
-                gl.bind_vertex_array(Some(vao));
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-                gl.buffer_data_size(
-                    glow::ARRAY_BUFFER,
-                    INITIAL_SKY_VBO_BYTES as i32,
-                    glow::DYNAMIC_DRAW,
-                );
-                gl.enable_vertex_attrib_array(0);
-                gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
-                gl.enable_vertex_attrib_array(1);
-                gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, stride, 12);
-                gl.enable_vertex_attrib_array(2);
-                gl.vertex_attrib_pointer_f32(2, 4, glow::FLOAT, false, stride, 20);
-                quad_vaos_vec.push(vao);
-                quad_vbos_vec.push(vbo);
-            }
-            let quad_vaos: [glow::VertexArray; SKY_RING_SLOTS] =
-                quad_vaos_vec.try_into().expect("fixed ring size");
-            let quad_vbos: [glow::Buffer; SKY_RING_SLOTS] =
-                quad_vbos_vec.try_into().expect("fixed ring size");
+            let attributes = [
+                Attribute::Floats(3),
+                Attribute::Floats(2),
+                Attribute::Floats(4),
+            ];
+            let quads = VertexRing::new(gl, &attributes)?;
 
             let end_sky_tex = end_sky.map(|image| upload_tile(gl, image)).transpose()?;
             let sun_tex = upload_sun_texture(gl, atmosphere)?;
@@ -363,10 +338,7 @@ impl SkyRenderer {
                 u_end,
                 end_sky_tex,
                 quad_program,
-                quad_vaos,
-                quad_vbos,
-                quad_caps: [INITIAL_SKY_VBO_BYTES; SKY_RING_SLOTS],
-                ring_idx: 0,
+                quads,
                 u_quad_vp,
                 u_quad_use_tex,
                 u_quad_fog_start,
@@ -492,18 +464,9 @@ impl SkyRenderer {
                 }
                 let cloud_count = self.scratch.len() as i32 - cloud_first;
 
-                let slot = self.ring_idx;
-                self.ring_idx = (self.ring_idx + 1) % SKY_RING_SLOTS;
-                let bytes: &[u8] = bytemuck::cast_slice(&self.scratch);
+                self.quads.write(gl, &self.scratch);
                 gl.use_program(Some(self.quad_program));
-                gl.bind_vertex_array(Some(self.quad_vaos[slot]));
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.quad_vbos[slot]));
-                if bytes.len() > self.quad_caps[slot] {
-                    let new_cap = bytes.len().next_power_of_two().max(INITIAL_SKY_VBO_BYTES);
-                    gl.buffer_data_size(glow::ARRAY_BUFFER, new_cap as i32, glow::DYNAMIC_DRAW);
-                    self.quad_caps[slot] = new_cap;
-                }
-                gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes);
+                self.quads.bind(gl);
                 gl.uniform_matrix_4_f32_slice(
                     Some(&self.u_quad_vp),
                     false,
@@ -545,6 +508,7 @@ impl SkyRenderer {
     }
 
     pub fn destroy(&self, gl: &glow::Context) {
+        self.quads.destroy(gl);
         // SAFETY: frees owned GL handles once at shutdown.
         unsafe {
             if let Some(texture) = self.end_sky_tex {
@@ -552,12 +516,6 @@ impl SkyRenderer {
             }
             gl.delete_texture(self.sun_tex);
             gl.delete_texture(self.moon_tex);
-            for vbo in self.quad_vbos {
-                gl.delete_buffer(vbo);
-            }
-            for vao in self.quad_vaos {
-                gl.delete_vertex_array(vao);
-            }
             gl.delete_vertex_array(self.sky_vao);
             gl.delete_program(self.quad_program);
             gl.delete_program(self.sky_program);

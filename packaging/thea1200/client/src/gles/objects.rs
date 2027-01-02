@@ -1,6 +1,7 @@
 //! Draws items, falling blocks, thrown things and the player's hand.
 
 use super::WorldView;
+use super::ring::StreamBuffer;
 use super::textures::GpuTerrainTextures;
 use super::ui::link_program;
 use crate::model::Model;
@@ -12,9 +13,6 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::mem::offset_of;
 use std::sync::{Arc, Weak};
-
-/// Buffers used in turn, so that an upload never waits for the GPU to finish the last frame.
-const INSTANCE_BUFFERS: usize = 4;
 
 /// How the brightness of an item's face depends on its direction: the share of up and down, of
 /// east and west, and of south and north, and what all faces get.
@@ -169,8 +167,9 @@ pub struct ObjectRenderer {
     u_fog_color: Option<glow::UniformLocation>,
     /// By the address of the model, which stays taken while `source` exists.
     models: HashMap<*const Model, GpuModel>,
-    buffers: [glow::Buffer; INSTANCE_BUFFERS],
-    next_buffer: usize,
+    /// The copies in the world and the hand, which every frame draws one after the other.
+    world: StreamBuffer,
+    hand: StreamBuffer,
     instances: Vec<Instance>,
 }
 
@@ -208,13 +207,8 @@ const vec4 FIGURE_SHADE = {};
                 u_fog_range: uniform("u_fog_range"),
                 u_fog_color: uniform("u_fog_color"),
                 models: HashMap::new(),
-                buffers: [
-                    gl.create_buffer()?,
-                    gl.create_buffer()?,
-                    gl.create_buffer()?,
-                    gl.create_buffer()?,
-                ],
-                next_buffer: 0,
+                world: StreamBuffer::new(gl, glow::ARRAY_BUFFER)?,
+                hand: StreamBuffer::new(gl, glow::ARRAY_BUFFER)?,
                 instances: Vec::new(),
             })
         }
@@ -229,7 +223,10 @@ const vec4 FIGURE_SHADE = {};
         draws: &[Draw],
     ) {
         self.forget_unused(gl);
-        self.draw_all(gl, textures, view, Mat3::IDENTITY, draws);
+        if !draws.is_empty() {
+            let copies = upload_copies(gl, &mut self.world, &mut self.instances, draws);
+            self.draw_all(gl, textures, view, Mat3::IDENTITY, draws, copies);
+        }
     }
 
     /// Draws the hand over everything else, in a window `aspect` times as wide as it is high.
@@ -258,9 +255,11 @@ const vec4 FIGURE_SHADE = {};
             gl.clear(glow::DEPTH_BUFFER_BIT);
         }
         let hand = std::slice::from_ref(hand);
-        self.draw_all(gl, textures, &view, world_from_camera, hand);
+        let copies = upload_copies(gl, &mut self.hand, &mut self.instances, hand);
+        self.draw_all(gl, textures, &view, world_from_camera, hand, copies);
     }
 
+    /// Draws `draws`, whose instances `buffer` has.
     fn draw_all(
         &mut self,
         gl: &glow::Context,
@@ -268,23 +267,11 @@ const vec4 FIGURE_SHADE = {};
         view: &WorldView,
         world_axes: Mat3,
         draws: &[Draw],
+        buffer: glow::Buffer,
     ) {
-        if draws.is_empty() {
-            return;
-        }
-        self.instances.clear();
-        self.instances.extend(draws.iter().map(Instance::from));
-        self.next_buffer = (self.next_buffer + 1) % INSTANCE_BUFFERS;
-        let buffer = self.buffers[self.next_buffer];
         textures.bind_lightmap(gl, 1);
-        // SAFETY: the context is current, and the upload copies the slice.
+        // SAFETY: plain state changes on the current context.
         unsafe {
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            gl.buffer_data_u8_slice(
-                glow::ARRAY_BUFFER,
-                bytemuck::cast_slice(&self.instances),
-                glow::DYNAMIC_DRAW,
-            );
             gl.use_program(Some(self.program));
             gl.uniform_matrix_4_f32_slice(
                 self.u_view_proj.as_ref(),
@@ -365,13 +352,10 @@ const vec4 FIGURE_SHADE = {};
         for (_, model) in self.models.drain() {
             model.free(gl);
         }
-        // SAFETY: deletes this renderer's own objects once, with the context current.
-        unsafe {
-            for buffer in self.buffers {
-                gl.delete_buffer(buffer);
-            }
-            gl.delete_program(self.program);
-        }
+        self.world.destroy(gl);
+        self.hand.destroy(gl);
+        // SAFETY: deletes this renderer's own program once, with the context current.
+        unsafe { gl.delete_program(self.program) };
     }
 }
 
@@ -384,6 +368,19 @@ impl GpuModel {
             gl.delete_texture(self.pictures);
         }
     }
+}
+
+/// Puts the instances of `draws` into `stream`, by way of `instances`.
+fn upload_copies(
+    gl: &glow::Context,
+    stream: &mut StreamBuffer,
+    instances: &mut Vec<Instance>,
+    draws: &[Draw],
+) -> glow::Buffer {
+    instances.clear();
+    instances.extend(draws.iter().map(Instance::from));
+    stream.write(gl, &[bytemuck::cast_slice(instances)]);
+    stream.buffer()
 }
 
 fn upload(gl: &glow::Context, model: &Arc<Model>) -> Result<GpuModel, String> {

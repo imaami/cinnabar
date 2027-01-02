@@ -1,14 +1,12 @@
 //! Draws particles: small pictures that mostly face the camera.
 
 use super::WorldView;
+use super::ring::StreamBuffer;
 use super::textures::GpuTerrainTextures;
 use super::ui::link_program;
 use glow::HasContext as _;
 use particles::{DrawLists, ParticleInstance, ParticleSystem};
 use std::ops::Range;
-
-/// Buffers used in turn, so that an upload never waits for the GPU to finish the last frame.
-const INSTANCE_BUFFERS: usize = 4;
 
 /// The corners of a particle, as a strip of two triangles.
 const CORNERS: [[f32; 2]; 4] = [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]];
@@ -98,10 +96,9 @@ pub struct ParticleRenderer {
     u_half_texel: Option<glow::UniformLocation>,
     layout: glow::VertexArray,
     corners: glow::Buffer,
-    buffers: [glow::Buffer; INSTANCE_BUFFERS],
-    current: usize,
+    instances: StreamBuffer,
     atlas: Option<Atlas>,
-    /// Which particles of the current buffer hide what is behind them, which let it through and
+    /// Which of the instances hide what is behind them, which let it through and
     /// which shine over it.
     solid: Range<usize>,
     blended: Range<usize>,
@@ -153,13 +150,7 @@ const int SOLID = {};
                 u_half_texel: uniform("u_half_texel"),
                 layout,
                 corners,
-                buffers: [
-                    gl.create_buffer()?,
-                    gl.create_buffer()?,
-                    gl.create_buffer()?,
-                    gl.create_buffer()?,
-                ],
-                current: 0,
+                instances: StreamBuffer::new(gl, glow::ARRAY_BUFFER)?,
                 atlas: None,
                 solid: 0..0,
                 blended: 0..0,
@@ -182,24 +173,9 @@ const int SOLID = {};
         self.shining = solid + blended..solid + blended + shining;
         // The pictures go to the GPU as the world starts, or the first particle would take longer.
         self.follow_atlas(gl, system)?;
-        if self.shining.end == 0 {
-            return Ok(());
-        }
-        self.current = (self.current + 1) % self.buffers.len();
-        let size = size_of::<ParticleInstance>();
-        // SAFETY: the context is current, and the lists fill the buffer's parts exactly.
-        unsafe {
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.buffers[self.current]));
-            let bytes = (self.shining.end * size) as i32;
-            gl.buffer_data_size(glow::ARRAY_BUFFER, bytes, glow::DYNAMIC_DRAW);
-            for (list, run) in lists
-                .iter()
-                .zip([&self.solid, &self.blended, &self.shining])
-            {
-                let start = (run.start * size) as i32;
-                let bytes = bytemuck::cast_slice(list);
-                gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, start, bytes);
-            }
+        if self.shining.end > 0 {
+            let parts = lists.map(|list| bytemuck::cast_slice(list));
+            self.instances.write(gl, &parts);
         }
         Ok(())
     }
@@ -314,7 +290,7 @@ const int SOLID = {};
         // all of `run`.
         unsafe {
             gl.bind_vertex_array(Some(self.layout));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.buffers[self.current]));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.instances.buffer()));
             for (field, location) in (0..).zip(FIELDS) {
                 let offset = run.start as i32 * stride + field * size_of::<[f32; 4]>() as i32;
                 gl.vertex_attrib_pointer_f32(location, 4, glow::FLOAT, false, stride, offset);
@@ -326,11 +302,9 @@ const int SOLID = {};
     }
 
     pub fn destroy(&mut self, gl: &glow::Context) {
+        self.instances.destroy(gl);
         // SAFETY: deletes this renderer's own objects once, with the context current.
         unsafe {
-            for buffer in self.buffers {
-                gl.delete_buffer(buffer);
-            }
             gl.delete_buffer(self.corners);
             gl.delete_vertex_array(self.layout);
             if let Some(atlas) = self.atlas.take() {
