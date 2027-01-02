@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/df-mc/dragonfly/server"
+	"github.com/df-mc/dragonfly/server/player"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/df-mc/dragonfly/server/world/chunk"
 	"github.com/df-mc/dragonfly/server/world/mcdb"
@@ -81,8 +82,29 @@ type columnPlace struct {
 	dim world.Dimension
 }
 
+// LoadColumn reads a column without the players that older versions stored with it.
+func (db *thriftyDB) LoadColumn(pos world.ChunkPos, dim world.Dimension) (*chunk.Column, error) {
+	col, err := db.DB.LoadColumn(pos, dim)
+	if err != nil {
+		return col, err
+	}
+	return withoutPlayers(col), nil
+}
+
+// withoutPlayers returns a column without the players in it, who are saved by themselves. A player
+// stored with two columns, as a power cut can leave them, is deleted with the first column that
+// forgets them, and the second then loads none of its entities.
+func withoutPlayers(col *chunk.Column) *chunk.Column {
+	rest := *col
+	rest.Entities = slices.DeleteFunc(slices.Clone(col.Entities), func(e chunk.Entity) bool {
+		return e.Data["identifier"] == player.Type.EncodeEntity()
+	})
+	return &rest
+}
+
 // StoreColumn writes a column unless it is the one last written.
 func (db *thriftyDB) StoreColumn(pos world.ChunkPos, dim world.Dimension, col *chunk.Column) error {
+	col = withoutPlayers(col)
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	place := columnPlace{pos: pos, dim: dim}

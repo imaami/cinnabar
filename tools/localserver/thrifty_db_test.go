@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,8 +14,11 @@ import (
 	"github.com/df-mc/dragonfly/server/block/cube"
 	"github.com/df-mc/dragonfly/server/entity"
 	"github.com/df-mc/dragonfly/server/item"
+	"github.com/df-mc/dragonfly/server/player"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/df-mc/dragonfly/server/world/mcdb"
+	"github.com/go-gl/mathgl/mgl64"
+	"github.com/google/uuid"
 )
 
 // thriftyWorld opens a world of hills in dir that is saved only when told to.
@@ -96,6 +100,7 @@ func TestSavesWriteOnlyWhatChanged(t *testing.T) {
 			}
 		}, true},
 		{"nothing since the chest was filled", func(*world.Tx) {}, false},
+		{"a player who stands there", func(tx *world.Tx) { tx.AddEntity(alexAt(mgl64.Vec3{8, 200, 8})) }, false},
 	}
 	for _, step := range steps {
 		runIn(t, w, step.do)
@@ -114,6 +119,81 @@ func TestSavesWriteOnlyWhatChanged(t *testing.T) {
 			t.Error("the disk lacks what is in the chest")
 		}
 	})
+}
+
+// alexAt returns a new handle of always the same player.
+func alexAt(pos mgl64.Vec3) *world.EntityHandle {
+	return world.EntitySpawnOpts{Position: pos, ID: uuid.MustParse("00000000-0000-4000-8000-000000000001")}.
+		New(player.Type, player.Config{Name: "Alex", Position: pos, GameMode: world.GameModeCreative})
+}
+
+// The player stands in one column when the power goes and in another one later.
+func TestLandKeepsWhatLiesWhereAPlayerStoodInAPowerCut(t *testing.T) {
+	start := t.TempDir()
+	here, there := mgl64.Vec3{-1000, 200, 8}, mgl64.Vec3{1000, 200, 8}
+	w := thriftyWorld(t, start)
+	runIn(t, w, func(tx *world.Tx) {
+		tx.AddEntity(entity.NewItem(world.EntitySpawnOpts{Position: here}, item.NewStack(item.Diamond{}, 1)))
+		tx.AddEntity(alexAt(here))
+	})
+	w.Save()
+
+	dir := filepath.Join(t.TempDir(), "world")
+	if err := os.CopyFS(dir, os.DirFS(start)); err != nil {
+		t.Fatal(err)
+	}
+	w = thriftyWorld(t, dir)
+	alex := alexAt(there)
+	runIn(t, w, func(tx *world.Tx) { tx.AddEntity(alex) })
+	w.Save()
+	runIn(t, w, func(tx *world.Tx) { e, _ := alex.Entity(tx); tx.RemoveEntity(e) })
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := entitiesAt(t, dir, world.ChunkPos{-63, 0}); !slices.Equal(got, []string{entity.ItemType.EncodeEntity()}) {
+		t.Errorf("where the player stood in the power cut, the land has %q", got)
+	}
+}
+
+// entitiesAt returns the kinds of entities that a world of the server finds in a column.
+func entitiesAt(t *testing.T, dir string, pos world.ChunkPos) (kinds []string) {
+	t.Helper()
+	db, err := mcdb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conf := server.Config{WorldProvider: db}
+	writeSparingly(&conf, slog.New(slog.DiscardHandler))
+	col, err := conf.WorldProvider.LoadColumn(pos, world.Overworld)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range col.Entities {
+		kinds = append(kinds, e.Data["identifier"].(string))
+	}
+	return kinds
+}
+
+// Worlds saved by earlier versions hold the player in every column where a save met them.
+func TestPlayersInTheLandOfOldWorldsAreForgotten(t *testing.T) {
+	dir := t.TempDir()
+	db, err := mcdb.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := world.Config{Synchronous: true, Provider: db, Entities: entity.DefaultRegistry, RandomTickSpeed: -1}.New()
+	runIn(t, w, func(tx *world.Tx) {
+		tx.AddEntity(entity.NewItem(world.EntitySpawnOpts{Position: mgl64.Vec3{8, 20, 8}}, item.NewStack(item.Diamond{}, 1)))
+		tx.AddEntity(alexAt(mgl64.Vec3{8, 20, 8}))
+	})
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := entitiesAt(t, dir, world.ChunkPos{0, 0}); !slices.Equal(got, []string{entity.ItemType.EncodeEntity()}) {
+		t.Errorf("the land has %q", got)
+	}
 }
 
 func TestGeneratedLandIsStoredBeforeAnySave(t *testing.T) {
