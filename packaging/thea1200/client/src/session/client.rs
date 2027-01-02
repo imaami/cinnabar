@@ -8,7 +8,7 @@ use crate::gles::sky::{Backdrop, Sky, SkyArtwork};
 use crate::gles::terrain::TerrainPipeline;
 use crate::gles::textures::GpuTerrainTextures;
 use crate::gles::ui::Ui2dRenderer;
-use crate::hud::{DebugOverlayInfo, HudAssets, draw_hud, draw_loading_screen};
+use crate::hud::{DebugOverlayInfo, HudAssets, draw_hud, draw_loading_screen, draw_wait};
 use crate::input::{InputFocus, InputHost};
 use crate::memory;
 use crate::menu::{MenuCommand, MenuState, PauseView};
@@ -494,7 +494,7 @@ pub fn run_live(
                         apply_look_delta(&mut active.rotation, look_delta);
                         active.handle_hotbar_input(&actions, input.scroll_steps, &network);
                     }
-                    InputFocus::Screen { .. } if let Some(screens) = screens.wait() => {
+                    InputFocus::Screen { .. } if let Some(screens) = screens.loaded() => {
                         let devices = Devices {
                             input: &input.screen,
                             sticks: input.sticks(),
@@ -541,13 +541,13 @@ pub fn run_live(
                 }
                 active.follow_sign(&network);
                 active.follow_sleep(&network);
-                if active.items.screen_open() && screens.wait().is_none() {
+                if active.items.screen_open() && screens.is_missing() {
                     let file = assets::carriers::UI.output;
                     let reason = format!("THIS SCREEN NEEDS assets/{file}");
                     active.items.refuse_screen(reason, now);
                 }
                 if let Some(death) = &mut active.death
-                    && screens.wait().is_none()
+                    && screens.is_missing()
                 {
                     death.respawn();
                 }
@@ -681,7 +681,7 @@ pub fn run_live(
                         screens.darkened_by_sleep(active.items.ui_millis(now))
                     }))
                     && !menu.is_open()
-                    && let Some(screens) = screens.wait()
+                    && let Some(screens) = screens.loaded()
                 {
                     let size = window.size;
                     match draw_screen(gl, screens, &mut screen_painter, active, size, now) {
@@ -732,6 +732,10 @@ pub fn run_live(
                             underwater,
                             dbg.as_ref(),
                         );
+                    }
+                    let opened = active.death.is_some() || active.items.screen_open();
+                    if opened && !menu.is_open() && !screens.is_missing() {
+                        draw_wait(gl, &mut ui_renderer, window.size);
                     }
                     menu.draw(gl, &mut ui_renderer, window.size, view);
                     if menu.is_open() && input.mouse_pointer_visible {

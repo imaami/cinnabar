@@ -511,6 +511,12 @@ pub fn draw_loading_screen(
     );
 }
 
+/// Tells the player that the screen they opened still loads.
+pub fn draw_wait(gl: &glow::Context, ui: &mut Ui2dRenderer, [width, height]: [i32; 2]) {
+    let [x, y] = [width as f32 * 0.5, height as f32 * 0.5];
+    ui.text_centered(gl, "ONE MOMENT...", x, y - 40.0, 3.0, [1.0; 4]);
+}
+
 /// A vital in half icons of a ten-icon row, full until the server first sends it.
 fn points(stat: Option<ui::BoundedStat>) -> i32 {
     stat.map_or(20, |stat| {
