@@ -142,6 +142,8 @@ pub struct TickScene<'a> {
     pub ticker: &'a mut MovementTicker,
     pub physics: &'a mut LocalPhysicsController,
     pub effects: &'a LocalMovementEffectTimeline,
+    /// How hard it rains.
+    pub rain: f32,
     pub rotation: [f32; 2],
     pub sequence: u64,
     pub net: &'a NetworkHandle<usize>,

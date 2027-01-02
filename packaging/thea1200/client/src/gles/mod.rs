@@ -10,6 +10,7 @@ pub mod sky;
 pub mod terrain;
 pub mod textures;
 pub mod ui;
+pub mod weather;
 
 use glam::{Mat4, Vec3};
 use glow::HasContext as _;

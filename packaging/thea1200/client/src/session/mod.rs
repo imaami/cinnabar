@@ -27,6 +27,7 @@ mod sign;
 pub mod test_world;
 mod tick_clock;
 mod tick_input;
+mod weather;
 mod world_state;
 
 use glam::{Mat3, Mat4, Vec3};

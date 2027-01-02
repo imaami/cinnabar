@@ -17,6 +17,8 @@ pub struct WorldEntry {
     pub flat: bool,
     /// The daylight cycle is stopped at noon.
     pub always_day: bool,
+    /// It rains and storms from time to time.
+    pub weather: bool,
     pub last_played: u64,
 }
 
@@ -96,6 +98,7 @@ fn read_world(dir: &Path) -> WorldEntry {
     };
     let mut flat = false;
     let mut always_day = false;
+    let mut weather = true;
     let mut last_played = 0u64;
 
     if let Ok(contents) = std::fs::read_to_string(dir.join(META_FILENAME)) {
@@ -114,6 +117,7 @@ fn read_world(dir: &Path) -> WorldEntry {
                 }
                 "flat" => flat = val.trim().eq_ignore_ascii_case("true"),
                 "always_day" => always_day = val.trim().eq_ignore_ascii_case("true"),
+                "weather" => weather = !val.trim().eq_ignore_ascii_case("false"),
                 "last_played" => {
                     if let Ok(ts) = val.trim().parse::<u64>() {
                         last_played = ts;
@@ -129,6 +133,7 @@ fn read_world(dir: &Path) -> WorldEntry {
         mode,
         flat,
         always_day,
+        weather,
         last_played,
     }
 }
@@ -138,11 +143,12 @@ pub fn save_world(entry: &WorldEntry) -> Result<()> {
     std::fs::create_dir_all(&entry.dir)
         .with_context(|| format!("create world dir {}", entry.dir.display()))?;
     let body = format!(
-        "name={}\nmode={}\nflat={}\nalways_day={}\nlast_played={}\n",
+        "name={}\nmode={}\nflat={}\nalways_day={}\nweather={}\nlast_played={}\n",
         entry.name,
         entry.mode.as_flag(),
         entry.flat,
         entry.always_day,
+        entry.weather,
         entry.last_played
     );
     write_durably(&entry.dir.join(META_FILENAME), &body)
@@ -202,6 +208,7 @@ pub fn create_world(worlds_root: &Path, mode: LocalGameMode, flat: bool) -> Resu
         mode,
         flat,
         always_day: false,
+        weather: true,
         last_played: unix_now(),
     };
     save_world(&entry)?;
@@ -247,8 +254,9 @@ mod tests {
     fn a_world_reopens_with_the_settings_it_was_left_in() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut world = create_world(dir.path(), LocalGameMode::Survival, false).expect("create");
-        assert!(!world.always_day);
+        assert!(!world.always_day && world.weather);
         world.always_day = true;
+        world.weather = false;
         world.mode = LocalGameMode::Creative;
         save_world(&world).expect("save");
 
@@ -273,5 +281,6 @@ mod tests {
         let scanned = scan_worlds(&root);
         assert_eq!(scanned.len(), 1);
         assert_eq!(scanned[0].mode, LocalGameMode::Survival);
+        assert!(scanned[0].weather, "older worlds have weather too");
     }
 }

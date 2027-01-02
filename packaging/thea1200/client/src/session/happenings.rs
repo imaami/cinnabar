@@ -13,6 +13,8 @@ pub struct Happenings {
     pub notices: Vec<ActorStatusNotice>,
     /// What the server shows in the player's dimension, such as the end of a block.
     pub effects: Vec<CommittedParticleEvent>,
+    /// Where rain splashed on the ground.
+    pub splashes: Vec<[f32; 3]>,
 }
 
 impl ActiveWorld {
@@ -25,6 +27,7 @@ impl ActiveWorld {
             deeds: self.interactions.take_cues(),
             notices: self.stream.take_actor_status_notices(),
             effects,
+            splashes: self.weather.take_splashes(),
         }
     }
 }

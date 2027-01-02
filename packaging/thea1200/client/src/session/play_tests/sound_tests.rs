@@ -43,7 +43,7 @@ pub(super) static TABLES: LazyLock<SoundEventTables> = LazyLock::new(|| {
 
 impl Play {
     /// Takes the names of the sounds since the last call.
-    fn heard(&mut self) -> Vec<Arc<str>> {
+    pub(super) fn heard(&mut self) -> Vec<Arc<str>> {
         std::mem::take(&mut self.sounds)
     }
 
@@ -265,7 +265,7 @@ fn the_servers_sounds_are_heard() {
         stop_all_sounds: false,
         stop_music_legacy: false,
     })));
-    let orders = play.world.hear(&Happenings::default(), &TABLES, 0.0);
+    let orders = play.world.hear(&Happenings::default(), &TABLES, || 0.0);
     assert!(
         matches!(&orders[..], [SoundOrder::Stop(name)] if &**name == "chest.open"),
         "{orders:?}"

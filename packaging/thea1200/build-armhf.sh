@@ -197,8 +197,9 @@ In the inventory, and in chests, furnaces and other blocks opened with Place/Use
   D-Pad / Left Stick        Choose a slot                       LB-RB             Change tab
 
 The Game Menu pauses and saves the world. It switches Creative/Survival, keeps
-it always day, and sets the time of day and the brightness. Open it, or Save
-and Quit, before switching the console off: anything later may be lost.
+it always day, turns rain and storms off, and sets the time of day and the
+brightness. Open it, or Save and Quit, before switching the console off:
+anything later may be lost.
 
 worlds/ holds the worlds. Its file cinnabar-device.json tells them who you are:
 when you copy worlds to another drive, take it along, or you start each of them

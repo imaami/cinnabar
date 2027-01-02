@@ -65,6 +65,7 @@ client-session = { path = "../../../crates/client-session", features = ["test-su
 client-ui = { path = "../../../crates/client-ui", features = ["test-support"] }
 gameplay = { path = "../../../crates/gameplay", features = ["test-support"] }
 protocol = { path = "../../../crates/protocol", features = ["test-support"] }
+sha2.workspace = true
 test-time = { path = "../../../crates/test-time" }
 ui-engine = { path = "../../../crates/ui-engine", features = ["test-support"] }
 

@@ -285,15 +285,14 @@ pub fn run_live(
                 wants_mouse = !wants_mouse;
             }
 
+            let saved = config.local.as_ref().map(|local| &local.saved);
             let view = PauseView {
                 local_world,
                 creative: world
                     .as_ref()
                     .is_some_and(|active| active.items.is_creative()),
-                always_day: config
-                    .local
-                    .as_ref()
-                    .is_some_and(|local| local.saved.always_day),
+                always_day: saved.is_some_and(|saved| saved.always_day),
+                weather: saved.is_some_and(|saved| saved.weather),
                 brightness: options.brightness,
             };
             let pointer = input.mouse_pointer_visible.then_some(input.mouse_pos);
@@ -323,6 +322,13 @@ pub fn run_live(
                             let command = if always_day { "set noon" } else { "cycle" };
                             active.send_chat(&format!("/time {command}"), &network);
                             local.update(|saved| saved.always_day = always_day);
+                        }
+                    }
+                    MenuCommand::SetWeather(weather) => {
+                        if let (Some(active), Some(local)) = (&mut world, &mut config.local) {
+                            let command = if weather { "cycle" } else { "clear" };
+                            active.send_chat(&format!("/weather {command}"), &network);
+                            local.update(|saved| saved.weather = weather);
                         }
                     }
                     MenuCommand::SetTime(name) => {
@@ -411,7 +417,7 @@ pub fn run_live(
                                 base_game_version,
                                 overworld_range,
                                 offhand_parity,
-                                initial_time: environment.initial_time,
+                                environment,
                                 render_distance: config.render_distance,
                             },
                             Arc::clone(&runtime_assets),
@@ -568,35 +574,37 @@ pub fn run_live(
                 }
                 network.flush_frame();
 
+                let render_now = Instant::now();
+                partial_tick = active.clock.partial(render_now);
+                let storm = active.weather.storm(partial_tick);
                 let night_vision = active.items.has_effect(Effect::NightVision);
                 let light = WorldLight::new(
                     active.stream.current_dimension(),
                     active.world_time_ticks,
                     options.brightness,
                     night_vision,
-                );
+                )
+                .under(&storm);
                 if shown_light != Some(light) {
                     textures.update_lightmap(gl, light.lightmap());
                     shown_light = Some(light);
                 }
 
-                let render_now = Instant::now();
-                partial_tick = active.clock.partial(render_now);
                 let standing = (active.interpolated_eye(render_now), active.rotation);
                 (camera_pos, rotation) = active.view_from_bed().unwrap_or(standing);
                 time_ticks = active.world_time_ticks;
                 let levels = active.stream.light_level_at(camera_pos.to_array());
                 let brightness = eye_brightness.follow(light.brightness_at(levels), dt);
-                let place = active.place(camera_pos, brightness);
+                let place = active.place(camera_pos, brightness, storm);
                 backdrop = backdrop::behind(&place, sky_artwork.atmosphere.as_ref(), view_blocks);
                 underwater = place.medium == CameraMedium::Water;
                 audio.listener = Listener {
                     position: camera_pos.to_array(),
                     right: camera_from_world(rotation).row(0).to_array(),
                 };
-                let roll = audio.roll();
                 happenings = active.take_happenings();
-                for order in active.hear(&happenings, &audio.tables(), roll) {
+                let tables = audio.tables();
+                for order in active.hear(&happenings, &tables, || audio.roll()) {
                     audio.follow(&order);
                 }
 

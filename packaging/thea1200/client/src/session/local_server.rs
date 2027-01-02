@@ -182,6 +182,8 @@ fn server_args(
             "normal",
             "-time",
             if world.always_day { "noon" } else { "cycle" },
+            "-weather",
+            if world.weather { "cycle" } else { "clear" },
             "-autosave",
             AUTOSAVE_INTERVAL,
             "-generator",
@@ -239,6 +241,7 @@ mod tests {
             mode,
             flat: false,
             always_day: false,
+            weather: true,
             last_played: 0,
         }
     }
@@ -267,6 +270,14 @@ mod tests {
         assert_eq!(value(&world, "-time").as_deref(), Some("cycle"));
         world.always_day = true;
         assert_eq!(value(&world, "-time").as_deref(), Some("noon"));
+    }
+
+    #[test]
+    fn turning_rain_and_storms_off_holds_the_sky_clear() {
+        let mut world = world(LocalGameMode::Survival);
+        assert_eq!(value(&world, "-weather").as_deref(), Some("cycle"));
+        world.weather = false;
+        assert_eq!(value(&world, "-weather").as_deref(), Some("clear"));
     }
 
     /// Consoles are switched off at the wall, so leaving the world cannot be the only save.

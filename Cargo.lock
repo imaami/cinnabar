@@ -2566,6 +2566,7 @@ dependencies = [
  "resource-pack",
  "semantic-input",
  "serde_json",
+ "sha2",
  "sim",
  "simulation-clock",
  "sound-routing",

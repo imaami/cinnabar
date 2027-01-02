@@ -8,6 +8,7 @@ use crate::gles::particles::ParticleRenderer;
 use crate::gles::sky::{Backdrop, SkyArtwork, SkyRenderer};
 use crate::gles::terrain::{OPAQUE_PASSES, TRANSLUCENT_PASSES, TerrainPipeline};
 use crate::gles::textures::GpuTerrainTextures;
+use crate::gles::weather::WeatherRenderer;
 use crate::loader::Loader;
 use crate::session::block_entities::{BlockEntities, Surroundings};
 use crate::session::happenings::Happenings;
@@ -55,6 +56,7 @@ pub struct WorldPainter {
     objects: Objects,
     particle_renderer: ParticleRenderer,
     particles: Loader<Particles>,
+    weather: WeatherRenderer,
 }
 
 impl WorldPainter {
@@ -66,6 +68,7 @@ impl WorldPainter {
         objects: Objects,
         particles: Loader<Particles>,
     ) -> Result<Self, String> {
+        let sheet = sky.weather.as_ref().map(|textures| &textures.weather);
         Ok(Self {
             sky: SkyRenderer::new(gl, sky)?,
             entities: EntityRenderer::new(gl)?,
@@ -75,6 +78,7 @@ impl WorldPainter {
             objects,
             particle_renderer: ParticleRenderer::new(gl)?,
             particles,
+            weather: WeatherRenderer::new(gl, sheet)?,
         })
     }
 
@@ -145,6 +149,9 @@ impl WorldPainter {
         draw_calls += blocks.draw(gl, pipeline, textures, TRANSLUCENT_PASSES);
         self.models.draw_effects(gl, textures, view);
         self.particle_renderer.draw_translucent(gl, textures, view);
+        let (falling, bolts) = (world.weather.falling(), world.weather.bolts());
+        self.weather
+            .draw(gl, textures, view, falling, bolts, moment.partial_tick);
         if world.death.is_some() || world.items.ui.local_sleeping() {
             // Bedrock shows the dead from outside, where neither hand nor target is, and the hands
             // of sleepers rest.
@@ -177,6 +184,7 @@ impl WorldPainter {
     }
 
     pub fn destroy(&mut self, gl: &glow::Context) {
+        self.weather.destroy(gl);
         self.particle_renderer.destroy(gl);
         self.models.destroy(gl);
         self.object_renderer.destroy(gl);

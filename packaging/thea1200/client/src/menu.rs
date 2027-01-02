@@ -11,6 +11,8 @@ pub enum MenuCommand {
     OpenInventory,
     ToggleGameMode,
     SetAlwaysDay(bool),
+    /// Lets it rain and storm from time to time, or never.
+    SetWeather(bool),
     /// Sets the time of day to one of [`TIMES`] and lets it run on.
     SetTime(&'static str),
     SetBrightness(u8),
@@ -28,6 +30,8 @@ pub struct PauseView {
     pub local_world: bool,
     pub creative: bool,
     pub always_day: bool,
+    /// It rains and storms from time to time.
+    pub weather: bool,
     pub brightness: u8,
 }
 
@@ -38,6 +42,7 @@ enum PauseRow {
     Inventory,
     GameMode,
     AlwaysDay,
+    Weather,
     Time,
     Brightness,
     Quit,
@@ -48,7 +53,7 @@ impl PauseView {
         use PauseRow::*;
         if self.local_world {
             &[
-                Resume, Inventory, GameMode, AlwaysDay, Time, Brightness, Quit,
+                Resume, Inventory, GameMode, AlwaysDay, Weather, Time, Brightness, Quit,
             ]
         } else {
             &[Resume, Inventory, Brightness, Quit]
@@ -63,6 +68,8 @@ impl PauseView {
             PauseRow::GameMode => "MODE: SURVIVAL -> CREATIVE".into(),
             PauseRow::AlwaysDay if self.always_day => "ALWAYS DAY: ON".into(),
             PauseRow::AlwaysDay => "ALWAYS DAY: OFF".into(),
+            PauseRow::Weather if self.weather => "RAIN AND STORMS: ON".into(),
+            PauseRow::Weather => "RAIN AND STORMS: OFF".into(),
             PauseRow::Time => String::new(),
             PauseRow::Brightness => format!("BRIGHTNESS: {}%", self.brightness),
             PauseRow::Quit if self.local_world => "SAVE AND QUIT".into(),
@@ -223,6 +230,7 @@ impl MenuState {
             }
             PauseRow::GameMode => MenuCommand::ToggleGameMode,
             PauseRow::AlwaysDay => MenuCommand::SetAlwaysDay(!view.always_day),
+            PauseRow::Weather => MenuCommand::SetWeather(!view.weather),
             PauseRow::Time => MenuCommand::SetTime(TIMES[self.time_index]),
             // A controller's confirm button climbs to full and starts over.
             PauseRow::Brightness if view.brightness >= 100 => MenuCommand::SetBrightness(0),
@@ -323,6 +331,7 @@ mod tests {
         local_world: true,
         creative: false,
         always_day: false,
+        weather: true,
         brightness: 50,
     };
 
@@ -348,6 +357,16 @@ mod tests {
             let command =
                 paused_at(PauseRow::AlwaysDay).update(&[MenuEvent::Confirm], None, SCREEN, view);
             assert_eq!(command, Some(MenuCommand::SetAlwaysDay(!always_day)));
+        }
+    }
+
+    #[test]
+    fn rain_and_storms_turn_off_and_on() {
+        for weather in [false, true] {
+            let view = PauseView { weather, ..VIEW };
+            let click = MenuEvent::Click(center(PauseRow::Weather));
+            let command = paused_at(PauseRow::Resume).update(&[click], None, SCREEN, view);
+            assert_eq!(command, Some(MenuCommand::SetWeather(!weather)));
         }
     }
 
@@ -414,8 +433,12 @@ mod tests {
             local_world: false,
             ..VIEW
         };
-        for row in [PauseRow::GameMode, PauseRow::AlwaysDay, PauseRow::Time] {
-            assert!(!remote.rows().contains(&row));
+        for row in VIEW.rows() {
+            let rule = matches!(
+                row,
+                PauseRow::GameMode | PauseRow::AlwaysDay | PauseRow::Weather | PauseRow::Time
+            );
+            assert_eq!(remote.rows().contains(row), !rule, "{row:?}");
         }
         let count = VIEW.rows().len();
         let last = MenuState::pause_row_rect(SCREEN, count - 1, count);

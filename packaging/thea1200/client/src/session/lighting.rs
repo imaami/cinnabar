@@ -1,5 +1,7 @@
-//! How the dimension, the time of day, the player's brightness and Night Vision light the world.
+//! How the dimension, the time of day, the weather, the player's brightness and Night Vision light
+//! the world.
 
+use crate::gles::sky::Storm;
 use protocol::{END_DIMENSION_ID, NETHER_DIMENSION_ID};
 use render_model::{LightmapInputs, celestial};
 use simulation_clock::TICKS_PER_SECOND;
@@ -24,18 +26,25 @@ enum Source {
     Sky {
         /// Daylight changes too slowly to follow every tick.
         time_seconds: i64,
+        /// So do the rain, its haze and the thunder, in 255ths.
+        weather: [u8; 3],
+        /// A bolt of lightning lights everything under the sky.
+        flash: bool,
     },
     Nether,
     End,
 }
 
 impl WorldLight {
+    /// The light in a dimension, where the Overworld's sky is clear.
     pub fn new(dimension: i32, time_ticks: i64, brightness: u8, night_vision: bool) -> Self {
         let source = match dimension {
             NETHER_DIMENSION_ID => Source::Nether,
             END_DIMENSION_ID => Source::End,
             _ => Source::Sky {
                 time_seconds: time_ticks.div_euclid(i64::from(TICKS_PER_SECOND)),
+                weather: [0; 3],
+                flash: false,
             },
         };
         Self {
@@ -45,8 +54,17 @@ impl WorldLight {
         }
     }
 
-    /// The light of a clear sky or of a dimension without one, with the dark lifted by the
-    /// brightness.
+    /// The same light in a `storm`, if there is a sky.
+    pub fn under(mut self, storm: &Storm) -> Self {
+        if let Source::Sky { weather, flash, .. } = &mut self.source {
+            let levels = [storm.rain, storm.haze, storm.thunder];
+            *weather = levels.map(|level| (level * 255.0).round() as u8);
+            *flash = storm.flash > 0.0;
+        }
+        self
+    }
+
+    /// The light of the sky or of a dimension without one, with the dark lifted by the brightness.
     pub fn lightmap(self) -> LightmapInputs {
         let light = LightmapInputs {
             // Without vanilla's ambient stages, moonlight is all but black.
@@ -56,12 +74,18 @@ impl WorldLight {
             ..LightmapInputs::default()
         };
         match self.source {
-            Source::Sky { time_seconds } => {
+            Source::Sky {
+                time_seconds,
+                weather,
+                flash,
+            } => {
                 let time = time_seconds * i64::from(TICKS_PER_SECOND);
                 let angle = celestial::celestial_angle(time as f64);
+                let [rain, haze, thunder] = weather.map(|level| f32::from(level) / 255.0);
                 LightmapInputs {
-                    sky_darken: celestial::lightmap_sky_darken(angle, 0.0, 0.0),
-                    sunrise: celestial::sunrise_band(angle, 0.0),
+                    sky_darken: celestial::lightmap_sky_darken(angle, haze, thunder),
+                    sunrise: celestial::sunrise_band(angle, rain),
+                    lightning: flash,
                     ..light
                 }
             }
@@ -183,6 +207,40 @@ mod tests {
             0.5,
             "a long frame goes no farther than the light"
         );
+    }
+
+    #[test]
+    fn storms_darken_the_day_and_lightning_lights_up_the_night() {
+        let rain = Storm {
+            rain: 1.0,
+            haze: 1.0,
+            ..Storm::default()
+        };
+        let thunder = Storm {
+            thunder: 1.0,
+            ..rain
+        };
+        let bolt = Storm {
+            flash: 0.5,
+            ..Storm::default()
+        };
+        let noon = overworld(NOON, 50);
+        assert_eq!(noon.under(&Storm::default()), noon);
+        let lights = [noon, noon.under(&rain), noon.under(&thunder)];
+        let [clear, rainy, stormy] = lights.map(|light| darkest_channel(light, OPEN_SKY));
+        assert!(stormy < rainy - 0.05 && rainy < clear - 0.05);
+        assert!(stormy > 0.5, "{stormy} is still day");
+        for light in lights {
+            let cave = darkest_channel(light, UNLIT);
+            assert_eq!(cave, darkest_channel(noon, UNLIT));
+        }
+        let night = overworld(MIDNIGHT, 50);
+        let [dark, lit] = [night, night.under(&bolt)].map(|light| darkest_channel(light, OPEN_SKY));
+        assert!(lit > dark + 0.3, "{lit} over {dark}");
+        for dimension in [NETHER_DIMENSION_ID, END_DIMENSION_ID] {
+            let light = WorldLight::new(dimension, NOON, 50, false);
+            assert_eq!(light.under(&thunder).under(&bolt), light);
+        }
     }
 
     #[test]

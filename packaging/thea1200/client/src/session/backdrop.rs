@@ -1,10 +1,15 @@
 //! The sky and the fog of each dimension, and those of water and lava.
 
-use crate::gles::sky::{Backdrop, Sky};
+use crate::gles::sky::{Backdrop, Sky, Storm};
 use assets::facts::dimension_fallback_biome;
-use assets::{FogDistance, FogMedium, RuntimeAtmosphereAssets};
+use assets::{FogDistance, FogMedium, ResolvedFog, RuntimeAtmosphereAssets};
 use meshing::CameraMedium;
 use protocol::{END_DIMENSION_ID, NETHER_DIMENSION_ID};
+use render_model::celestial::{
+    celestial_angle, fog_multipliers, lerp, rain_sky_colour, rgb_to_gamma, rgb_to_linear,
+    storm_tint,
+};
+use render_model::lightning_flash_tint;
 
 /// The fog of places that have no fog of their own, and then the one inside powder snow.
 const COMMON_FOGS: [&str; 2] = ["minecraft:fog_default", "minecraft:fog_powder_snow"];
@@ -19,6 +24,8 @@ pub struct Place {
     /// Lets the eye see a little farther in lava.
     pub fire_resistant: bool,
     pub time_ticks: i64,
+    /// The weather there.
+    pub storm: Storm,
 }
 
 /// Returns what lies behind the blocks that an eye at `place` sees, in a world that ends after
@@ -30,6 +37,10 @@ pub fn behind(
     view_blocks: f32,
 ) -> Backdrop {
     let open = Backdrop::open(place.time_ticks, view_blocks);
+    let fog = |medium| {
+        let fog = atmosphere.and_then(|files| fog(files, place.dimension, medium))?;
+        fog.resolve(view_blocks)
+    };
     let medium = match place.medium {
         CameraMedium::Air => FogMedium::Air,
         CameraMedium::Water => FogMedium::Water,
@@ -40,13 +51,10 @@ pub fn behind(
     let sky = match (medium, place.dimension) {
         (FogMedium::Air, END_DIMENSION_ID) => Sky::End,
         (FogMedium::Air, NETHER_DIMENSION_ID) => Sky::Fog,
-        (FogMedium::Air, _) => return open,
+        (FogMedium::Air, _) => return cloud_over(open, place, fog(FogMedium::Weather)),
         _ => Sky::Fog,
     };
-    let fog = atmosphere
-        .and_then(|atmosphere| fog(atmosphere, place.dimension, medium))
-        .and_then(|fog| fog.resolve(view_blocks));
-    let (color, [start, end]) = match fog {
+    let (color, [start, end]) = match fog(medium) {
         Some(fog) => (fog.rgb, [fog.start, fog.end]),
         None => ([0.0; 3], open.fog_range),
     };
@@ -59,6 +67,40 @@ pub fn behind(
         zenith: color,
         horizon: color,
         fog_range: [start, end.min(view_blocks)],
+        storm: place.storm,
+    }
+}
+
+/// An open sky in the storm of `place`. `fog` is what rain and snow fill the air with.
+fn cloud_over(clear: Backdrop, place: &Place, fog: Option<ResolvedFog>) -> Backdrop {
+    let storm @ Storm {
+        rain,
+        thunder,
+        haze,
+        flash,
+    } = place.storm;
+    let angle = celestial_angle(place.time_ticks as f64);
+    let zenith = storm_tint(clear.zenith, 0.0, thunder);
+    let zenith = rain_sky_colour(zenith, angle, rain, haze, thunder);
+    let (horizon, [start, end]) = (clear.horizon, clear.fog_range);
+    let (horizon, fog_range) = match fog {
+        Some(fog) => {
+            let light = fog_multipliers(angle);
+            let gray = |channel: usize| fog.rgb[channel] * light[channel];
+            (
+                std::array::from_fn(|channel| lerp(horizon[channel], gray(channel), haze)),
+                [lerp(start, fog.start, haze), lerp(end, fog.end, haze)],
+            )
+        }
+        None => (storm_tint(horizon, haze, 0.0), [start, end]),
+    };
+    let lit = |color| rgb_to_gamma(lightning_flash_tint(rgb_to_linear(color), flash));
+    Backdrop {
+        zenith: lit(zenith),
+        horizon: lit(horizon),
+        fog_range,
+        storm,
+        ..clear
     }
 }
 
@@ -97,6 +139,7 @@ mod tests {
             brightness: 1.0,
             fire_resistant: false,
             time_ticks: NOON,
+            storm: Storm::default(),
         }
     }
 
@@ -205,6 +248,81 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// How far a color is from gray.
+    fn hue([r, g, b]: [f32; 3]) -> f32 {
+        r.max(g).max(b) - r.min(g).min(b)
+    }
+
+    const RAIN: Storm = Storm {
+        rain: 1.0,
+        thunder: 0.0,
+        haze: 1.0,
+        flash: 0.0,
+    };
+
+    #[test]
+    fn rain_grays_the_sky_and_thunder_darkens_it() {
+        let atmosphere = atmosphere();
+        for files in [None, atmosphere.as_ref()] {
+            let sky = |storm: Storm| {
+                let open = place(OVERWORLD_DIMENSION_ID, CameraMedium::Air);
+                behind(&Place { storm, ..open }, files, VIEW)
+            };
+            let (clear, rain) = (sky(Storm::default()), sky(RAIN));
+            let thunder = Storm {
+                thunder: 1.0,
+                ..RAIN
+            };
+            let thunder = sky(thunder);
+            for color in [|sky: &Backdrop| sky.zenith, |sky: &Backdrop| sky.horizon] {
+                assert!(hue(color(&rain)) < 0.5 * hue(color(&clear)), "{rain:?}");
+            }
+            assert!(hue(rain.zenith) < 1.0e-3 && thunder.zenith[2] < 0.7 * rain.zenith[2]);
+            let soon = Storm { haze: 0.1, ..RAIN };
+            let half = sky(soon);
+            assert!(hue(half.zenith) < hue(clear.zenith) && hue(half.zenith) > hue(rain.zenith));
+            let thunder = Storm {
+                thunder: 1.0,
+                ..soon
+            };
+            let thunder = sky(thunder);
+            assert!(thunder.zenith[2] < 0.7 * half.zenith[2], "{thunder:?}");
+            assert_eq!(rain.storm, RAIN, "the sun and the stars hide too");
+        }
+    }
+
+    /// The color and the distances are those of the game's `fogs` folder.
+    #[test]
+    fn rain_fills_the_air_with_fog() {
+        let Some(atmosphere) = atmosphere() else {
+            return;
+        };
+        let sky = |dimension, medium, storm| {
+            let place = place(dimension, medium);
+            behind(&Place { storm, ..place }, Some(&atmosphere), VIEW)
+        };
+        let air = |storm| sky(OVERWORLD_DIMENSION_ID, CameraMedium::Air, storm);
+        let rain = air(RAIN);
+        assert_eq!(hex(rain.horizon), "666666");
+        assert_eq!(rain.fog_range, [0.23 * VIEW, 0.7 * VIEW]);
+        let bolt = Storm { flash: 1.0, ..RAIN };
+        for (lit, dark) in [
+            (air(bolt).zenith, rain.zenith),
+            (air(bolt).horizon, rain.horizon),
+        ] {
+            assert!(lit[2] > dark[2] + 0.2, "{lit:?} over {dark:?}");
+        }
+        for (dimension, medium) in [
+            (OVERWORLD_DIMENSION_ID, CameraMedium::Water),
+            (NETHER_DIMENSION_ID, CameraMedium::Air),
+            (END_DIMENSION_ID, CameraMedium::Air),
+        ] {
+            let [clear, rain] = [Storm::default(), RAIN].map(|storm| sky(dimension, medium, storm));
+            assert_eq!(rain.horizon, clear.horizon, "{medium:?} in {dimension}");
+            assert_eq!(rain.fog_range, clear.fog_range, "{medium:?} in {dimension}");
         }
     }
 

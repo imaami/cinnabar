@@ -146,7 +146,7 @@ struct SkyQuadVertex {
 pub struct SkyArtwork {
     /// The sun, the moon, the clouds and the colors of fog.
     pub atmosphere: Option<RuntimeAtmosphereAssets>,
-    /// Has the End's sky.
+    /// Drops, flakes and the End's sky.
     pub weather: Option<WeatherTextures>,
 }
 
@@ -168,10 +168,22 @@ impl SkyArtwork {
                 .inspect_err(|error| eprintln!("plain sun, moon, clouds and fog: {error:#}"))
                 .ok(),
             weather: weather
-                .inspect_err(|error| eprintln!("plain sky in the End: {error:#}"))
+                .inspect_err(|error| eprintln!("plain rain, snow and sky in the End: {error:#}"))
                 .ok(),
         }
     }
+}
+
+/// How the weather changes the look of the Overworld, each part from 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Storm {
+    /// How hard it rains or snows.
+    pub rain: f32,
+    pub thunder: f32,
+    /// How much the rain clouds the view. It comes and goes later than the rain.
+    pub haze: f32,
+    /// How bright the last bolt of lightning still is.
+    pub flash: f32,
 }
 
 /// What a frame shows behind everything else.
@@ -184,6 +196,8 @@ pub struct Backdrop {
     pub horizon: [f32; 3],
     /// The distances at which fog starts and hides everything.
     pub fog_range: [f32; 2],
+    /// Hides the sun, the moon and the stars of an open sky, and darkens its clouds.
+    pub storm: Storm,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,7 +211,7 @@ pub enum Sky {
 }
 
 impl Backdrop {
-    /// The Overworld's sky at a time of day over a world that ends after `view_blocks`.
+    /// The Overworld's clear sky at a time of day over a world that ends after `view_blocks`.
     pub fn open(world_time_ticks: i64, view_blocks: f32) -> Self {
         let angle = celestial::celestial_angle(world_time_ticks as f64);
         let day = celestial::day_plateau(angle);
@@ -217,6 +231,7 @@ impl Backdrop {
             zenith,
             horizon,
             fog_range: [view_blocks * 0.62, view_blocks],
+            storm: Storm::default(),
         }
     }
 }
@@ -380,6 +395,7 @@ impl SkyRenderer {
             sky,
             zenith,
             horizon,
+            storm: Storm { rain, thunder, .. },
             ..
         } = backdrop;
         let angle = celestial::celestial_angle(world_time_ticks as f64);
@@ -387,8 +403,8 @@ impl SkyRenderer {
         let open = sky == Sky::Open;
         let (sunrise, stars) = if open {
             (
-                celestial::sunrise_band(angle, 0.0),
-                celestial::star_brightness(angle, 0.0),
+                celestial::sunrise_band(angle, rain),
+                celestial::star_brightness(angle, rain),
             )
         } else {
             ([0.0; 4], 0.0)
@@ -426,13 +442,14 @@ impl SkyRenderer {
             if open {
                 // Build sun, moon, and drifting clouds into one ring-VBO upload per frame.
                 self.scratch.clear();
+                let shine = (1.0 - 2.0 * rain).max(0.0);
                 let sun_first = 0i32;
                 push_billboard(
                     &mut self.scratch,
                     sun_dir * 100.0,
                     24.0,
                     [0.0, 0.0, 1.0, 1.0],
-                    [1.0, 1.0, 1.0, 1.0],
+                    [1.0, 1.0, 1.0, shine],
                 );
                 let sun_count = self.scratch.len() as i32 - sun_first;
 
@@ -446,13 +463,14 @@ impl SkyRenderer {
                     -sun_dir * 100.0,
                     18.0,
                     [col, row, col + 0.25, row + 0.5],
-                    [0.95, 0.96, 1.0, 0.95],
+                    [0.95, 0.96, 1.0, 0.95 * shine],
                 );
                 let moon_count = self.scratch.len() as i32 - moon_first;
 
                 let cloud_first = self.scratch.len() as i32;
                 let day = celestial::day_plateau(angle);
                 let cloud_rgb = [0.18 + 0.80 * day, 0.20 + 0.78 * day, 0.25 + 0.74 * day];
+                let cloud_rgb = celestial::storm_tint(cloud_rgb, rain, thunder);
                 let cloud_y = 128.0 - camera_pos.y;
                 if cloud_y.abs() < 160.0 {
                     let cell_size = 12.0f32;
@@ -619,7 +637,7 @@ fn push_horizontal_quad(
     out.extend_from_slice(&[v0, v1, v2, v0, v2, v3]);
 }
 
-unsafe fn upload_rgba_texture(
+pub(super) unsafe fn upload_rgba_texture(
     gl: &glow::Context,
     width: u32,
     height: u32,

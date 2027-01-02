@@ -13,6 +13,7 @@ use gameplay::{
     mining::{hand_interaction_selection, verified_selection},
     movement::InteractionSample,
 };
+use particle_routing::in_rain;
 use protocol::PlayerGameMode;
 use semantic_input::Action;
 
@@ -193,11 +194,12 @@ fn use_frame(
         .air_use_selection(hand, selection, inventory_revision);
     let has = |needs| creative || hand_needs_met(player, world, needs, hand);
     let now_millis = scene.now_millis();
+    let height = physics.body_size()[1];
+    let wet = physics.in_water() || in_rain(scene.stream, sample.position, height, scene.rain);
     UseFrame {
         main_miss,
         hand,
-        // The client doesn't know where it rains, so only water counts as wet.
-        riptide: riptide_use(player, world, physics.in_water(), hand),
+        riptide: riptide_use(player, world, wet, hand),
         riptide_facing: RiptideFacing {
             rotation: scene.rotation,
             assisted: false,

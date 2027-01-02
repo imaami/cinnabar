@@ -75,6 +75,7 @@ fn effects() -> ParticleSystem {
             "v.emitter_particles_count",
         ),
         ("breaking_item_icon", "atlas.items", "v.num_particles"),
+        ("rain_splash_particle", "textures/particle/particles", "1"),
     ] {
         let effect = serde_json::json!({"particle_effect": {
             "description": {
@@ -95,13 +96,13 @@ fn effects() -> ParticleSystem {
 
 impl Play {
     /// A player who sees what flies through the air.
-    fn with_particles(mode: PlayerGameMode) -> Self {
+    pub(super) fn with_particles(mode: PlayerGameMode) -> Self {
         let mut play = Self::with(mode, painted());
         play.particles = Some(Particles::new(effects(), Some(Arc::new(icons()))));
         play
     }
 
-    fn flying(&self) -> usize {
+    pub(super) fn flying(&self) -> usize {
         self.particles.as_ref().unwrap().system.live_particles()
     }
 

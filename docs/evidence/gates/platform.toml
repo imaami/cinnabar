@@ -36,7 +36,7 @@ closes_when = "cinnabar-thea1200 draws everything that item frames hold like the
 id = "platform-thea1200-objects"
 kind = "defect"
 paths = ["packaging/thea1200/client/src/session/objects/items.rs", "packaging/thea1200/client/src/session/objects/thrown.rs"]
-summary = "cinnabar-thea1200 draws no enchantment glint, off-hand item, effect cloud or lightning, shows shields, tridents and spyglasses as their flat pictures and clocks and compasses in a single position, and keeps the wind of a wind charge from drifting."
+summary = "cinnabar-thea1200 draws no enchantment glint, off-hand item or effect cloud, shows shields, tridents and spyglasses as their flat pictures and clocks and compasses in a single position, and keeps the wind of a wind charge from drifting."
 closes_when = "cinnabar-thea1200 draws held, lying and thrown things like the desktop client."
 
 [[gap]]
@@ -68,24 +68,24 @@ summary = "cinnabar-thea1200 shows a death through the player's own eyes and not
 closes_when = "cinnabar-thea1200 shows the falling player from outside, and matched captures confirm the text of every cause."
 
 [[gap]]
-id = "platform-thea1200-riptide-rain"
-kind = "defect"
-paths = ["packaging/thea1200/client/src/session/interact_items.rs"]
-summary = "cinnabar-thea1200 does not know when it rains, so a riptide trident works only in water."
-closes_when = "cinnabar-thea1200 follows the weather and a riptide trident also works in rain."
+id = "platform-thea1200-weather"
+kind = "unverified"
+paths = ["packaging/thea1200/client/src/gles/sky.rs", "packaging/thea1200/client/src/session/weather.rs"]
+summary = "cinnabar-thea1200 estimates how far rain and thunder darken its flat clouds, and always sounds like the rain of the real client's plain graphics."
+closes_when = "The clouds of cinnabar-thea1200 follow the desktop client's rule, and a matched retail capture on a comparable device confirms how much rain it plays."
 
 [[gap]]
 id = "platform-thea1200-particles"
 kind = "defect"
 paths = ["packaging/thea1200/client/src/session/particles.rs"]
-summary = "cinnabar-thea1200 shows no particles of creatures' animations, of the player's own totem, of brushes, of rain and of server packs."
+summary = "cinnabar-thea1200 shows no particles of creatures' animations, of the player's own totem, of brushes and of server packs."
 closes_when = "cinnabar-thea1200 shows all particles that the desktop client shows."
 
 [[gap]]
 id = "platform-thea1200-sounds"
 kind = "defect"
 paths = ["packaging/thea1200/client/src/audio/mod.rs", "packaging/thea1200/client/src/session/hearing.rs"]
-summary = "cinnabar-thea1200 plays no music, records, weather, moods of caves, sounds of server packs, or sounds that go on, such as the hum under water and the wind of elytra."
+summary = "cinnabar-thea1200 plays no music, records, moods of caves, sounds of server packs, or sounds that go on, such as the hum under water and the wind of elytra."
 closes_when = "cinnabar-thea1200 plays everything that the desktop client plays."
 
 [[gap]]

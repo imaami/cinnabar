@@ -5,13 +5,14 @@ use super::happenings::Happenings;
 use super::interact::InteractionCue;
 use super::world_state::ActiveWorld;
 use anyhow::{Context as _, Result};
+use assets::facts::ParticleEffect;
 use assets::{RuntimeIconCatalog, RuntimeParticleAssets, carriers};
 use glam::Vec3;
 use particle_routing::{
     AmbientParticles, Routing, StreamParticleWorld, follow_bound_emitters, route_block_break,
     route_event, route_notice, spawn_local_bite, spawn_mining_cracks,
 };
-use particles::{DrawLists, ParticleSystem, ParticleView, crack_cadence_due};
+use particles::{DrawLists, ParticleSystem, ParticleView, crack_cadence_due, named_request};
 use sim::ParticleCollisionScratch;
 use sound_routing::{EchoLedger, EchoOrigin, predicts_bites};
 use std::path::Path;
@@ -118,6 +119,10 @@ impl Particles {
         }
         for notice in &happenings.notices {
             route_notice(system, &routing, notice);
+        }
+        for &splash in &happenings.splashes {
+            let effect = ParticleEffect::RainSplashParticle.identifier();
+            system.spawn(&named_request(effect, splash, None));
         }
         if crack_cadence_due(&mut self.crack_timer, seconds) {
             let target = world.interactions.mining.destroying_target();

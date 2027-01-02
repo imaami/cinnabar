@@ -21,14 +21,14 @@ confirmed:
 `meshing`, `client-world`, `client-ui`, `gameplay`, `sim`, `player-state`, `inventory`, `assets`,
 `render-model`, `semantic-input`, `particles`, `particle-routing`, `sound-routing`, `protocol`,
 `protocol-ids`, `bridge`) alongside static pure-Go ARM32 `bedrock-core` and `bedrock-local-server`
-binaries. Its native GLES 3.0 renderer draws the sky dome, sun/moon/stars, drifting clouds, terrain
-chunks (16-byte cube vertices and 24-byte model/liquid vertices with `GL_MAX_ARRAY_TEXTURE_LAYERS`
-sharding), block selection outlines, mining cracks, items in the hand and on the ground, thrown
-things, particles, remote actors, 2D HUD and pause menu, and mixes the sounds itself into SDL2's
-queue. `client-ui` lays out Bedrock's own JSON-UI inventory, crafting and container screens, as on
-the desktop, and `gles/screens.rs` draws them. To fit the console's memory, the client keeps only
-the definitions and artwork these screens use, and a font without Chinese, Japanese and Korean
-characters.
+binaries. Its native GLES 3.0 renderer draws the sky dome, sun/moon/stars, drifting clouds, rain,
+snow and lightning, terrain chunks (16-byte cube vertices and 24-byte model/liquid vertices with
+`GL_MAX_ARRAY_TEXTURE_LAYERS` sharding), block selection outlines, mining cracks, items in the hand
+and on the ground, thrown things, particles, remote actors, 2D HUD and pause menu, and mixes the
+sounds itself into SDL2's queue. `client-ui` lays out Bedrock's own JSON-UI inventory, crafting and
+container screens, as on the desktop, and `gles/screens.rs` draws them. To fit the console's memory,
+the client keeps only the definitions and artwork these screens use, and a font without Chinese,
+Japanese and Korean characters.
 
 ## Run locally on desktop Linux
 
@@ -132,10 +132,13 @@ Players who die read what killed them and come back with `Respawn`, to the bed t
 to the start of the world. Their things stay where they died.
 
 The world stands still while the Game Menu is open. It switches between Creative and Survival, keeps
-it always day (Bedrock's *Always Day*), sets the time of day and the brightness (50% by default, as
-in Bedrock), and saves and quits back to the Title Screen. Each world remembers its mode and *Always
-Day* in `worlds/<world>/cinnabar-world.txt`; the brightness holds for all of them and is kept in
-`cinnabar-options.txt`.
+it always day (Bedrock's *Always Day*), turns rain and storms off, sets the time of day and the
+brightness (50% by default, as in Bedrock), and saves and quits back to the Title Screen. Each world
+remembers its mode, *Always Day* and *Rain and Storms* in `worlds/<world>/cinnabar-world.txt`; the
+brightness holds for all of them and is kept in `cinnabar-options.txt`.
+
+Now and then it rains, or snows where it is cold. In a thunderstorm lightning strikes, hurts whoever
+stands close and sets wood on fire, as in Bedrock.
 
 Worlds are saved every two minutes, whenever the Game Menu opens and on quitting. Open the menu
 before switching the console off at the wall, or up to two minutes of play are lost.
@@ -160,7 +163,7 @@ into `assets/` beside `run.sh`:
   look like blocks in the hand)
 - `vanilla-v1.mcbeact` (arrows, firework rockets, End crystals, wind charges and experience orbs)
 - `vanilla-v1.mcbeatm` (sun, moon, clouds and the colors of fog, without which the Nether is black)
-- `vanilla-v1.mcbewth` (the sky of the End)
+- `vanilla-v1.mcbewth` (rain, snow and the sky of the End)
 - `vanilla-v1.mcbept` (pieces of breaking blocks, crumbs, smoke, falling leaves and the sparks of
   portals)
 - `vanilla-v1.mcbesnd` and `vanilla-v1.mcbeaud` (the sounds and how each of them is played; without

@@ -1,5 +1,6 @@
 //! Active Bedrock world state: ingress routing, 20 Hz vanilla simulation and interaction ticks.
 
+use crate::gles::sky::Storm;
 use crate::gles::textures::GpuTerrainTextures;
 use crate::mesh_expand::expand_chunk_mesh;
 use crate::session::backdrop::Place;
@@ -9,6 +10,7 @@ use crate::session::hearing::Hearing;
 use crate::session::interact::{InteractionState, PackDestroy, TickScene};
 use crate::session::items::PlayerItems;
 use crate::session::tick_clock::TickClock;
+use crate::session::weather::Weather;
 use crate::world_renderer::WorldRenderer;
 use actor_animation::EquipAnimation;
 use anyhow::{Context, Result, bail, ensure};
@@ -28,7 +30,7 @@ use gameplay::{
 };
 use glam::Vec3;
 use player_state::PlayerState;
-use protocol::{PlayerInputMode, WorldEvent};
+use protocol::{PlayerInputMode, WorldEnvironmentBootstrap, WorldEvent};
 use protocol_ids::Effect;
 use semantic_input::{Action, ActionSnapshot, HOTBAR_DIGIT_ACTIONS};
 use simulation_clock::TICK_DURATION;
@@ -58,7 +60,7 @@ pub struct BootstrapParams {
     pub base_game_version: protocol::BaseGameVersion,
     pub overworld_range: protocol::DimensionRange,
     pub offhand_parity: bool,
-    pub initial_time: i64,
+    pub environment: WorldEnvironmentBootstrap,
     pub render_distance: u8,
 }
 
@@ -85,6 +87,7 @@ pub struct ActiveWorld {
     pub clock: TickClock,
     pub world_time_ticks: i64,
     pub daylight_cycle: bool,
+    pub weather: Weather,
     pub walk_bob: f32,
     /// The player's arm as it takes up another item.
     pub arm: EquipAnimation,
@@ -212,8 +215,9 @@ impl ActiveWorld {
             curr_eye: initial_eye,
             sim_time: Duration::ZERO,
             clock: TickClock::new(Instant::now()),
-            world_time_ticks: params.initial_time,
+            world_time_ticks: params.environment.initial_time,
             daylight_cycle: true,
+            weather: Weather::new(&params.environment),
             walk_bob: 0.0,
             arm: EquipAnimation::default(),
             hearing: Hearing::default(),
@@ -245,14 +249,15 @@ impl ActiveWorld {
         blocks.runtime_id(0, x, y, z)
     }
 
-    /// Where `eye` is, whose surroundings look as bright as `brightness`.
-    pub fn place(&self, eye: Vec3, brightness: f32) -> Place {
+    /// Where `eye` is, whose surroundings look as bright as `brightness` and as they do in `storm`.
+    pub fn place(&self, eye: Vec3, brightness: f32, storm: Storm) -> Place {
         Place {
             dimension: self.stream.current_dimension(),
             medium: self.stream.camera_medium(eye.to_array()),
             brightness,
             fire_resistant: self.items.has_effect(Effect::FireResistance),
             time_ticks: self.world_time_ticks,
+            storm,
         }
     }
 
@@ -485,6 +490,7 @@ impl ActiveWorld {
             CommittedControlEvent::DaylightCycle { update, .. } => {
                 self.daylight_cycle = update.enabled;
             }
+            CommittedControlEvent::Weather { update, .. } => self.weather.change(update),
             CommittedControlEvent::TransactionRequest { .. }
             | CommittedControlEvent::LocalMovementEffect { .. }
             | CommittedControlEvent::LocalGameMode { .. }
@@ -496,8 +502,7 @@ impl ActiveWorld {
             | CommittedControlEvent::PlayerListChanged { .. }
             | CommittedControlEvent::DimensionChangeAck { .. }
             | CommittedControlEvent::Respawn { .. }
-            | CommittedControlEvent::WeatherCycle { .. }
-            | CommittedControlEvent::Weather { .. } => {}
+            | CommittedControlEvent::WeatherCycle { .. } => {}
         }
         if nonspatial {
             return leaves;
@@ -761,6 +766,7 @@ impl ActiveWorld {
             interactions.finish(&scene);
         }
         hand::tick(&mut self.arm, &self.items);
+        self.weather.tick(&self.stream, self.curr_eye.to_array());
         self.stream.advance_actor_interpolation_ticks(1);
         Ok(())
     }
@@ -780,6 +786,7 @@ impl ActiveWorld {
             ticker: &mut self.ticker,
             physics: &mut self.physics,
             effects: &self.effects,
+            rain: self.weather.rain(),
             rotation: self.rotation,
             sequence: self.last_sequence,
             net,

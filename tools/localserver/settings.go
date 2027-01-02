@@ -62,6 +62,9 @@ type settings struct {
 	// timeOfDay is the time of day every world opens at with its daylight cycle stopped, which
 	// parseTimeOfDay reads, or timeCycles to let it run; empty keeps the stored time and cycle.
 	timeOfDay string
+	// weather is the one of weatherKinds that every world opens with; empty keeps the stored weather
+	// and cycle.
+	weather string
 	// experiences is the directory of server Experience artifacts, empty for none; runtime is the
 	// experience-runtime binary that runs them.
 	experiences, runtime string
@@ -94,6 +97,7 @@ func parseSettings(args []string, stderr io.Writer) (settings, error) {
 	flags.StringVar(&s.generator, "generator", "flat", "flat or hills terrain")
 	flags.BoolVar(&s.starterKit, "starter-kit", false, "give creative players with an empty hotbar building blocks on join")
 	flags.StringVar(&s.timeOfDay, "time", "", "freeze every world at this time of day: ticks or "+strings.Join(timeNames(), ", ")+"; "+timeCycles+" resumes the daylight cycle")
+	flags.StringVar(&s.weather, "weather", "", "hold this weather in every world: clear, rain or thunder; "+weatherCycles+" resumes the weather cycle")
 	flags.DurationVar(&s.autosave, "autosave", 0, "save players and worlds this often and whenever paused; 0 saves players only on exit")
 	flags.IntVar(&s.chunkWorkers, "chunk-workers", defaultChunkWorkers, "background chunk generation workers per dimension (1..16)")
 	flags.IntVar(&s.maxChunkRadius, "max-chunk-radius", 255, "maximum view radius granted to players (2..255)")
@@ -173,6 +177,11 @@ func parseSettings(args []string, stderr io.Writer) (settings, error) {
 	}
 	if s.timeOfDay != "" && s.timeOfDay != timeCycles {
 		if _, err := parseTimeOfDay(s.timeOfDay); err != nil {
+			return settings{}, err
+		}
+	}
+	if s.weather != "" {
+		if err := parseWeather(s.weather); err != nil {
 			return settings{}, err
 		}
 	}
@@ -303,6 +312,9 @@ func (s settings) applyTo(worlds ...*world.World) {
 		default:
 			ticks, _ := parseTimeOfDay(s.timeOfDay)
 			freezeTime(w, ticks)
+		}
+		if s.weather != "" {
+			setWeather(w, s.weather)
 		}
 	}
 }

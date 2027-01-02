@@ -2,6 +2,7 @@
 
 mod particle_tests;
 mod sound_tests;
+mod weather_tests;
 
 use super::backdrop::Place;
 use super::happenings::Happenings;
@@ -11,6 +12,7 @@ use super::test_world::{PLAYER, air_column, block_change, receive, sleep, wire_i
 use super::world_state::{ActiveWorld, BootstrapParams};
 use super::{hand, item_facts};
 use crate::audio::SoundOrder;
+use crate::gles::sky::Storm;
 use crate::input::{InputHost, MenuEvent};
 use crate::screens::tests::local_assets;
 use assets::equipment::CompiledItemUseOverlay;
@@ -34,7 +36,7 @@ use protocol::{
     NETHER_DIMENSION_ID, NetworkItemStack, OVERWORLD_DIMENSION_ID, OpenSignEvent,
     PLAYER_INVENTORY_SLOTS, PLAYER_INVENTORY_WINDOW_ID, Packet, PhysicsSendIdentity,
     PlayerGameMode, RespawnEvent, TextCategory, TextEvent, TextKind, UiEvent, WorldBootstrap,
-    WorldEvent, session_wire,
+    WorldEnvironmentBootstrap, WorldEvent, session_wire,
 };
 use protocol_ids::Effect;
 use semantic_input::{Action, ActionPhase, ActionSnapshot, identity::InputSequence};
@@ -115,7 +117,14 @@ impl Play {
             base_game_version: BaseGameVersion::parse("*"),
             overworld_range: protocol::vanilla_dimension_range(0).unwrap(),
             offhand_parity: false,
-            initial_time: 6_000,
+            environment: WorldEnvironmentBootstrap {
+                initial_time: 6_000,
+                day_cycle_lock_time: 0,
+                daylight_cycle_enabled: true,
+                weather_cycle_enabled: true,
+                rain_level: 0.0,
+                lightning_level: 0.0,
+            },
             render_distance: 2,
         };
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/assets/data");
@@ -135,11 +144,7 @@ impl Play {
             particles: None,
         };
         play.receive(air_column(&play.world.stream));
-        for x in 6..=10 {
-            for z in 6..=12 {
-                play.set_block([x, 0, z], "minecraft:stone");
-            }
-        }
+        play.lay_floor();
         play.tick(4);
         assert_eq!(play.world.current_eye().y, EYE[1], "the floor holds");
         play
@@ -151,6 +156,15 @@ impl Play {
 
     fn set_block(&mut self, position: [i32; 3], name: &str) {
         self.receive(block_change(&self.world.stream, position, name));
+    }
+
+    /// Puts stone under the player and around them.
+    fn lay_floor(&mut self) {
+        for x in 6..=10 {
+            for z in 6..=12 {
+                self.set_block([x, 0, z], "minecraft:stone");
+            }
+        }
     }
 
     /// Puts someone two blocks to the south.
@@ -314,13 +328,15 @@ impl Play {
 
     /// Runs `ticks`, whose input the server acknowledges, and returns what was sent.
     fn tick(&mut self, ticks: u32) -> Vec<Sent> {
+        let mut sent = Vec::new();
         for tick in 1..=ticks {
             self.step();
             if tick % self.ticks_per_frame == 0 {
                 self.show();
             }
+            sent.extend(self.sent.drain().iter().filter_map(Sent::read));
         }
-        self.sent.drain().iter().filter_map(Sent::read).collect()
+        sent
     }
 
     fn step(&mut self) {
@@ -341,7 +357,7 @@ impl Play {
             admission_id: 0,
             reanchor_epoch: ticker.reanchor_epoch(),
         };
-        (0..256).any(|admission_id| {
+        (0..4_096).any(|admission_id| {
             ticker.acknowledge_physics_send(PhysicsSendIdentity {
                 admission_id,
                 ..identity
@@ -357,7 +373,7 @@ impl Play {
             let seconds = self.ticks_per_frame as f32 * 0.05;
             particles.follow(&self.world, &happenings, &view, seconds);
         }
-        for order in self.world.hear(&happenings, &sound_tests::TABLES, 0.0) {
+        for order in self.world.hear(&happenings, &sound_tests::TABLES, || 0.0) {
             let SoundOrder::Start(request) = order else {
                 panic!("{order:?}");
             };
@@ -648,13 +664,14 @@ fn the_eye_knows_its_place() {
     let blocks = RuntimeAssets::decode(&blocks).unwrap();
     let mut play = Play::with(PlayerGameMode::Creative, blocks);
     let eye = play.world.current_eye();
-    let place = |play: &Play| play.world.place(eye, 1.0);
+    let place = |play: &Play| play.world.place(eye, 1.0, Storm::default());
     let outside = Place {
         dimension: OVERWORLD_DIMENSION_ID,
         medium: CameraMedium::Air,
         brightness: 1.0,
         fire_resistant: false,
         time_ticks: play.world.world_time_ticks,
+        storm: Storm::default(),
     };
     assert_eq!(place(&play), outside);
     for (block, medium) in [
