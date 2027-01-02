@@ -2531,6 +2531,7 @@ dependencies = [
 name = "cinnabar-thea1200"
 version = "0.4.6"
 dependencies = [
+ "actor-animation",
  "anyhow",
  "assets",
  "block-entity-presentation",

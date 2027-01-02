@@ -3,7 +3,7 @@
 use super::*;
 use crate::input::{InputFocus, InputHost};
 use crate::sdl::{SdlEvent, TypedText};
-use crate::session::items::PlayerItems;
+use crate::session::{item_facts, items::PlayerItems};
 use assets::RuntimeUiAssets;
 use client_ui::test_support::rasterize;
 use client_ui::ui_runtime::presentation::forms::container_screen_reference;
@@ -73,7 +73,7 @@ pub(crate) fn hud(dir: &Path) -> Arc<RuntimeHudCatalog> {
 }
 
 fn load(dir: &Path, skin: Arc<[u8]>) -> Screens {
-    Screens::load(dir, hud(dir), icons(dir), skin).unwrap()
+    Screens::load(dir, hud(dir), icons(dir), skin, item_facts::load(dir)).unwrap()
 }
 
 /// A player standing in a world with every vanilla item, before any screen is open.

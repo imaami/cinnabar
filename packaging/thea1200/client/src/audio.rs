@@ -26,6 +26,9 @@ pub enum SoundEffect {
     UiClick,
     Pickup,
     Splash,
+    Bite,
+    Gulp,
+    Burp,
 }
 
 struct ActiveVoice {
@@ -61,6 +64,9 @@ impl SoundMixer {
         fallbacks.insert(SoundEffect::UiClick, synth_thud(640.0, 28, 0.20, false));
         fallbacks.insert(SoundEffect::Pickup, synth_chime(580.0, 920.0, 80, 0.22));
         fallbacks.insert(SoundEffect::Splash, synth_thud(260.0, 120, 0.20, true));
+        fallbacks.insert(SoundEffect::Bite, synth_thud(190.0, 60, 0.20, true));
+        fallbacks.insert(SoundEffect::Gulp, synth_thud(240.0, 80, 0.20, false));
+        fallbacks.insert(SoundEffect::Burp, synth_thud(90.0, 160, 0.20, true));
         Self {
             bank,
             cache: HashMap::new(),
@@ -167,6 +173,13 @@ impl SoundMixer {
             SoundEffect::UiClick => &["sounds/random/click"],
             SoundEffect::Pickup => &["sounds/random/pop"],
             SoundEffect::Splash => &["sounds/liquid/splash", "sounds/liquid/swim1"],
+            SoundEffect::Bite => &[
+                "sounds/random/eat1",
+                "sounds/random/eat2",
+                "sounds/random/eat3",
+            ],
+            SoundEffect::Gulp => &["sounds/random/drink"],
+            SoundEffect::Burp => &["sounds/random/burp"],
         };
         let path = candidates[self.next_pick(candidates.len())];
         self.load_bank_path(path)

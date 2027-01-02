@@ -3,16 +3,18 @@
 use crate::loader::Loader;
 use crate::screens::Screens;
 use crate::session::block_entities::BlockEntities;
-use assets::{RuntimeHudCatalog, RuntimeIconCatalog};
+use assets::{RuntimeEquipmentCatalog, RuntimeHudCatalog, RuntimeIconCatalog};
 use std::path::Path;
 use std::sync::Arc;
 
 /// Starts to read the models of chests, beds and signs, and then the inventory screens. A bundle
-/// without their files plays without them. `skin` is the player's.
+/// without their files plays without them. `skin` is the player's, and `armor` has the pictures of
+/// what the player wears over it.
 pub fn load(
     assets_dir: Option<&Path>,
     pictures: Option<(Arc<RuntimeHudCatalog>, Arc<RuntimeIconCatalog>)>,
     skin: Arc<[u8]>,
+    armor: Option<Arc<RuntimeEquipmentCatalog>>,
 ) -> (Loader<BlockEntities>, Loader<Screens>) {
     let (to_world, block_entities) = Loader::pair();
     let (to_ui, screens) = Loader::pair();
@@ -26,7 +28,7 @@ pub fn load(
             let Some((hud, icons)) = pictures else {
                 return;
             };
-            match Screens::load(&dir, hud, icons, skin) {
+            match Screens::load(&dir, hud, icons, skin, armor) {
                 Ok(loaded) => drop(to_ui.send(Box::new(loaded))),
                 Err(error) => eprintln!("no inventory screens: {error:#}"),
             }
@@ -47,7 +49,7 @@ mod tests {
         let skin = crate::skin::load(Some(&dir)).rgba8;
         let start = |files: &Path| {
             let pictures = (hud(&dir), icons(&dir));
-            load(Some(files), Some(pictures), skin.as_slice().into())
+            load(Some(files), Some(pictures), skin.as_slice().into(), None)
         };
         let (mut block_entities, mut screens) = start(&dir);
         eventually("the artwork to load", || {

@@ -50,15 +50,6 @@ pub fn load_language(assets_dir: &Path) -> Option<Arc<RuntimeLangCatalog>> {
     }
 }
 
-/// The pictures of worn armor, if the bundle has them.
-fn load_armor(assets_dir: &Path) -> Option<Arc<RuntimeEquipmentCatalog>> {
-    let bytes = std::fs::read(assets_dir.join(carriers::EQUIPMENT.output)).ok()?;
-    RuntimeEquipmentCatalog::decode(&bytes)
-        .inspect_err(|error| eprintln!("the player's figure wears no armor: {error}"))
-        .ok()
-        .map(Arc::new)
-}
-
 /// The definitions and artwork of the screens the console shows.
 fn load_definitions(world: &Path) -> Result<PreparedJsonUi> {
     let LoadedUiAssets { assets, item_glint } = require_ui_assets(world)?;
@@ -100,12 +91,14 @@ pub struct Screens {
 }
 
 impl Screens {
-    /// Reads the font and screen files in `assets_dir`. `skin` is the player's.
+    /// Reads the font and screen files in `assets_dir`. `skin` is the player's, whose figure wears
+    /// the pictures of `armor`.
     pub fn load(
         assets_dir: &Path,
         hud: Arc<RuntimeHudCatalog>,
         icons: Arc<RuntimeIconCatalog>,
         skin: Arc<[u8]>,
+        armor: Option<Arc<RuntimeEquipmentCatalog>>,
     ) -> Result<Self> {
         let world = assets_dir.join(carriers::WORLD.output);
         let font = trim::keep_alphabets(&startup::load_font_assets(&world)?.into_runtime());
@@ -116,7 +109,6 @@ impl Screens {
             workers: true,
         };
         let mut screens = Self::new(font.into(), definitions, hud, icons, skin, work)?;
-        let armor = load_armor(assets_dir);
         screens.presentation.set_equipment_catalog(armor);
         Ok(screens)
     }

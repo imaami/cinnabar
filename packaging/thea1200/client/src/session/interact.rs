@@ -1,7 +1,8 @@
 //! Crosshair aiming, block breaking, melee attacks and swing animation at vanilla 20 Hz timing.
 
-use super::interact_blocks;
 use super::items::PlayerItems;
+use super::{interact_blocks, interact_items};
+use actor_animation::LocalSwingProgress;
 use anyhow::Result;
 use assets::compiled::block_destroy::{BlockDestroyFacts, builtin_destroy_facts};
 use chunk_pipeline::WorldStream;
@@ -43,6 +44,9 @@ pub enum InteractionCue {
     BlockBreak,
     BlockPlace,
     Swing,
+    Bite,
+    Gulp,
+    Burp,
 }
 
 /// One tick's view ray and ticked feet position used for reach trimming.
@@ -136,7 +140,7 @@ pub struct TickScene<'a> {
     pub collisions: &'a PhysicsCollisionRegistries,
     pub items: &'a mut PlayerItems,
     pub ticker: &'a mut MovementTicker,
-    pub physics: &'a LocalPhysicsController,
+    pub physics: &'a mut LocalPhysicsController,
     pub effects: &'a LocalMovementEffectTimeline,
     pub rotation: [f32; 2],
     pub sequence: u64,
@@ -173,7 +177,8 @@ pub struct InteractionState {
     pub aim: Option<Aim>,
     target: Option<Target>,
     pub cues: Vec<InteractionCue>,
-    swing_visual: f32,
+    /// The arm's swing at the last two ticks.
+    swing: LocalSwingProgress,
     local_crack: Option<([i32; 3], f32)>,
 }
 
@@ -189,7 +194,7 @@ impl InteractionState {
             aim: None,
             target: None,
             cues: Vec::new(),
-            swing_visual: 0.0,
+            swing: Default::default(),
             local_crack: None,
         }
     }
@@ -198,14 +203,7 @@ impl InteractionState {
         std::mem::take(&mut self.cues)
     }
 
-    pub fn trigger_swing(&mut self) {
-        self.swing_visual = 1.0;
-    }
-
     pub fn advance_visuals(&mut self, dt_seconds: f32) {
-        if self.swing_visual > 0.0 {
-            self.swing_visual = (self.swing_visual - dt_seconds * 4.5).max(0.0);
-        }
         if let Some((pos, _)) = self.mining.destroying_target() {
             let next = match self.local_crack {
                 Some((prev, progress)) if prev == pos => (progress + dt_seconds * 0.7).min(0.95),
@@ -217,13 +215,9 @@ impl InteractionState {
         }
     }
 
-    /// Swing progress in `0.0..=1.0` (`0` = rest, `>0` = swinging).
-    pub fn swing_progress(&self) -> f32 {
-        if self.swing_visual > 0.0 {
-            1.0 - self.swing_visual
-        } else {
-            0.0
-        }
+    /// How far the arm has swung, from 0 to 1, when `partial_tick` of the next tick has passed.
+    pub fn swing_progress(&self, partial_tick: f32) -> f32 {
+        self.swing.bedrock_progress(partial_tick)
     }
 
     /// The block in the crosshair, if one is within reach.
@@ -291,23 +285,51 @@ impl InteractionState {
         });
     }
 
-    /// Runs pre-movement interactions (drops, block placement/use, held-break completion).
-    pub fn before_movement(&mut self, scene: &mut TickScene<'_>, drop: Option<bool>) -> Result<()> {
+    /// Runs what precedes the tick's movement: a drop, the use of a block or item, and the break
+    /// that it finishes. Returns whether the use of an item still waits for the tick's attack.
+    pub fn before_movement(
+        &mut self,
+        scene: &mut TickScene<'_>,
+        drop: Option<bool>,
+    ) -> Result<bool> {
         self.item_use.synchronize(scene.ticker.session_generation());
         self.synchronize_swings(scene);
         if let Some(whole_stack) = drop
             && !scene.menu_open
-            && scene.items.throw_selected(whole_stack)
         {
-            scene.items.flush(scene.net, scene.now_millis())?;
-            self.trigger_swing();
+            self.drop_item(scene, whole_stack)?;
+        }
+        interact_blocks::use_block(self, scene)?;
+        // One press uses the block in view or else the held item. An attack made with it
+        // resolves first and may hold it off.
+        let waits =
+            scene.actions.phases[Action::Attack as usize].pressed || self.melee.press_pending();
+        if !waits {
+            interact_items::use_item(self, scene);
+        }
+        interact_items::adopt_server_use(self, scene);
+        self.finish_held_break(scene)?;
+        Ok(waits)
+    }
+
+    fn drop_item(&mut self, scene: &mut TickScene<'_>, whole_stack: bool) -> Result<()> {
+        if !scene.items.throw_selected(whole_stack) {
+            return Ok(());
+        }
+        scene.items.flush(scene.net, scene.now_millis())?;
+        let Some(pose) = scene.ticker.build_action_state() else {
+            return Ok(());
+        };
+        let tick = pose.tick.saturating_add(1);
+        let completed = scene.ticker.completed_tick();
+        let effects = scene.effects.mining_tick(tick, completed).0;
+        if self.swings.try_swing_before_tick(tick, effects) {
+            // A lost swing is only animation, so a full queue does not retry it.
             let _ = scene.net.send_inventory_packet(protocol::swing_arm_packet(
                 scene.world().local_player_runtime_id(),
                 protocol::SwingSource::DropItem,
             ));
         }
-        interact_blocks::use_block(self, scene)?;
-        self.finish_held_break(scene)?;
         Ok(())
     }
 
@@ -348,11 +370,8 @@ impl InteractionState {
             _ => {}
         }
 
-        if attack.is_some() || (held && target.is_some()) {
-            self.trigger_swing();
-            if attack.is_some() {
-                self.cues.push(InteractionCue::Swing);
-            }
+        if attack.is_some() {
+            self.cues.push(InteractionCue::Swing);
         }
 
         let authority = Self::breaking_authority(scene);
@@ -399,9 +418,16 @@ impl InteractionState {
         Ok(())
     }
 
-    /// Retains the latest ticked aim ray for the next tick's presses.
+    /// Uses the item whose press `before_movement` left waiting for the attack.
+    pub fn use_waiting_item(&mut self, scene: &mut TickScene<'_>) {
+        interact_items::use_item(self, scene);
+    }
+
+    /// Keeps the tick's swing for drawing and its view for the presses of the next tick.
     pub fn finish(&mut self, scene: &TickScene<'_>) {
-        self.swings
+        interact_items::hear_meal(self, scene);
+        self.swing = self
+            .swings
             .published_progress(scene.ticker.completed_tick());
         self.aim = Aim::from_physics(scene.physics, scene.rotation, scene.input_mode);
     }
@@ -411,7 +437,7 @@ impl InteractionState {
             .vetoes_build_action(&scene.items.player, Some(scene.world()))
     }
 
-    fn synchronize_swings(&mut self, scene: &TickScene<'_>) {
+    pub(super) fn synchronize_swings(&mut self, scene: &TickScene<'_>) {
         self.swings.sync_ticks(
             scene.ticker.interaction_authority_identity(),
             scene.ticker.completed_tick(),

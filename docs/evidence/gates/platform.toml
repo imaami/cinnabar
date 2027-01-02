@@ -33,6 +33,13 @@ summary = "cinnabar-thea1200 draws no beacon beams, no plants in flower pots, an
 closes_when = "cinnabar-thea1200 draws the same parts of these blocks as the desktop client."
 
 [[gap]]
+id = "platform-thea1200-riptide-rain"
+kind = "defect"
+paths = ["packaging/thea1200/client/src/session/interact_items.rs"]
+summary = "cinnabar-thea1200 does not know when it rains, so a riptide trident works only in water."
+closes_when = "cinnabar-thea1200 follows the weather and a riptide trident also works in rain."
+
+[[gap]]
 id = "platform-browser-client"
 kind = "defect"
 paths = ["crates/session-scope", "web/client"]

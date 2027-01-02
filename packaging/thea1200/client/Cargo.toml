@@ -7,12 +7,14 @@ publish = false
 
 [package.metadata.cinnabar]
 reads = [
+    "crates/assets/data",
     "crates/assets/data/block-physics-v2259.bin",
     "packaging/thea1200/README.md",
     "packaging/thea1200/build-armhf.sh",
 ]
 
 [dependencies]
+actor-animation = { path = "../../../crates/actor-animation" }
 anyhow.workspace = true
 assets = { path = "../../../crates/assets" }
 block-entity-presentation = { path = "../../../crates/block-entity-presentation" }
@@ -54,7 +56,9 @@ world = { path = "../../../crates/world" }
 libc = "0.2"
 
 [dev-dependencies]
+client-session = { path = "../../../crates/client-session", features = ["test-support"] }
 client-ui = { path = "../../../crates/client-ui", features = ["test-support"] }
+gameplay = { path = "../../../crates/gameplay", features = ["test-support"] }
 protocol = { path = "../../../crates/protocol", features = ["test-support"] }
 test-time = { path = "../../../crates/test-time" }
 ui-engine = { path = "../../../crates/ui-engine", features = ["test-support"] }

@@ -14,15 +14,14 @@ use crate::menu::{MenuCommand, MenuState, PauseView};
 use crate::options::Options;
 use crate::screens::{self, Devices, Screens};
 use crate::sdl::Window;
-use crate::session::artwork;
 use crate::session::core_process::{CoreConnection, OwnedCore};
 use crate::session::items::PlayerItems;
-use crate::session::lighting::world_lightmap;
+use crate::session::lighting::WorldLight;
 use crate::session::local_server::OwnedLocalServer;
 use crate::session::painter::{Moment, Terrain, WorldPainter};
 use crate::session::tick_input::TickInput;
 use crate::session::world_state::{ActiveWorld, BootstrapParams};
-use crate::session::{apply_look_delta, camera_view_proj};
+use crate::session::{apply_look_delta, artwork, camera_view_proj, item_facts};
 use crate::skin;
 use crate::world_renderer::WorldRenderer;
 use crate::worlds::{WorldEntry, device_profile_file, open_world, save_world};
@@ -31,6 +30,7 @@ use assets::{RuntimeAssets, RuntimeAtmosphereAssets};
 use client_session::{NetworkConfig, NetworkControlEvent, PreparedSession};
 use glam::Vec3;
 use protocol::{ClientRandomId, LoginSettings, PlayerInputMode};
+use protocol_ids::Effect;
 use simulation_clock::identity::SessionGeneration;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -138,10 +138,13 @@ pub fn run_live(
     let mut hud_assets = HudAssets::load(gl, &ui_renderer, config.assets_dir.as_deref());
     let mut audio = SoundMixer::load(config.assets_dir.as_deref());
     let player_skin = skin::load(config.assets_dir.as_deref());
+    let assets_dir = config.assets_dir.as_deref();
+    let item_facts = assets_dir.and_then(item_facts::load);
     let (block_entities, mut screens) = artwork::load(
         config.assets_dir.as_deref(),
         hud_assets.pictures.clone().zip(hud_assets.icons.clone()),
         player_skin.rgba8.as_slice().into(),
+        item_facts.clone(),
     );
     let mut world_painter =
         WorldPainter::new(gl, atmosphere.as_ref(), block_entities).map_err(anyhow::Error::msg)?;
@@ -213,6 +216,7 @@ pub fn run_live(
     let mut last_frame = started;
     let mut show_debug = false;
     let mut was_underwater = false;
+    let mut shown_light = None;
     let mut smoothed_fps = 50.0f32;
     let fog_end = f32::from(config.render_distance).max(3.0) * 16.0;
 
@@ -303,12 +307,7 @@ pub fn run_live(
                             local.update(|saved| saved.always_day = false);
                         }
                     }
-                    MenuCommand::SetBrightness(brightness) => {
-                        options.brightness = brightness;
-                        if let Some(active) = &mut world {
-                            active.lightmap_dirty = true;
-                        }
-                    }
+                    MenuCommand::SetBrightness(brightness) => options.brightness = brightness,
                     MenuCommand::Quit => {
                         set_paused(config.local.as_mut(), world.as_mut(), false);
                         break;
@@ -380,6 +379,9 @@ pub fn run_live(
                         )?;
                         if let Some(language) = &language {
                             active.items.ui.set_lang_catalog(Arc::clone(language));
+                        }
+                        if let Some(facts) = &item_facts {
+                            item_facts::install(&mut active, facts);
                         }
                         world = Some(active);
                         ensure!(network.finish_loading(), "loading queue full");
@@ -478,7 +480,9 @@ pub fn run_live(
                     );
                 }
                 for control in active.stream.take_committed_controls() {
-                    active.apply_control(control, &network, renderer, gl);
+                    if active.apply_control(control, &network) {
+                        renderer.clear(gl);
+                    }
                 }
                 for ui_event in active.stream.take_committed_ui() {
                     active.items.commit_ui_event(ui_event, now);
@@ -523,10 +527,12 @@ pub fn run_live(
                 }
                 network.flush_frame();
 
-                if active.lightmap_dirty {
-                    let light = world_lightmap(active.world_time_ticks, options.brightness);
-                    textures.update_lightmap(gl, light);
-                    active.lightmap_dirty = false;
+                let night_vision = active.items.has_effect(Effect::NightVision);
+                let light =
+                    WorldLight::new(active.world_time_ticks, options.brightness, night_vision);
+                if shown_light != Some(light) {
+                    textures.update_lightmap(gl, light.lightmap());
+                    shown_light = Some(light);
                 }
 
                 let render_now = Instant::now();

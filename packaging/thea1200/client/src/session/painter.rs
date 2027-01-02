@@ -123,7 +123,7 @@ impl WorldPainter {
             textures,
             held.as_ref().map(|held| held.identifier.as_str()),
             held.as_ref().map_or(0, |held| held.block_runtime_id),
-            world.interactions.swing_progress(),
+            world.interactions.swing_progress(moment.partial_tick),
             world.walk_bob,
         );
         draw_calls

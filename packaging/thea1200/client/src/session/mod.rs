@@ -6,10 +6,14 @@ pub mod client;
 pub mod core_process;
 pub mod interact;
 mod interact_blocks;
+mod interact_items;
+pub mod item_facts;
 pub mod items;
 mod lighting;
 pub mod local_server;
 mod painter;
+#[cfg(test)]
+mod play_tests;
 #[cfg(test)]
 mod test_world;
 mod tick_clock;

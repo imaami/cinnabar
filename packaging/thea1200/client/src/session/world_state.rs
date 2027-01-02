@@ -13,6 +13,7 @@ use chunk_pipeline::{WorldMeshChange, WorldStream};
 use client_session::{NetworkHandle, PacketSendError, WorldIngress};
 use client_world::{CommittedControlEvent, DimensionTransfer};
 use gameplay::{
+    item_use::selection::progress_animation,
     movement::{
         LocalMovementEffectTimeline, LocalMovementSpeedAuthority, LocalPhysicsController,
         LocomotionState, MovementSendError, MovementTicker, PhysicsAuthorityGate, PhysicsFrameHold,
@@ -77,7 +78,6 @@ pub struct ActiveWorld {
     pub clock: TickClock,
     pub world_time_ticks: i64,
     pub daylight_cycle: bool,
-    pub lightmap_dirty: bool,
     pub walk_bob: f32,
     last_step_bucket: i32,
     last_sequence: u64,
@@ -205,7 +205,6 @@ impl ActiveWorld {
             clock: TickClock::new(Instant::now()),
             world_time_ticks: params.initial_time,
             daylight_cycle: true,
-            lightmap_dirty: true,
             walk_bob: 0.0,
             last_step_bucket: 0,
             last_sequence: 0,
@@ -354,13 +353,13 @@ impl ActiveWorld {
         Ok(())
     }
 
+    /// Applies what the server ordered. Returns whether the player left for another dimension, so
+    /// that nothing drawn of the old one remains.
     pub fn apply_control(
         &mut self,
         control: CommittedControlEvent,
         net: &NetworkHandle<usize>,
-        renderer: &mut WorldRenderer,
-        gl: &glow::Context,
-    ) {
+    ) -> bool {
         let session = self.ticker.session_generation();
         let actor = self.stream.authority().local_player_runtime_id();
         if let CommittedControlEvent::DimensionChangeAck {
@@ -368,15 +367,16 @@ impl ActiveWorld {
         } = control
         {
             self.transfer.acknowledge(dimension_epoch);
-            return;
+            return false;
         }
+        let leaves = matches!(control, CommittedControlEvent::ChangeDimension { .. });
         let nonspatial = self.respawn.consume_nonspatial_phase(
             session,
             &control,
             actor,
             &mut self.ticker,
             &mut self.physics,
-            None,
+            Some(&mut self.interactions.item_use),
         );
         match &control {
             CommittedControlEvent::LocalDeath { .. } => {
@@ -392,8 +392,8 @@ impl ActiveWorld {
                 change,
                 resolved,
             } => {
-                renderer.clear(gl);
                 self.interactions.suspend();
+                self.interactions.item_use.cancel_for_respawn();
                 self.transfer.begin(
                     session,
                     *sequence,
@@ -443,7 +443,6 @@ impl ActiveWorld {
             }
             CommittedControlEvent::SetTime { update, .. } => {
                 self.world_time_ticks = i64::from(update.time);
-                self.lightmap_dirty = true;
             }
             CommittedControlEvent::WorldClocks { update, .. } => {
                 let time = match update {
@@ -451,7 +450,6 @@ impl ActiveWorld {
                     protocol::WorldClockUpdateEvent::Sync(state) => state.time,
                 };
                 self.world_time_ticks = i64::from(time);
-                self.lightmap_dirty = true;
             }
             CommittedControlEvent::DaylightCycle { update, .. } => {
                 self.daylight_cycle = update.enabled;
@@ -472,7 +470,7 @@ impl ActiveWorld {
             | CommittedControlEvent::Weather { .. } => {}
         }
         if nonspatial {
-            return;
+            return leaves;
         }
         let dimension = self.stream.authority().current_dimension();
         let transferring = self.transfer.active();
@@ -492,6 +490,7 @@ impl ActiveWorld {
             self.prev_eye = eye;
             self.curr_eye = eye;
         }
+        leaves
     }
 
     /// Runs one vanilla 20 Hz simulation + interaction tick and returns any new sound cues.
@@ -506,9 +505,6 @@ impl ActiveWorld {
         self.sim_time += TICK_DURATION;
         if self.daylight_cycle {
             self.world_time_ticks = self.world_time_ticks.wrapping_add(1);
-            if self.world_time_ticks % 20 == 0 {
-                self.lightmap_dirty = true;
-            }
         }
         self.items.flush(net, self.now_millis())?;
 
@@ -548,26 +544,14 @@ impl ActiveWorld {
             withhold_input,
         });
 
-        // 1. Pre-movement interactions (drops, block placement/use, held-break completion).
-        if hold.is_none() {
-            let mut scene = TickScene {
-                stream: &mut self.stream,
-                collisions: &self.physics_tables,
-                items: &mut self.items,
-                ticker: &mut self.ticker,
-                physics: &self.physics,
-                effects: &self.effects,
-                rotation: self.rotation,
-                sequence: self.last_sequence,
-                net,
-                actions,
-                input_mode,
-                menu_open,
-                now: self.sim_time,
-            };
-            self.interactions.before_movement(&mut scene, drop_item)?;
-        } else {
+        // 1. What precedes movement: drops, the use of blocks and items, and a finished break.
+        let frozen = hold.is_some();
+        let mut item_waits = false;
+        if frozen {
             self.interactions.suspend();
+        } else {
+            let (interactions, mut scene) = self.scene(net, actions, input_mode, menu_open);
+            item_waits = interactions.before_movement(&mut scene, drop_item)?;
         }
 
         // 2. Vanilla movement & collision step.
@@ -640,7 +624,11 @@ impl ActiveWorld {
             always_sprint: false,
             toggle_sneak: false,
             touch_auto_jump: false,
-            facts: local_facts::read(Some(&self.items.player), self.stream.authority(), false),
+            facts: local_facts::read(
+                Some(&self.items.player),
+                self.stream.authority(),
+                self.interactions.item_use.is_using(),
+            ),
             item_use_modifier: self.interactions.item_use.movement_modifier(),
             hold,
         };
@@ -676,31 +664,9 @@ impl ActiveWorld {
         }
 
         // 3. Post-movement attack & mining attached to the exact stepped tick.
-        if hold.is_none() {
-            let mut scene = TickScene {
-                stream: &mut self.stream,
-                collisions: &self.physics_tables,
-                items: &mut self.items,
-                ticker: &mut self.ticker,
-                physics: &self.physics,
-                effects: &self.effects,
-                rotation: self.rotation,
-                sequence: self.last_sequence,
-                net,
-                actions,
-                input_mode,
-                menu_open,
-                now: self.sim_time,
-            };
-            self.interactions.attack(&mut scene)?;
-            self.interactions.finish(&scene);
-        }
-        for cue in self.interactions.take_cues() {
-            sounds.push(match cue {
-                InteractionCue::BlockBreak => SoundEffect::BlockBreak,
-                InteractionCue::BlockPlace => SoundEffect::BlockPlace,
-                InteractionCue::Swing => SoundEffect::Swing,
-            });
+        if !frozen {
+            let (interactions, mut scene) = self.scene(net, actions, input_mode, menu_open);
+            interactions.attack(&mut scene)?;
         }
 
         // 4. Sync prediction & flush PlayerAuthInput.
@@ -732,18 +698,79 @@ impl ActiveWorld {
             outbox_drops: self.ticker.dropped_tick_count(),
             free_camera_packet_count: self.ticker.sent_free_camera_packet_count(),
         };
+        let (player, world) = (&self.items.player, self.stream.authority());
+        let item_use = &mut self.interactions.item_use;
+        let using = item_use.progress_selection(player);
+        let animation = using
+            .as_ref()
+            .and_then(|using| progress_animation(player, world, using));
+        let player_id = world.local_player_runtime_id();
         match flush_player_auth_inputs_guarded(
             &mut self.ticker,
             1,
             Some(context),
-            |identity, packet, guard, _| net.send_physics_packet(identity, packet, guard),
+            |identity, packet, guard, _| {
+                item_use.send_progress_tick(
+                    identity.tick.get(),
+                    player_id,
+                    using.as_ref(),
+                    animation,
+                    |packet| net.send_inventory_packet(packet),
+                )?;
+                net.send_physics_packet(identity, packet, guard)
+            },
         ) {
             Ok(_) | Err(MovementSendError::Transport(PacketSendError::Full(_))) => {}
             Err(error) => bail!("failed to send PlayerAuthInput: {error:?}"),
         }
         let _ = self.ticker.take_tick_evidence();
+
+        // 5. An item that waited for the attack, and the view that the next presses aim along.
+        if !frozen {
+            let (interactions, mut scene) = self.scene(net, actions, input_mode, menu_open);
+            if item_waits {
+                interactions.use_waiting_item(&mut scene);
+            }
+            interactions.finish(&scene);
+        }
+        for cue in self.interactions.take_cues() {
+            sounds.push(match cue {
+                InteractionCue::BlockBreak => SoundEffect::BlockBreak,
+                InteractionCue::BlockPlace => SoundEffect::BlockPlace,
+                InteractionCue::Swing => SoundEffect::Swing,
+                InteractionCue::Bite => SoundEffect::Bite,
+                InteractionCue::Gulp => SoundEffect::Gulp,
+                InteractionCue::Burp => SoundEffect::Burp,
+            });
+        }
         self.stream.advance_actor_interpolation_ticks(1);
         Ok(sounds)
+    }
+
+    /// What the interactions of one tick work with, beside themselves.
+    fn scene<'a>(
+        &'a mut self,
+        net: &'a NetworkHandle<usize>,
+        actions: &'a ActionSnapshot,
+        input_mode: PlayerInputMode,
+        menu_open: bool,
+    ) -> (&'a mut InteractionState, TickScene<'a>) {
+        let scene = TickScene {
+            stream: &mut self.stream,
+            collisions: &self.physics_tables,
+            items: &mut self.items,
+            ticker: &mut self.ticker,
+            physics: &mut self.physics,
+            effects: &self.effects,
+            rotation: self.rotation,
+            sequence: self.last_sequence,
+            net,
+            actions,
+            input_mode,
+            menu_open,
+            now: self.sim_time,
+        };
+        (&mut self.interactions, scene)
     }
 
     pub fn flush_sub_chunk_requests(&mut self, net: &NetworkHandle<usize>) -> Result<()> {

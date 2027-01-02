@@ -151,4 +151,6 @@ into `assets/` beside `run.sh`:
 - `vanilla-v1.mcbeui` and `ui-cinnangles-sans-v1.mcbefont` (inventory, crafting and container
   screens, which do not open without them)
 - `vanilla-v1.mcbelang` (names of items and texts of the screens)
-- `vanilla-v1.mcbeeqp` and `vanilla-v1.mcbeskn` (armor and skin of the player's figure)
+- `vanilla-v1.mcbeeqp` (what can be eaten, which is nothing without it, and the armor of the
+  player's figure)
+- `vanilla-v1.mcbeskn` (skin of the player's figure)

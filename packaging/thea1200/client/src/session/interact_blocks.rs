@@ -85,8 +85,7 @@ pub(super) fn use_block(state: &mut InteractionState, scene: &mut TickScene<'_>)
         return Ok(());
     };
     state.blocks.selection_changed(&selection);
-    if state.melee.blocks_use_at(scene.now_millis()) {
-        state.blocks.clear_press();
+    if holds_off(state, scene, true) {
         return Ok(());
     }
     let press = Press {
@@ -102,6 +101,7 @@ pub(super) fn use_block(state: &mut InteractionState, scene: &mut TickScene<'_>)
         return Ok(());
     }
     let hit = match aim.resolve(scene.world(), scene.collisions, scene.items) {
+        AimTarget::Actor(_) if holds_off(state, scene, false) => return Ok(()),
         AimTarget::Actor(hit) => return use_actor(state, scene, &press, selection, hit),
         AimTarget::Block(hit) => Some(*hit),
         AimTarget::Miss => aim.ledge(scene.world(), scene.collisions, scene.items, false),
@@ -121,10 +121,27 @@ pub(super) fn use_block(state: &mut InteractionState, scene: &mut TickScene<'_>)
     match targets {
         Some(targets) => click_block(state, scene, &press, targets),
         None => {
-            record(state, &press, LocalUse::Nothing, false);
+            if !holds_off(state, scene, false) {
+                record(state, &press, LocalUse::Nothing, false);
+            }
             Ok(())
         }
     }
+}
+
+/// Drops a press made too soon after an attack. Hitting an actor holds off every use but the
+/// placing of a block.
+fn holds_off(state: &mut InteractionState, scene: &TickScene<'_>, places_block: bool) -> bool {
+    let now = scene.now_millis();
+    let held_off = if places_block {
+        state.melee.blocks_placement_at(now)
+    } else {
+        state.melee.blocks_use_at(now)
+    };
+    if held_off {
+        state.blocks.clear_press();
+    }
+    held_off
 }
 
 fn record(state: &mut InteractionState, press: &Press, outcome: LocalUse, takes_press: bool) {
@@ -188,7 +205,6 @@ fn use_actor(
                 LocalUse::for_actor(outcome),
                 outcome.takes_press(),
             );
-            state.trigger_swing();
         }
         Err(BatchSendError::Full) => {}
         Err(error) => bail!("{error:?}"),
@@ -268,10 +284,15 @@ fn click_block(
             None,
         ),
         (None, None) => {
-            record(state, press, LocalUse::Nothing, false);
+            if !holds_off(state, scene, false) {
+                record(state, press, LocalUse::Nothing, false);
+            }
             return Ok(());
         }
     };
+    if holds_off(state, scene, plan.places_block()) {
+        return Ok(());
+    }
     let change = if plan.outcome == LocalUse::Place && press.clock.survival {
         let Some(request) = protocol::next_legacy_request_id() else {
             return Ok(());
@@ -342,7 +363,6 @@ fn click_block(
         state.swings.defer_unadmitted_attempt(&attempted);
         return Ok(());
     }
-    state.trigger_swing();
     if plan.outcome == LocalUse::Place {
         state.cues.push(InteractionCue::BlockPlace);
     }

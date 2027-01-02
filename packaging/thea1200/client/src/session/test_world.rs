@@ -41,45 +41,19 @@ impl TestWorld {
             registries,
             eye,
         };
-        let base = protocol::vanilla_dimension_range(0)
-            .unwrap()
-            .base_sub_chunk_y;
-        let mut payload = Vec::new();
-        for _ in base..=0 {
-            payload.extend_from_slice(&[8, 1, 1]);
-            varint(SEQUENTIAL_AIR_NETWORK_ID * 2, &mut payload);
-        }
-        world.receive(WorldEvent::LevelChunk(LevelChunkEvent {
-            dimension: 0,
-            x: 0,
-            z: 0,
-            mode: LevelChunkMode::Inline {
-                count: (1 - base) as usize,
-            },
-            payload,
-        }));
+        world.receive(air_column(&world.stream));
         world
     }
 
     /// Lets the world take in `event`.
     pub fn receive(&mut self, event: WorldEvent) {
-        let sequence = self.stream.committed_sequence() + 1;
-        self.stream.submit(sequence, event).unwrap();
-        eventually("the world to change", || {
-            self.stream.poll(self.eye, 0);
-            self.stream.committed_sequence() == sequence
-        });
+        receive(&mut self.stream, self.eye, event);
     }
 
     /// Puts the last state of `name` at `position`. For a bed that is the half with the pillow,
     /// which draws all of it.
     pub fn set_block(&mut self, position: [i32; 3], name: &str) {
-        self.receive(WorldEvent::BlockUpdates(vec![BlockUpdateEvent {
-            dimension: 0,
-            position,
-            layer: 0,
-            network_id: block_id(name),
-        }]));
+        self.receive(block_change(&self.stream, position, name));
     }
 
     pub fn set_block_entity(&mut self, position: [i32; 3], name: &str, nbt: Vec<u8>) {
@@ -92,15 +66,54 @@ impl TestWorld {
     }
 }
 
-/// The network id of the last state of `name`.
-pub fn block_id(name: &str) -> u32 {
+/// Lets `stream` take in `event` while the player looks out from `eye`.
+pub fn receive(stream: &mut WorldStream, eye: [f32; 3], event: WorldEvent) {
+    let sequence = stream.committed_sequence() + 1;
+    stream.submit(sequence, event).unwrap();
+    eventually("the world to change", || {
+        stream.poll(eye, 0);
+        stream.committed_sequence() == sequence
+    });
+}
+
+/// The column of air where x and z are 0 to 15, from the bottom of the world up to y = 15.
+pub fn air_column(stream: &WorldStream) -> WorldEvent {
+    let base = protocol::vanilla_dimension_range(0)
+        .unwrap()
+        .base_sub_chunk_y;
+    let mut payload = Vec::new();
+    for _ in base..=0 {
+        payload.extend_from_slice(&[8, 1, 1]);
+        varint(wire_id(stream, AIR).unwrap() * 2, &mut payload);
+    }
+    WorldEvent::LevelChunk(LevelChunkEvent {
+        dimension: 0,
+        x: 0,
+        z: 0,
+        mode: LevelChunkMode::Inline {
+            count: (1 - base) as usize,
+        },
+        payload,
+    })
+}
+
+/// The change of the block at `position` into the last state of `name`.
+pub fn block_change(stream: &WorldStream, position: [i32; 3], name: &str) -> WorldEvent {
+    WorldEvent::BlockUpdates(vec![BlockUpdateEvent {
+        dimension: 0,
+        position,
+        layer: 0,
+        network_id: wire_id(stream, name).unwrap(),
+    }])
+}
+
+/// What the server of `stream` calls the last state of `name`, if that is a block.
+pub fn wire_id(stream: &WorldStream, name: &str) -> Option<u32> {
     let registry = assets::pinned_block_registry_bytes();
     let version = assets::active_content_registry_protocol();
     let blocks = assets::read_registry_for_protocol(registry, version).unwrap();
-    let block = blocks.iter().rfind(|block| block.name.as_ref() == name);
-    block
-        .unwrap_or_else(|| panic!("no block {name}"))
-        .sequential_id
+    let block = blocks.iter().rfind(|block| block.name.as_ref() == name)?;
+    stream.authority().block_network_id(block.sequential_id)
 }
 
 fn varint(mut value: u32, out: &mut Vec<u8>) {

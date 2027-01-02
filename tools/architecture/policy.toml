@@ -630,7 +630,7 @@ allowed_dependencies = ["app", "asset-compiler", "assets", "diagnostics", "first
 name = "cinnabar-thea1200"
 path = "packaging/thea1200/client"
 # Bevy-free, wgpu-free SDL2 + GLES 3.0 client for Mali-T720 / 471 MiB ARM32 Linux hosts.
-allowed_dependencies = ["assets", "block-entity-presentation", "block-transform", "bridge", "chunk-pipeline", "client-session", "client-ui", "client-world", "gameplay", "inventory", "json-ui", "launcher", "meshing", "pack-runtime", "player-state", "protocol", "protocol-ids", "render-api", "render-model", "resource-pack", "semantic-input", "sim", "simulation-clock", "test-time", "ui", "ui-engine", "ui-screens", "world"]
+allowed_dependencies = ["actor-animation", "assets", "block-entity-presentation", "block-transform", "bridge", "chunk-pipeline", "client-session", "client-ui", "client-world", "gameplay", "inventory", "json-ui", "launcher", "meshing", "pack-runtime", "player-state", "protocol", "protocol-ids", "render-api", "render-model", "resource-pack", "semantic-input", "sim", "simulation-clock", "test-time", "ui", "ui-engine", "ui-screens", "world"]
 forbidden_dependencies = ["asset-compiler"]
 forbidden_transitive_dependencies = ["app", "cinnabar", "render", "asset-compiler"]
 

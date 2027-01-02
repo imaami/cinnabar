@@ -11,6 +11,7 @@ use client_world::{CommittedUiEvent, WorldAuthority};
 use inventory::inventory_ledger::InventoryTarget;
 use player_state::PlayerState;
 use protocol::{HOTBAR_SLOT_COUNT, InventoryEvent, PlayerGameMode, TextKind, TitleAction, UiEvent};
+use protocol_ids::Effect;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -68,6 +69,14 @@ impl PlayerItems {
 
     pub fn is_creative(&self) -> bool {
         self.game_mode() == Some(PlayerGameMode::Creative)
+    }
+
+    /// Whether `effect`, say of a potion, acts on the player.
+    pub fn has_effect(&self, effect: Effect) -> bool {
+        let effects = self.ui.gameplay_hud().effects();
+        effects
+            .iter()
+            .any(|active| active.effect_id == effect.wire_value())
     }
 
     pub fn selected_slot(&self) -> u8 {
