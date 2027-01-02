@@ -6,38 +6,36 @@ use assets::{ParticleTexture, texture::policy::TexturePolicy};
 
 use super::{ATLAS_SIDE, DYNAMIC_ROWS};
 
-/// The origin texel and a one-pixel gap precede the first source.
+/// A column of sources as wide as its first one. Most sources are tall, narrow strips of frames,
+/// which would leave rows mostly empty. The origin texel and a one-pixel gap precede the first.
 #[derive(Clone, Copy)]
 pub(super) struct Shelf {
     x: u32,
     y: u32,
-    height: u32,
+    width: u32,
 }
 
 impl Shelf {
     pub(super) const START: Self = Self {
-        x: 2,
-        y: 0,
-        height: 1,
+        x: 0,
+        y: 2,
+        width: 1,
     };
 
-    /// Advances the row even when a retained oversized texture must be skipped.
-    pub(super) fn place(&mut self, side: u32, (height, width): (u32, u32)) -> Option<(u32, u32)> {
-        if self.x.saturating_add(width) >= side {
-            self.x = 0;
-            self.y += self.height + 1;
-            self.height = 0;
+    /// Advances the column even when a retained oversized texture must be skipped.
+    pub(super) fn place(&mut self, side: u32, (width, height): (u32, u32)) -> Option<(u32, u32)> {
+        let rows = side - DYNAMIC_ROWS;
+        if self.y.saturating_add(height) >= rows {
+            self.x += self.width + 1;
+            self.y = 0;
+            self.width = 0;
         }
-        if width == 0
-            || height == 0
-            || width > side
-            || self.y.saturating_add(height) > side - DYNAMIC_ROWS
-        {
+        if width == 0 || height == 0 || height > rows || self.x.saturating_add(width) > side {
             return None;
         }
         let origin = (self.x, self.y);
-        self.x += width + 1;
-        self.height = self.height.max(height);
+        self.y += height + 1;
+        self.width = self.width.max(width);
         Some(origin)
     }
 }
@@ -50,7 +48,7 @@ pub(super) fn page_side(policy: TexturePolicy) -> Option<u32> {
 
 /// Equal sizes are interchangeable for admission. Only final placement needs path ties.
 pub(super) fn size(texture: &ParticleTexture) -> (u32, u32) {
-    (texture.height, texture.width)
+    (texture.width, texture.height)
 }
 
 struct Entry {

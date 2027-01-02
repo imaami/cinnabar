@@ -128,8 +128,8 @@ impl ParticleAtlas {
         );
         let mut shelf = Shelf::START;
         for texture in order {
-            let (h, w) = size(texture);
-            let Some((x, y)) = shelf.place(side, (h, w)) else {
+            let (w, h) = size(texture);
+            let Some((x, y)) = shelf.place(side, (w, h)) else {
                 continue;
             };
             blit(pixels, side, x, y, w, h, &texture.rgba8);
@@ -454,6 +454,38 @@ mod tests {
                 .placement("textures/a")
                 .is_some()
         );
+    }
+
+    /// Particles are animated by strips of frames, one of which fills all static rows.
+    #[test]
+    fn strips_of_frames_fit_the_smallest_atlas() {
+        let strip = |index: u32, height: u32| assets::ParticleTexture {
+            path: format!("textures/particle/strip{index}").into(),
+            width: 16,
+            height,
+            rgba8: vec![index as u8; (16 * height * 4) as usize].into(),
+        };
+        let mut strips: Vec<_> = (1..=64).map(|index| strip(index, 64)).collect();
+        strips.push(strip(0, STATIC_ROWS));
+        strips.sort_by(|a, b| a.path.cmp(&b.path));
+        let carrier = assets::encode_particle_catalog([1; 32], &strips, &[]).unwrap();
+        let assets = RuntimeParticleAssets::decode(&carrier).unwrap();
+        let atlas = ParticleAtlas::from_assets(&assets);
+        assert_eq!(atlas.side(), ATLAS_SIDE);
+        let pixels = atlas.pixels();
+        for strip in &strips {
+            let place = atlas.placement(&strip.path).unwrap();
+            assert_eq!([place.width, place.height], [strip.width, strip.height]);
+            assert!(
+                place.y + place.height <= STATIC_ROWS,
+                "tiles keep their rows"
+            );
+            for row in place.y..place.y + place.height {
+                let start = ((row * ATLAS_SIDE + place.x) * 4) as usize;
+                let shown = &pixels[start..start + (place.width * 4) as usize];
+                assert!(shown.iter().all(|value| *value == strip.rgba8[0]));
+            }
+        }
     }
 
     /// The packed atlas is retained for the session, so packing keeps a single atlas-sized
