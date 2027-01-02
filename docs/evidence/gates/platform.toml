@@ -75,6 +75,13 @@ summary = "cinnabar-thea1200 does not know when it rains, so a riptide trident w
 closes_when = "cinnabar-thea1200 follows the weather and a riptide trident also works in rain."
 
 [[gap]]
+id = "platform-thea1200-particles"
+kind = "defect"
+paths = ["packaging/thea1200/client/src/session/particles.rs"]
+summary = "cinnabar-thea1200 shows no particles of creatures' animations, of the player's own totem, of brushes, of rain and of server packs."
+closes_when = "cinnabar-thea1200 shows all particles that the desktop client shows."
+
+[[gap]]
 id = "platform-thea1200-sounds"
 kind = "defect"
 paths = ["packaging/thea1200/client/src/audio/mod.rs", "packaging/thea1200/client/src/session/hearing.rs"]

@@ -470,6 +470,13 @@ summary = "Break and crack piece counts and the interval between mining hit burs
 closes_when = "Native values replace them."
 
 [[gap]]
+id = "rendering-particle-block-sources"
+kind = "defect"
+paths = ["crates/particle-routing/src/ambient.rs"]
+summary = "Torches, campfires, furnaces, lava and most other blocks give off no flames, smoke or sparks, because no reference for their places and rates is identified."
+closes_when = "Each block gives off what an identified reference shows."
+
+[[gap]]
 id = "rendering-particle-atlas-memory"
 kind = "unverified"
 paths = ["crates/render/src/particle_render.rs"]

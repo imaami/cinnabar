@@ -2,12 +2,12 @@
 
 use crate::audio::SoundMixer;
 use crate::cli::{LocalGameMode, LocalWorldOptions};
-use crate::gles::WorldView;
 use crate::gles::screens::ScreenPainter;
 use crate::gles::sky::{Backdrop, Sky, SkyArtwork};
 use crate::gles::terrain::TerrainPipeline;
 use crate::gles::textures::GpuTerrainTextures;
 use crate::gles::ui::Ui2dRenderer;
+use crate::gles::{self, WorldView};
 use crate::hud::{DebugOverlayInfo, HudAssets, draw_hud, draw_loading_screen};
 use crate::input::{InputFocus, InputHost};
 use crate::menu::{MenuCommand, MenuState, PauseView};
@@ -16,6 +16,7 @@ use crate::screens::{self, Devices, Screens};
 use crate::sdl::Window;
 use crate::session::artwork::{self, Artwork};
 use crate::session::core_process::{CoreConnection, OwnedCore};
+use crate::session::happenings::Happenings;
 use crate::session::hearing::Hearing;
 use crate::session::items::PlayerItems;
 use crate::session::lighting::{EyeBrightness, WorldLight};
@@ -24,7 +25,10 @@ use crate::session::objects::Objects;
 use crate::session::painter::{Moment, Terrain, WorldPainter};
 use crate::session::tick_input::TickInput;
 use crate::session::world_state::{ActiveWorld, BootstrapParams};
-use crate::session::{apply_look_delta, backdrop, camera_from_world, camera_view_proj, item_facts};
+use crate::session::{
+    FIELD_OF_VIEW_DEGREES, apply_look_delta, backdrop, camera_from_world, camera_view_proj,
+    item_facts,
+};
 use crate::skin;
 use crate::world_renderer::WorldRenderer;
 use crate::worlds::{WorldEntry, device_profile_file, open_world, save_world};
@@ -151,6 +155,7 @@ pub fn run_live(
     let Artwork {
         block_entities,
         objects,
+        particles,
         mut screens,
     } = artwork::load(
         config.assets_dir.as_deref(),
@@ -159,8 +164,8 @@ pub fn run_live(
         item_facts.clone(),
     );
     let objects = Objects::new(hud_assets.icons.clone(), objects, player_skin.arm);
-    let mut world_painter =
-        WorldPainter::new(gl, &sky_artwork, block_entities, objects).map_err(anyhow::Error::msg)?;
+    let mut world_painter = WorldPainter::new(gl, &sky_artwork, block_entities, objects, particles)
+        .map_err(anyhow::Error::msg)?;
     let language = config
         .assets_dir
         .as_deref()
@@ -462,6 +467,7 @@ pub fn run_live(
             let mut underwater = false;
             let mut time_ticks = 6000i64;
             let mut partial_tick = 0.0f32;
+            let mut happenings = Happenings::default();
             let mut backdrop = Backdrop::open(time_ticks, view_blocks);
 
             if let Some(active) = &mut world {
@@ -581,7 +587,8 @@ pub fn run_live(
                     right: camera_from_world(rotation).row(0).to_array(),
                 };
                 let roll = audio.roll();
-                for order in active.hear(&audio.tables(), roll) {
+                happenings = active.take_happenings();
+                for order in active.hear(&happenings, &audio.tables(), roll) {
                     audio.follow(&order);
                 }
 
@@ -608,7 +615,7 @@ pub fn run_live(
                 Sky::Fog => backdrop.fog_range[1],
                 Sky::Open | Sky::End => view_blocks + 48.0,
             };
-            let vp = camera_view_proj(rotation, 70_f32.to_radians(), aspect, far);
+            let vp = camera_view_proj(rotation, FIELD_OF_VIEW_DEGREES.to_radians(), aspect, far);
             pipeline.clear_frame(gl, window.size, backdrop.horizon);
 
             let mut draws = 0usize;
@@ -632,6 +639,7 @@ pub fn run_live(
                     partial_tick,
                     seconds: started.elapsed().as_secs_f32(),
                     frame_seconds: dt,
+                    happenings: &happenings,
                 };
                 let font = screens.loaded().map(|screens| Arc::clone(screens.font()));
                 draws = world_painter.draw(gl, active, terrain, font.as_deref(), &moment);
@@ -764,6 +772,8 @@ pub fn run_live(
         Ok(())
     })();
 
+    // The server still runs, so this tells how much memory a world leaves.
+    println!("the world closes: {}", gles::memory_summary());
     network.shutdown();
     options.store();
     if let Some(local) = config.local.take() {

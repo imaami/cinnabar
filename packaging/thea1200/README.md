@@ -19,15 +19,16 @@ confirmed:
 
 `cinnabar-thea1200` reuses Cinnabar's Bevy-free domain crates (`client-session`, `chunk-pipeline`,
 `meshing`, `client-world`, `client-ui`, `gameplay`, `sim`, `player-state`, `inventory`, `assets`,
-`render-model`, `semantic-input`, `sound-routing`, `protocol`, `protocol-ids`, `bridge`) alongside
-static pure-Go ARM32 `bedrock-core` and `bedrock-local-server` binaries. Its native GLES 3.0
-renderer draws the sky dome, sun/moon/stars, drifting clouds, terrain chunks (16-byte cube vertices
-and 24-byte model/liquid vertices with `GL_MAX_ARRAY_TEXTURE_LAYERS` sharding), block selection
-outlines, mining cracks, items in the hand and on the ground, thrown things, remote actors, 2D HUD
-and pause menu, and mixes the sounds itself into SDL2's queue. `client-ui` lays out Bedrock's own
-JSON-UI inventory, crafting and container screens, as on the desktop, and `gles/screens.rs` draws
-them. To fit the console's memory, the client keeps only the definitions and artwork these screens
-use, and a font without Chinese, Japanese and Korean characters.
+`render-model`, `semantic-input`, `particles`, `particle-routing`, `sound-routing`, `protocol`,
+`protocol-ids`, `bridge`) alongside static pure-Go ARM32 `bedrock-core` and `bedrock-local-server`
+binaries. Its native GLES 3.0 renderer draws the sky dome, sun/moon/stars, drifting clouds, terrain
+chunks (16-byte cube vertices and 24-byte model/liquid vertices with `GL_MAX_ARRAY_TEXTURE_LAYERS`
+sharding), block selection outlines, mining cracks, items in the hand and on the ground, thrown
+things, particles, remote actors, 2D HUD and pause menu, and mixes the sounds itself into SDL2's
+queue. `client-ui` lays out Bedrock's own JSON-UI inventory, crafting and container screens, as on
+the desktop, and `gles/screens.rs` draws them. To fit the console's memory, the client keeps only
+the definitions and artwork these screens use, and a font without Chinese, Japanese and Korean
+characters.
 
 ## Run locally on desktop Linux
 
@@ -157,6 +158,8 @@ into `assets/` beside `run.sh`:
 - `vanilla-v1.mcbeact` (arrows, firework rockets, End crystals, wind charges and experience orbs)
 - `vanilla-v1.mcbeatm` (sun, moon, clouds and the colors of fog, without which the Nether is black)
 - `vanilla-v1.mcbewth` (the sky of the End)
+- `vanilla-v1.mcbept` (pieces of breaking blocks, crumbs, smoke, falling leaves and the sparks of
+  portals)
 - `vanilla-v1.mcbesnd` and `vanilla-v1.mcbeaud` (the sounds and how each of them is played; without
   both a few made-up sounds stand in)
 - `vanilla-v1.mcbeui` and `ui-cinnangles-sans-v1.mcbefont` (inventory, crafting, container and sign

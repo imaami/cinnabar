@@ -5,10 +5,9 @@ use super::{interact_blocks, interact_items};
 use actor_animation::LocalSwingProgress;
 use anyhow::Result;
 use assets::compiled::block_destroy::{BlockDestroyFacts, builtin_destroy_facts};
-use assets::item_use::ItemConsumption;
 use chunk_pipeline::WorldStream;
 use client_session::NetworkHandle;
-use client_world::WorldAuthority;
+use client_world::{ConsumeStep, WorldAuthority};
 use gameplay::{
     block_use::BlockUseRuntime,
     interaction_authority::{FrozenBlockObservation, block_pick_in_range, pick_context},
@@ -39,7 +38,7 @@ use semantic_input::{Action, ActionSnapshot};
 use sim::{Aabb, BlockHit, PaletteWorld, Vec3};
 use std::time::Duration;
 
-/// What the player did that sounds at once, before the server knows of it.
+/// What the player did that is heard and seen at once, before the server knows of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InteractionCue {
     /// Broke the block with this number.
@@ -47,7 +46,7 @@ pub enum InteractionCue {
     /// Struck someone, which sounds like this event of a player.
     Strike(&'static str),
     /// Took a bite or a gulp.
-    Consume(ItemConsumption),
+    Consume(ConsumeStep),
 }
 
 /// One tick's view ray and ticked feet position used for reach trimming.
@@ -433,10 +432,8 @@ impl InteractionState {
                 block: block_runtime_id as u32,
             },
         ));
-        if let Some(step) = self.item_use.take_consume_step() {
-            let item = scene.world().item_use_profile(step.network_id);
-            self.cues.push(InteractionCue::Consume(item.consumption));
-        }
+        let consumed = self.item_use.take_consume_step();
+        self.cues.extend(consumed.map(InteractionCue::Consume));
         self.swing = self
             .swings
             .published_progress(scene.ticker.completed_tick());

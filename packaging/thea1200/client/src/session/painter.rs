@@ -4,19 +4,22 @@ use crate::gles::WorldView;
 use crate::gles::block_entities::BlockEntityRenderer;
 use crate::gles::entities::EntityRenderer;
 use crate::gles::objects::ObjectRenderer;
+use crate::gles::particles::ParticleRenderer;
 use crate::gles::sky::{Backdrop, SkyArtwork, SkyRenderer};
 use crate::gles::terrain::{OPAQUE_PASSES, TRANSLUCENT_PASSES, TerrainPipeline};
 use crate::gles::textures::GpuTerrainTextures;
 use crate::loader::Loader;
 use crate::session::block_entities::{BlockEntities, Surroundings};
+use crate::session::happenings::Happenings;
 use crate::session::objects::{Around, Objects, figures};
+use crate::session::particles::{self, Particles};
 use crate::session::world_state::ActiveWorld;
-use crate::session::{camera_from_world, hand};
+use crate::session::{FIELD_OF_VIEW_DEGREES, camera_from_world, hand};
 use crate::world_renderer::WorldRenderer;
 use assets::{RuntimeAssets, RuntimeFontCatalog};
 
 /// The moment a frame shows, and from where.
-pub struct Moment {
+pub struct Moment<'a> {
     pub view: WorldView,
     /// The pitch and yaw of the view.
     pub rotation: [f32; 2],
@@ -29,6 +32,8 @@ pub struct Moment {
     pub seconds: f32,
     /// How long the last frame took.
     pub frame_seconds: f32,
+    /// What took place since the last frame.
+    pub happenings: &'a Happenings,
 }
 
 /// The terrain and everything it is drawn with.
@@ -48,15 +53,18 @@ pub struct WorldPainter {
     block_entities: Loader<BlockEntities>,
     object_renderer: ObjectRenderer,
     objects: Objects,
+    particle_renderer: ParticleRenderer,
+    particles: Loader<Particles>,
 }
 
 impl WorldPainter {
-    /// `block_entities` may still be loading.
+    /// `block_entities` and `particles` may still be loading.
     pub fn new(
         gl: &glow::Context,
         sky: &SkyArtwork,
         block_entities: Loader<BlockEntities>,
         objects: Objects,
+        particles: Loader<Particles>,
     ) -> Result<Self, String> {
         Ok(Self {
             sky: SkyRenderer::new(gl, sky)?,
@@ -65,6 +73,8 @@ impl WorldPainter {
             block_entities,
             object_renderer: ObjectRenderer::new(gl)?,
             objects,
+            particle_renderer: ParticleRenderer::new(gl)?,
+            particles,
         })
     }
 
@@ -76,7 +86,7 @@ impl WorldPainter {
         world: &ActiveWorld,
         terrain: Terrain<'_>,
         font: Option<&RuntimeFontCatalog>,
-        moment: &Moment,
+        moment: &Moment<'_>,
     ) -> usize {
         let view = &moment.view;
         let Terrain {
@@ -129,9 +139,12 @@ impl WorldPainter {
         let objects = self.objects.frame(&around, on_blocks);
         self.object_renderer.draw(gl, textures, view, objects);
         self.entities.draw_figures(gl, view, figures(&around));
+        self.follow_particles(gl, world, moment);
+        self.particle_renderer.draw_solid(gl, textures, view);
 
         draw_calls += blocks.draw(gl, pipeline, textures, TRANSLUCENT_PASSES);
         self.models.draw_effects(gl, textures, view);
+        self.particle_renderer.draw_translucent(gl, textures, view);
         if world.death.is_some() || world.items.ui.local_sleeping() {
             // Bedrock shows the dead from outside, where neither hand nor target is, and the hands
             // of sleepers rest.
@@ -148,7 +161,23 @@ impl WorldPainter {
         draw_calls
     }
 
+    /// Lets the particles fly on and takes over what `moment` shows of them.
+    fn follow_particles(&mut self, gl: &glow::Context, world: &ActiveWorld, moment: &Moment<'_>) {
+        let Some(particles) = self.particles.loaded() else {
+            return;
+        };
+        let height = FIELD_OF_VIEW_DEGREES.to_radians();
+        let view = particles::view(moment.view.camera, moment.rotation, height, moment.aspect);
+        particles.follow(world, moment.happenings, &view, moment.frame_seconds);
+        let (system, shown) = (&mut particles.system, &particles.shown);
+        if let Err(error) = self.particle_renderer.update(gl, system, shown) {
+            eprintln!("nothing flies off blocks or out of fire: {error}");
+            self.particles = Loader::default();
+        }
+    }
+
     pub fn destroy(&mut self, gl: &glow::Context) {
+        self.particle_renderer.destroy(gl);
         self.models.destroy(gl);
         self.object_renderer.destroy(gl);
         self.entities.destroy(gl);

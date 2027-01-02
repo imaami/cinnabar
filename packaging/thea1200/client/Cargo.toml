@@ -36,6 +36,8 @@ meshing = { path = "../../../crates/meshing" }
 oreui = { path = "../../../crates/oreui" }
 pack-json = { path = "../../../crates/pack-json" }
 pack-runtime = { path = "../../../crates/pack-runtime" }
+particle-routing = { path = "../../../crates/particle-routing" }
+particles = { path = "../../../crates/particles" }
 player-state = { path = "../../../crates/player-state" }
 protocol = { path = "../../../crates/protocol" }
 protocol-ids = { path = "../../../crates/protocol-ids" }

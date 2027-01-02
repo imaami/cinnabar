@@ -8,6 +8,7 @@ pub mod client;
 pub mod core_process;
 pub mod death;
 mod hand;
+mod happenings;
 mod hearing;
 pub mod interact;
 mod interact_blocks;
@@ -18,6 +19,7 @@ mod lighting;
 pub mod local_server;
 mod objects;
 mod painter;
+mod particles;
 #[cfg(test)]
 mod play_tests;
 mod sign;
@@ -40,6 +42,9 @@ pub fn camera_from_world([pitch, yaw]: [f32; 2]) -> Mat3 {
         Vec3::Y,
     ))
 }
+
+/// The angle that the player sees from top to bottom.
+const FIELD_OF_VIEW_DEGREES: f32 = 70.0;
 
 /// Builds a right-handed OpenGL camera-relative view-projection matrix from Bedrock `[pitch, yaw]` degrees.
 pub fn camera_view_proj(rotation: [f32; 2], fov_y_rad: f32, aspect: f32, far: f32) -> Mat4 {

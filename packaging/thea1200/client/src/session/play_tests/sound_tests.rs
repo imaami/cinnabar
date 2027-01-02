@@ -9,9 +9,6 @@ use protocol::{
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-/// The block at [`WEST_FLOOR`].
-const AIMED: [i32; 3] = [6, 0, 8];
-
 /// Tables in which every sound is called like what makes it.
 pub(super) static TABLES: LazyLock<SoundEventTables> = LazyLock::new(|| {
     let sets = |owners: &[&str], events: &[&str]| -> Value {
@@ -74,7 +71,7 @@ impl Play {
     }
 
     /// The server tells that the block called `name` broke at `cell`.
-    fn hear_break(&mut self, cell: [i32; 3], name: &str) {
+    pub(super) fn hear_break(&mut self, cell: [i32; 3], name: &str) {
         let block = self.number(name);
         self.receive(WorldEvent::Particle(ParticleEvent::Level(
             LevelParticleEvent {
@@ -201,7 +198,7 @@ fn slow_frames_lose_no_steps() {
         play.walk(true);
         play.ticks_per_frame = ticks_per_frame;
         play.tick(18);
-        play.hear();
+        play.show();
         count(&play.heard(), "stone.step")
     };
     assert!(steps(1) > 0);
@@ -268,7 +265,7 @@ fn the_servers_sounds_are_heard() {
         stop_all_sounds: false,
         stop_music_legacy: false,
     })));
-    let orders = play.world.hear(&TABLES, 0.0);
+    let orders = play.world.hear(&Happenings::default(), &TABLES, 0.0);
     assert!(
         matches!(&orders[..], [SoundOrder::Stop(name)] if &**name == "chest.open"),
         "{orders:?}"
@@ -335,6 +332,6 @@ fn sounds_of_a_left_dimension_stay_behind() {
         respawn: false,
         loading_screen_id: None,
     }));
-    play.hear();
+    play.show();
     assert!(play.heard().is_empty());
 }

@@ -2556,6 +2556,8 @@ dependencies = [
  "oreui",
  "pack-json",
  "pack-runtime",
+ "particle-routing",
+ "particles",
  "player-state",
  "protocol",
  "protocol-ids",

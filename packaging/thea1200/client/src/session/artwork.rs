@@ -4,6 +4,7 @@ use crate::loader::Loader;
 use crate::screens::Screens;
 use crate::session::block_entities::BlockEntities;
 use crate::session::objects::ObjectArtwork;
+use crate::session::particles::Particles;
 use anyhow::{Context as _, Result};
 use assets::{
     RuntimeEntityAssets, RuntimeEquipmentCatalog, RuntimeHudCatalog, RuntimeIconCatalog, carriers,
@@ -16,12 +17,13 @@ use std::sync::Arc;
 pub struct Artwork {
     pub block_entities: Loader<BlockEntities>,
     pub objects: Loader<ObjectArtwork>,
+    pub particles: Loader<Particles>,
     pub screens: Loader<Screens>,
 }
 
-/// Starts to read the models of chests, beds and signs, then those of items and thrown things, and
-/// at last the inventory screens. A bundle without their files plays without them. `skin` is the
-/// player's, and `armor` has the pictures of what the player wears over it.
+/// Starts to read the models of chests, beds and signs, then those of items and thrown things, then
+/// the particles and at last the inventory screens. A bundle without their files plays without
+/// them. `skin` is the player's, and `armor` has the pictures of what the player wears over it.
 pub fn load(
     assets_dir: Option<&Path>,
     pictures: Option<(Arc<RuntimeHudCatalog>, Arc<RuntimeIconCatalog>)>,
@@ -33,6 +35,7 @@ pub fn load(
     };
     let (to_block_entities, block_entities) = Loader::pair();
     let (to_objects, objects) = Loader::pair();
+    let (to_particles, particles) = Loader::pair();
     let (to_screens, screens) = Loader::pair();
     // One after the other, because reading all at once would need more memory.
     std::thread::spawn(move || {
@@ -54,6 +57,10 @@ pub fn load(
         let Some((hud, icons)) = pictures else {
             return;
         };
+        match Particles::load(&dir, Arc::clone(&icons)) {
+            Ok(loaded) => drop(to_particles.send(Box::new(loaded))),
+            Err(error) => eprintln!("nothing flies off blocks or out of fire: {error:#}"),
+        }
         match Screens::load(&dir, hud, icons, skin, armor) {
             Ok(loaded) => drop(to_screens.send(Box::new(loaded))),
             Err(error) => eprintln!("no inventory screens: {error:#}"),
@@ -62,6 +69,7 @@ pub fn load(
     Artwork {
         block_entities,
         objects,
+        particles,
         screens,
     }
 }
@@ -91,11 +99,13 @@ mod tests {
         eventually("the artwork to load", || {
             artwork.block_entities.loaded().is_some()
                 && artwork.objects.loaded().is_some()
+                && artwork.particles.loaded().is_some()
                 && artwork.screens.loaded().is_some()
         });
         let mut artwork = start(&dir.join("missing"));
         assert!(artwork.block_entities.wait().is_none());
         assert!(artwork.objects.wait().is_none());
+        assert!(artwork.particles.wait().is_none());
         assert!(artwork.screens.wait().is_none());
     }
 }

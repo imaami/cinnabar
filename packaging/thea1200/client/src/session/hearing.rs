@@ -1,5 +1,6 @@
 //! What the player hears of the world: their own deeds at once, the rest when the server tells.
 
+use super::happenings::Happenings;
 use super::interact::InteractionCue;
 use super::world_state::ActiveWorld;
 use crate::audio::SoundOrder;
@@ -64,12 +65,17 @@ fn cell_of(position: [f32; 3]) -> [i32; 3] {
 }
 
 impl ActiveWorld {
-    /// Takes what the player heard since the last call. `roll`, from 0 to 1, picks between the
-    /// sounds that one event may have.
-    pub fn hear(&mut self, tables: &SoundEventTables, roll: f32) -> Vec<SoundOrder> {
+    /// Takes what the player heard since the last call, and what `happenings` sound like. `roll`,
+    /// from 0 to 1, picks between the sounds that one event may have.
+    pub fn hear(
+        &mut self,
+        happenings: &Happenings,
+        tables: &SoundEventTables,
+        roll: f32,
+    ) -> Vec<SoundOrder> {
         let now = self.sim_time.as_secs_f64();
         let mut hearing = std::mem::take(&mut self.hearing);
-        let mut heard = self.hear_deeds(&mut hearing, tables, now);
+        let mut heard = self.hear_deeds(&mut hearing, tables, &happenings.deeds, now);
         for woe in std::mem::take(&mut hearing.woes) {
             let player = EchoSubject::Actor(self.stream.authority().local_player_unique_id());
             let (origin, window) = (EchoOrigin::Client, ACTOR_ECHO_SECONDS);
@@ -78,21 +84,19 @@ impl ActiveWorld {
             }
         }
         heard.extend(self.hear_movement(&mut hearing, tables));
-        for notice in self.stream.take_actor_status_notices() {
-            let cry = status_sound(tables, self.stream.authority(), &notice).filter(|cry| {
+        for notice in &happenings.notices {
+            let cry = status_sound(tables, self.stream.authority(), notice).filter(|cry| {
                 let (origin, window) = (EchoOrigin::Client, ACTOR_ECHO_SECONDS);
                 hearing
                     .echoes
                     .admit(origin, cry.event, cry.subject, window, now)
             });
-            heard.extend(fishing_bite_request(tables, &notice));
+            heard.extend(fishing_bite_request(tables, notice));
             heard.extend(cry.map(|cry| cry.request));
         }
-        for effect in self.stream.take_committed_particles() {
-            if let ParticleEvent::Level(level) = effect.event
-                && effect.dimension == self.stream.current_dimension()
-            {
-                heard.extend(self.hear_break(&mut hearing, tables, &level, now));
+        for effect in &happenings.effects {
+            if let ParticleEvent::Level(level) = &effect.event {
+                heard.extend(self.hear_break(&mut hearing, tables, level, now));
             }
         }
         let mut orders: Vec<_> = heard.into_iter().map(SoundOrder::Start).collect();
@@ -134,12 +138,13 @@ impl ActiveWorld {
         &mut self,
         hearing: &mut Hearing,
         tables: &SoundEventTables,
+        deeds: &[InteractionCue],
         now: f64,
     ) -> Vec<SoundRequest> {
         let eye = self.curr_eye.to_array();
         let mut heard = Vec::new();
-        for cue in self.interactions.take_cues() {
-            heard.extend(match cue {
+        for deed in deeds {
+            heard.extend(match *deed {
                 InteractionCue::Break { position, block } => {
                     let (origin, cell) = (EchoOrigin::Client, EchoSubject::Cell(position));
                     let new = hearing
@@ -153,7 +158,10 @@ impl ActiveWorld {
                     hearing.struck = Some(now);
                     player_request(tables, event, eye)
                 }
-                InteractionCue::Consume(consumption) => consume_request(tables, consumption, eye),
+                InteractionCue::Consume(step) => {
+                    let item = self.stream.authority().item_use_profile(step.network_id);
+                    consume_request(tables, item.consumption, eye)
+                }
             });
         }
         if let Some((cell, _)) = self.interactions.mining.destroying_target()

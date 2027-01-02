@@ -1,9 +1,12 @@
 //! Plays whole ticks of a world over a network whose packets the test reads.
 
+mod particle_tests;
 mod sound_tests;
 
 use super::backdrop::Place;
+use super::happenings::Happenings;
 use super::objects::HandView;
+use super::particles::{self, Particles};
 use super::test_world::{PLAYER, air_column, block_change, receive, sleep, wire_id};
 use super::world_state::{ActiveWorld, BootstrapParams};
 use super::{hand, item_facts};
@@ -51,6 +54,8 @@ const SOUTH: [f32; 2] = [0.0, 0.0];
 const SOMEONE_IN_VIEW: [f32; 2] = [25.0, 0.0];
 /// Looks at the top of the floor, two blocks to the west.
 const WEST_FLOOR: [f32; 2] = [39.0, 90.0];
+/// The block there.
+const AIMED: [i32; 3] = [6, 0, 8];
 const BREAD: &str = "minecraft:bread";
 /// The ticks a meal or a drink takes.
 const MEAL: u32 = 32;
@@ -68,6 +73,7 @@ struct Play {
     ticks_per_frame: u32,
     /// The names of all sounds that were not checked yet.
     sounds: Vec<Arc<str>>,
+    particles: Option<Particles>,
 }
 
 impl Play {
@@ -126,6 +132,7 @@ impl Play {
             drop_item: None,
             ticks_per_frame: 1,
             sounds: Vec::new(),
+            particles: None,
         };
         play.receive(air_column(&play.world.stream));
         for x in 6..=10 {
@@ -310,7 +317,7 @@ impl Play {
         for tick in 1..=ticks {
             self.step();
             if tick % self.ticks_per_frame == 0 {
-                self.hear();
+                self.show();
             }
         }
         self.sent.drain().iter().filter_map(Sent::read).collect()
@@ -342,9 +349,15 @@ impl Play {
         });
     }
 
-    /// Adds what the player hears by now.
-    fn hear(&mut self) {
-        for order in self.world.hear(&sound_tests::TABLES, 0.0) {
+    /// Lets the player hear and see what happened by now.
+    fn show(&mut self) {
+        let happenings = self.world.take_happenings();
+        if let Some(particles) = &mut self.particles {
+            let view = particles::view(self.world.curr_eye, self.world.rotation, 1.2, 1.5);
+            let seconds = self.ticks_per_frame as f32 * 0.05;
+            particles.follow(&self.world, &happenings, &view, seconds);
+        }
+        for order in self.world.hear(&happenings, &sound_tests::TABLES, 0.0) {
             let SoundOrder::Start(request) = order else {
                 panic!("{order:?}");
             };
