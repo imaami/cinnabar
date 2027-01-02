@@ -23,7 +23,8 @@ const (
 )
 
 // hillsGenerator creates a natural playable overworld with wooded hills, flower meadows,
-// sandy rivers, oak/birch/cherry trees, caves and underground ores.
+// sandy rivers, oak/birch/cherry trees, caves and underground ores. Its tables are large, so its
+// methods, one of which runs for every block, must not copy it.
 type hillsGenerator struct {
 	stone, dirt, grass, bedrock, water, sand, gravel, clay uint32
 	coalOre, ironOre, goldOre, diamondOre                  uint32
@@ -36,25 +37,16 @@ type hillsGenerator struct {
 	caveSinY8                                              [hillsCaveMaxY + 1]float64
 }
 
-func newHillsGenerator() hillsGenerator {
+func newHillsGenerator() *hillsGenerator {
 	br := world.DefaultBlockRegistry
 	br.Finalize()
-	plainsBiome := uint32(biome.Plains{}.EncodeBiome())
-	var plainsSection [4][4][4]uint32
-	for x := range plainsSection {
-		for y := range plainsSection[x] {
-			for z := range plainsSection[x][y] {
-				plainsSection[x][y][z] = plainsBiome
-			}
-		}
-	}
 	var caveSinY11, caveSinY8 [hillsCaveMaxY + 1]float64
 	for y := 0; y <= hillsCaveMaxY; y++ {
 		yf := float64(y)
 		caveSinY11[y] = math.Sin(yf / 11)
 		caveSinY8[y] = math.Sin(yf / 8)
 	}
-	return hillsGenerator{
+	return &hillsGenerator{
 		stone:        br.BlockRuntimeID(block.Stone{}),
 		dirt:         br.BlockRuntimeID(block.Dirt{}),
 		grass:        br.BlockRuntimeID(block.Grass{}),
@@ -83,7 +75,7 @@ func newHillsGenerator() hillsGenerator {
 			br.BlockRuntimeID(block.Flower{Type: block.OxeyeDaisy()}),
 			br.BlockRuntimeID(block.Flower{Type: block.AzureBluet()}),
 		},
-		plainsSection: plainsSection,
+		plainsSection: uniformBiomes(biome.Plains{}),
 		caveSinY11:    caveSinY11,
 		caveSinY8:     caveSinY8,
 	}
@@ -124,7 +116,7 @@ func hillsHeight(x, z int) int {
 	return int(math.Round(h))
 }
 
-func (g hillsGenerator) undergroundBlock(wx, y, wz int) uint32 {
+func (g *hillsGenerator) undergroundBlock(wx, y, wz int) uint32 {
 	h := hillsHash(wx, y, wz)
 	switch {
 	case y <= 14 && h%110 == 0:
@@ -142,7 +134,7 @@ func (g hillsGenerator) undergroundBlock(wx, y, wz int) uint32 {
 	}
 }
 
-func (g hillsGenerator) GenerateChunk(pos world.ChunkPos, c *chunk.Chunk) {
+func (g *hillsGenerator) GenerateChunk(pos world.ChunkPos, c *chunk.Chunk) {
 	minY, maxY := c.Range().Min(), c.Range().Max()
 	ox, oz := int(pos[0])*16, int(pos[1])*16
 
@@ -267,7 +259,7 @@ func (g hillsGenerator) GenerateChunk(pos world.ChunkPos, c *chunk.Chunk) {
 	}
 }
 
-func (hillsGenerator) DefaultSpawn(world.Dimension) cube.Pos {
+func (*hillsGenerator) DefaultSpawn(world.Dimension) cube.Pos {
 	return cube.Pos{0, max(hillsHeight(0, 0), hillsSea) + 2, 0}
 }
 
@@ -276,10 +268,13 @@ func (s settings) configureHillsGenerator(conf *server.Config) {
 		return
 	}
 	conf.Generator = func(dim world.Dimension) world.Generator {
-		if dim == world.Overworld {
-			return newHillsGenerator()
+		switch dim {
+		case world.Nether:
+			return newNetherGenerator()
+		case world.End:
+			return newEndGenerator()
 		}
-		return world.NopGenerator{}
+		return newHillsGenerator()
 	}
 	conf.ChunkLoadWorkers = s.chunkWorkers
 }
