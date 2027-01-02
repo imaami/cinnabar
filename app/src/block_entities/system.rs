@@ -6,13 +6,11 @@ use std::{path::Path, sync::Arc};
 
 use assets::{RuntimeBlockEntityAssets, RuntimeFontCatalog};
 use bevy::prelude::{
-    App, Has, Mat4, Projection, Query, Real, Res, ResMut, Resource, Time, Transform, Update, Vec3,
-    With,
+    App, Has, Projection, Query, Real, Res, ResMut, Resource, Time, Transform, Update, Vec3, With,
 };
 use render_model::{
     AtlasRect, BellModel, BlockEntityKind, BlockEntityScene, BlockEntitySubmission, ConduitModel,
     CrackShapeCache, FramedMap, SceneClock, SignFace, SignModel, StaticItemPlacement,
-    item_frame_block_transform, item_frame_item_transform, matrix_rows,
 };
 use session_scope::{SessionScopeExt, SessionScoped};
 use ui::TextLayoutCache;
@@ -21,11 +19,12 @@ use world::{ChunkKey, SUB_CHUNK_SIDE, SubChunkKey};
 use block_entity_presentation::{
     bell_rings::{BELL_RING_EVENT_TYPE, BellRings, bell_elapsed, prune_bell_rings},
     books::{self, book_readers},
+    cells,
     containers::{ContainerKind, ContainerLids, cue_is_open},
     cracks::cracks_on_blocks,
-    describe::{HeldItem, Template, describe, overlay_items},
+    describe::{Template, describe, overlay_items},
     light::light,
-    piston_arms as piston_motion,
+    piston_arms, placed_items,
     routed::routed_entities,
     sign_text,
     state::BlockInfo,
@@ -48,7 +47,6 @@ const TEXT_CACHE_BYTES: usize = 2 * 1024 * 1024;
 mod beacon;
 #[cfg(test)]
 mod beacon_tests;
-mod bed;
 pub(super) mod columns;
 mod crystal_beams;
 mod culling;
@@ -57,10 +55,7 @@ mod dragon_death;
 mod held_culling_tests;
 mod loyalty_ropes;
 mod maps;
-mod piston_arms;
-mod placement;
 mod portals;
-use placement::{held_placement, overlay_item_placements};
 
 #[cfg(test)]
 mod beacon_tint_tests;
@@ -133,7 +128,7 @@ pub(crate) struct BlockEntityRuntime {
     layouts: TextLayoutCache,
     shapes: CrackShapeCache,
     bell_rings: BellRings,
-    piston_motions: piston_motion::PistonMotions,
+    piston_motions: piston_arms::PistonMotions,
     /// Framed map ids seen this frame without an image.
     missing_maps: Vec<i64>,
     /// Session and dimension the runtime-id keyed caches were filled from.
@@ -175,7 +170,7 @@ impl BlockEntityRuntime {
             layouts: TextLayoutCache::new(TEXT_CACHE_ENTRIES, TEXT_CACHE_BYTES),
             shapes: CrackShapeCache::default(),
             bell_rings: BellRings::new(),
-            piston_motions: piston_motion::PistonMotions::new(),
+            piston_motions: piston_arms::PistonMotions::new(),
             missing_maps: Vec::new(),
             session: None,
             beam_source: None,
@@ -437,19 +432,10 @@ pub(crate) fn update_block_entity_scene(
                         chunk_key,
                         chunk,
                         |id| {
-                            portals::portal_kind(&collisions, mode, id).or_else(|| {
-                                piston_arms::resting(runtime, &collisions, mode, id)
-                                    .or_else(|| bed::resting(runtime, &collisions, mode, id))
-                            })
+                            block_info(runtime, &collisions, mode, id)
+                                .and_then(|info| cells::resting(&info))
                         },
-                        |cells| {
-                            bed::settle(cells, |block| bed::entity_dye(store, dimension, block));
-                            // Actor data, when present, drives the head instead.
-                            cells.retain(|(block, kind)| {
-                                !matches!(kind, BlockEntityKind::PistonArm(_))
-                                    || !piston_arms::has_actor(chunk, dimension, *block)
-                            });
-                        },
+                        |settled| cells::settle(settled, chunk_key, store),
                     );
                     scan.entities = routed_entities(
                         chunk,
@@ -491,7 +477,7 @@ pub(crate) fn update_block_entity_scene(
         };
         portals::submit(
             &mut submissions,
-            scan.portals(),
+            scan.cells.iter(),
             eye,
             |kind, block| {
                 let bounds = culling::kind_bounds(&scene, kind, block);
@@ -607,7 +593,7 @@ pub(crate) fn update_block_entity_scene(
     }
     runtime.columns = scans;
     runtime.settled = settled.then_some(window);
-    piston_motion::prune(&mut runtime.piston_motions, now_seconds);
+    piston_arms::prune(&mut runtime.piston_motions, now_seconds);
     prune_bell_rings(&mut runtime.bell_rings, now_seconds, |position| {
         stream
             .block_event_cue(*position)
@@ -705,11 +691,6 @@ fn yaw_toward(eye: Vec3, position: [i32; 3]) -> f32 {
     (-dx).atan2(-dz).to_degrees()
 }
 
-/// Item offsets over the grill, in block-center pixels; provisional.
-const CAMPFIRE_SLOTS: [[f32; 2]; 4] = [[-4.0, -4.0], [4.0, -4.0], [4.0, 4.0], [-4.0, 4.0]];
-const CAMPFIRE_ITEM_HEIGHT: f32 = 7.5;
-const CAMPFIRE_ITEM_SCALE: f32 = 0.375;
-
 /// Applies per-frame state (lid openness, sign canvases, viewer yaw) to a template; a `hidden`
 /// one still advances its book, lid, ring and map request and keeps its text and map canvases
 /// and held-item artwork resident, but prepares no geometry.
@@ -766,7 +747,7 @@ fn resolve(
         }),
         &Template::PistonArm { .. } => {
             let motions = &mut runtime.piston_motions;
-            piston_motion::resolve(template, position, context.now_seconds, motions)
+            piston_arms::resolve(template, position, context.now_seconds, motions)
                 .filter(|_| !hidden)
         }
         &Template::Bell {
@@ -811,61 +792,23 @@ fn resolve(
                 image,
                 rotation_degrees,
             });
-            if let (Some(item), None) = (item, map)
-                && item.identifier.as_ref() != assets::facts::FILLED_MAP_IDENTIFIER
-            {
-                let mut placement = held_placement(
+            if let (Some(item), None) = (item, map) {
+                held.extend(placed_items::framed(
                     item,
-                    item_frame_item_transform(position, model.outward, rotation_degrees),
-                    model.glow.then_some((15, 15)),
-                    Some(stream),
-                );
-                placement.world_from_block = Some(item_frame_block_transform(
                     position,
-                    model.outward,
+                    &model,
                     rotation_degrees,
+                    stream,
                 ));
-                held.push(placement);
             }
             (!hidden).then_some(BlockEntityKind::ItemFrame(model))
         }
         Template::FlowerPot { plant } => {
-            let id = context.collisions.block_state_runtime_id(
-                assets::NetworkIdMode::Sequential,
-                assets::facts::BlockStateIdentity::Named(&plant.identifier),
-                &plant.states,
-            )?;
-            held.push(StaticItemPlacement {
-                shield_pattern: None,
-                trim: None,
-                allow_block_models: false,
-                identifier: Arc::clone(&plant.identifier),
-                metadata: 0,
-                potted_block: Some(id),
-                carried_block: None,
-                world_from_item: render_model::dropped_item_transform(
-                    position.map(|axis| axis as f32 + 0.5),
-                    0.0,
-                    1.0,
-                ),
-                world_from_block: None,
-                light: None,
-            });
+            held.extend(placed_items::potted(plant, position, context.collisions));
             None
         }
         Template::Campfire { yaw_degrees, items } => {
-            let base = render_model::block_matrix(position, [0.5, 0.0, 0.5], *yaw_degrees);
-            for (item, [x, z]) in items.iter().zip(CAMPFIRE_SLOTS) {
-                let Some(item) = item else {
-                    continue;
-                };
-                // Lie flat on the grill, sprite facing up.
-                let pose = base
-                    * Mat4::from_translation(Vec3::new(x, CAMPFIRE_ITEM_HEIGHT, z))
-                    * Mat4::from_scale(Vec3::splat(CAMPFIRE_ITEM_SCALE * 16.0))
-                    * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-                held.push(held_placement(item, matrix_rows(pose), None, None));
-            }
+            held.extend(placed_items::cooking(items, position, *yaw_degrees));
             None
         }
         Template::Sign { mount, front, back } => {
@@ -891,7 +834,7 @@ fn resolve(
         }
         Template::OverlayItems(items) => {
             if !hidden {
-                held.extend(overlay_item_placements(items, position, stream));
+                held.extend(placed_items::overlaid(items, position, stream));
             }
             None
         }

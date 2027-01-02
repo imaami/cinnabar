@@ -304,7 +304,7 @@ fn beacon_cache_waits_when_portals_fill_the_submission_limit() {
     let mut world = fixture(1, Vec3::splat(8.0), true);
     world.run_system_once(update_block_entity_scene).unwrap();
     let scan = &world.resource::<BlockEntityRuntime>().columns[&ChunkKey::new(0, 0, 0)];
-    assert_eq!(scan.portals().count(), MAX_SUBMISSIONS);
+    assert_eq!(scan.cells.iter().count(), MAX_SUBMISSIONS);
     assert_eq!(scan.entities.len(), 1);
     assert!(
         scan.beacons.is_empty(),

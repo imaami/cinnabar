@@ -1,48 +1,13 @@
-//! Beacon beams: colour sections from the compiled tints of the blocks above each beacon.
+//! Beacon beams, cached until a block they pass changes.
 
 use std::collections::BTreeMap;
 
+use block_entity_presentation::beacon_beams::{beam, pyramid_is_built};
 use client_interaction::movement::PhysicsCollisionRegistries;
 use render_model::{BeaconModel, BlockEntityKind};
-use world::{BlockEntityKey, SubChunk, SubChunkKey};
+use world::{BlockEntityKey, SubChunk};
 
 use super::{BlockEntityRuntime, block_info};
-
-/// The runtime id stored at a world position, or `None` while its sub-chunk is not loaded.
-fn runtime_id_at(store: &world::ChunkStore, dimension: i32, [x, y, z]: [i32; 3]) -> Option<u32> {
-    store
-        .sub_chunk_ref(SubChunkKey::new(
-            dimension,
-            x.div_euclid(16),
-            y.div_euclid(16),
-            z.div_euclid(16),
-        ))?
-        .runtime_id(
-            0,
-            x.rem_euclid(16) as u8,
-            y.rem_euclid(16) as u8,
-            z.rem_euclid(16) as u8,
-        )
-}
-
-/// Whether a complete first layer of base blocks sits under a beacon. Servers that never report
-/// the beacon's `Levels` leave the client to decide from the loaded blocks. A beam needs only a
-/// level of one, so higher layers, which may reach into unloaded columns, are not read; an
-/// unloaded first-layer cell keeps the beam off until it can be read.
-fn pyramid_is_built(
-    store: &world::ChunkStore,
-    dimension: i32,
-    mode: assets::NetworkIdMode,
-    [x, y, z]: [i32; 3],
-) -> bool {
-    let states = assets::block_presentation_state::pinned_block_presentation_states();
-    (-1..=1).all(|dx| {
-        (-1..=1).all(|dz| {
-            runtime_id_at(store, dimension, [x + dx, y - 1, z + dz])
-                .is_some_and(|id| states.get(mode, id).beacon_base)
-        })
-    })
-}
 
 /// Only the first section can change below the beacon without affecting the beam.
 pub(super) struct CachedBeam {
@@ -103,18 +68,9 @@ fn model(
     position: [i32; 3],
     top: i32,
 ) -> CachedBeam {
-    let [x, base_y, z] = position;
-    let mut section_y = None;
-    let mut section = None;
     let mut above = Vec::new();
-    let sections = assets::beacon::beacon_sections(position[1] + 1, top, |y| {
-        if section_y != Some(y >> 4) {
-            section_y = Some(y >> 4);
-            section = store.sub_chunk_ref(SubChunkKey::new(dimension, x >> 4, y >> 4, z >> 4));
-        }
-        let id =
-            section.and_then(|s| s.runtime_id(0, (x & 15) as u8, (y & 15) as u8, (z & 15) as u8));
-        if y >> 4 == base_y >> 4 {
+    let model = beam(store, dimension, position, top, |y, id| {
+        if y >> 4 == position[1] >> 4 {
             above.push(id);
         }
         let Some(id) = id else {
@@ -128,10 +84,5 @@ fn model(
             assets.resolve(mode, id).light_properties().filter(),
         )
     });
-    CachedBeam {
-        model: BeaconModel {
-            sections: sections.into(),
-        },
-        above,
-    }
+    CachedBeam { model, above }
 }

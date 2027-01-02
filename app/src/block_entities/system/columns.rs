@@ -5,20 +5,19 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use block_entity_presentation::routed::ColumnEntity;
+use block_entity_presentation::{
+    cells::{PaletteCell, PaletteCells},
+    routed::ColumnEntity,
+};
 use world::{BlockEntityKey, BlockEntityNbt, Chunk, SubChunk};
 
-use super::{
-    beacon::CachedBeam,
-    portals::{self, PortalCell},
-};
+use super::beacon::CachedBeam;
 
-/// A column's portal cells and drawable block entities, valid while its maps are unchanged.
+/// A column's palette cells and drawable block entities, valid while its maps are unchanged.
 pub(super) struct ColumnScan {
     sub_chunks: Weak<BTreeMap<i32, Arc<SubChunk>>>,
     block_entities: Weak<BTreeMap<BlockEntityKey, Arc<BlockEntityNbt>>>,
-    sections: BTreeMap<i32, portals::SectionScan>,
-    has_portals: bool,
+    pub(super) cells: PaletteCells,
     /// Block entities routed to a model or text overlay, in key order.
     pub(super) entities: Vec<ColumnEntity>,
     /// Beam sections filled only after distance and submission admission.
@@ -33,8 +32,7 @@ impl ColumnScan {
         Self {
             sub_chunks: Arc::downgrade(&chunk.shared_sub_chunks()),
             block_entities: Arc::downgrade(&chunk.shared_block_entities()),
-            sections: BTreeMap::new(),
-            has_portals: false,
+            cells: PaletteCells::default(),
             entities,
             beacons: BTreeMap::new(),
             seen_frame: 0,
@@ -47,15 +45,11 @@ impl ColumnScan {
         key: world::ChunkKey,
         chunk: &Chunk,
         classify: impl FnMut(u32) -> Option<render_model::BlockEntityKind>,
-        settle: impl FnMut(&mut Vec<PortalCell>),
+        settle: impl FnMut(&mut Vec<PaletteCell>),
     ) {
         let sections = chunk.shared_sub_chunks();
         let entities = chunk.shared_block_entities();
-        let highest = portals::refresh(key, &sections, &mut self.sections, classify, settle);
-        self.has_portals = self
-            .sections
-            .values()
-            .any(|section| !section.cells.is_empty());
+        let highest = self.cells.refresh(key, &sections, classify, settle);
         self.beacons.retain(|&key, beam| {
             let Ok(index) = self
                 .entities
@@ -87,16 +81,7 @@ impl ColumnScan {
 
     /// Only columns with drawable cells need per-frame placement and visibility.
     pub(super) fn active(&self) -> bool {
-        self.has_portals || self.entities.iter().any(|entity| entity.template.is_some())
-    }
-
-    /// Empty columns bypass the section walk on every frame.
-    pub(super) fn portals(&self) -> impl Iterator<Item = &PortalCell> {
-        self.has_portals
-            .then(|| self.sections.values())
-            .into_iter()
-            .flatten()
-            .flat_map(|section| &section.cells)
+        !self.cells.is_empty() || self.entities.iter().any(|entity| entity.template.is_some())
     }
 
     /// Whether `chunk` still holds the maps this scan was built from.

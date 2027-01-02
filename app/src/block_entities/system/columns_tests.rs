@@ -485,9 +485,9 @@ fn only_changed_sections_reclassify_and_beams_survive_lower_edits() {
         visited
     };
     assert_eq!(refresh(&mut scan, &store).len(), 48);
-    assert_eq!(scan.portals().count(), BLOCKS_PER_SUB_CHUNK);
+    assert_eq!(scan.cells.iter().count(), BLOCKS_PER_SUB_CHUNK);
     assert!(refresh(&mut scan, &store).is_empty());
-    assert_eq!(scan.portals().count(), BLOCKS_PER_SUB_CHUNK);
+    assert_eq!(scan.cells.iter().count(), BLOCKS_PER_SUB_CHUNK);
     scan.beacons.insert(
         beacon,
         CachedBeam {
@@ -502,7 +502,7 @@ fn only_changed_sections_reclassify_and_beams_survive_lower_edits() {
         .commit_sub_chunk(SubChunkKey { y: -3, ..SECTION }, uniform_sub_chunk(30))
         .unwrap();
     assert_eq!(refresh(&mut scan, &store), [30, 31]);
-    assert!(scan.portals().next().is_none());
+    assert!(scan.cells.is_empty());
     for y in [0, 2] {
         store
             .update_block(SECTION, world::BlockUpdate::new(1, y, 1, 0, 3), 0)

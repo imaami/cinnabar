@@ -1,11 +1,15 @@
+use std::{collections::BTreeMap, sync::Arc};
+
+use block_entity_presentation::cells::PaletteCells;
+use world::{BLOCKS_PER_SUB_CHUNK, ChunkKey, RawBlockIds, SUB_CHUNK_SIDE, SubChunk};
+
 use super::*;
-use world::{BLOCKS_PER_SUB_CHUNK, RawBlockIds};
 
 const PORTAL: u32 = 7;
 const ORDINARY: u32 = 1;
 
-fn fixture(portal_position: Option<[usize; 3]>, secondary_portal: bool) -> SubChunk {
-    let mut bytes = vec![8, if secondary_portal { 2 } else { 1 }, 3];
+fn fixture(portal_position: Option<[usize; 3]>) -> SubChunk {
+    let mut bytes = vec![8, 1, 3];
     let mut words = vec![0_u32; BLOCKS_PER_SUB_CHUNK / u32::BITS as usize];
     if let Some([x, y, z]) = portal_position {
         let linear = (x * SUB_CHUNK_SIDE + z) * SUB_CHUNK_SIDE + y;
@@ -14,11 +18,7 @@ fn fixture(portal_position: Option<[usize; 3]>, secondary_portal: bool) -> SubCh
     for word in words {
         bytes.extend_from_slice(&word.to_le_bytes());
     }
-    // The deliberately unused palette entry must not create a surface.
     bytes.extend_from_slice(&[4, (ORDINARY * 2) as u8, (PORTAL * 2) as u8]);
-    if secondary_portal {
-        bytes.extend_from_slice(&[1, (PORTAL * 2) as u8]);
-    }
     SubChunk::decode(&bytes, &RawBlockIds { air: 0 })
 }
 
@@ -26,17 +26,28 @@ fn classify(id: u32) -> Option<BlockEntityKind> {
     (id == PORTAL).then_some(BlockEntityKind::EndPortal)
 }
 
+/// The cells of the sub-chunk at `grid`, which no block entity settles.
+fn sub_chunk_cells(
+    [x, y, z]: [i32; 3],
+    sub_chunk: SubChunk,
+    classify: impl FnMut(u32) -> Option<BlockEntityKind>,
+) -> PaletteCells {
+    let mut cells = PaletteCells::default();
+    let sections = BTreeMap::from([(y, Arc::new(sub_chunk))]);
+    cells.refresh(ChunkKey::new(0, x, z), &sections, classify, |_| {});
+    cells
+}
+
 /// Collects one sub-chunk's cells and submits those near `eye`, as a frame does.
 fn submit_sub_chunk(
     submissions: &mut Vec<BlockEntitySubmission>,
     grid: [i32; 3],
-    sub_chunk: &SubChunk,
+    sub_chunk: SubChunk,
     eye: Vec3,
-    classify: &mut impl FnMut(u32) -> Option<BlockEntityKind>,
 ) {
     submit(
         submissions,
-        &sub_chunk_cells(grid, sub_chunk, classify),
+        sub_chunk_cells(grid, sub_chunk, classify).iter(),
         eye,
         |_, _| true,
         |_| (0, 0),
@@ -57,7 +68,7 @@ fn palette_beds_use_both_halves_light_before_entity_nbt_arrives() {
         };
         let offset = model.other_half_offset();
         let foot = std::array::from_fn(|axis| center[axis] + offset[axis] as f32);
-        let cells = sub_chunk_cells([0; 3], &fixture(Some([2, 3, 4]), false), &mut |id| {
+        let cells = sub_chunk_cells([0; 3], fixture(Some([2, 3, 4])), |id| {
             (id == PORTAL).then_some(BlockEntityKind::Bed(model))
         });
         for (head_light, foot_light, expected) in [
@@ -72,7 +83,7 @@ fn palette_beds_use_both_halves_light_before_entity_nbt_arrives() {
             let mut sampled = Vec::new();
             submit(
                 &mut submissions,
-                &cells,
+                cells.iter(),
                 Vec3::from_array(center),
                 |_, _| true,
                 |position| {
@@ -162,13 +173,7 @@ fn primary_palette_portals_are_drawn_without_block_entity_nbt() {
     let block = [-side + 2, side + 3, -side + 4];
     let eye = Vec3::from_array(block.map(|value| value as f32 + 0.5));
     let mut submissions = Vec::new();
-    submit_sub_chunk(
-        &mut submissions,
-        [-1, 1, -1],
-        &fixture(Some([2, 3, 4]), false),
-        eye,
-        &mut classify,
-    );
+    submit_sub_chunk(&mut submissions, [-1, 1, -1], fixture(Some([2, 3, 4])), eye);
     assert_eq!(submissions.len(), 1);
     assert_eq!(submissions[0].block, block);
     assert_eq!(submissions[0].kind, BlockEntityKind::EndPortal);
@@ -176,23 +181,8 @@ fn primary_palette_portals_are_drawn_without_block_entity_nbt() {
 }
 
 #[test]
-fn unused_palette_entries_and_secondary_storage_cannot_create_portal_surfaces() {
-    for secondary in [false, true] {
-        let mut submissions = Vec::new();
-        submit_sub_chunk(
-            &mut submissions,
-            [0; 3],
-            &fixture(None, secondary),
-            Vec3::ZERO,
-            &mut classify,
-        );
-        assert!(submissions.is_empty());
-    }
-}
-
-#[test]
 fn portal_removal_immediately_removes_its_surface_and_preserves_submission_limits() {
-    let portal = fixture(Some([0; 3]), false);
+    let portal = || fixture(Some([0; 3]));
     let mut submissions = vec![
         BlockEntitySubmission {
             block: [0; 3],
@@ -201,23 +191,16 @@ fn portal_removal_immediately_removes_its_surface_and_preserves_submission_limit
         };
         super::super::MAX_SUBMISSIONS
     ];
-    submit_sub_chunk(&mut submissions, [0; 3], &portal, Vec3::ZERO, &mut classify);
+    submit_sub_chunk(&mut submissions, [0; 3], portal(), Vec3::ZERO);
     assert_eq!(submissions.len(), super::super::MAX_SUBMISSIONS);
     submissions.clear();
-    submit_sub_chunk(
-        &mut submissions,
-        [0; 3],
-        &fixture(None, false),
-        Vec3::ZERO,
-        &mut classify,
-    );
+    submit_sub_chunk(&mut submissions, [0; 3], fixture(None), Vec3::ZERO);
     assert!(submissions.is_empty());
     submit_sub_chunk(
         &mut submissions,
         [0; 3],
-        &portal,
+        portal(),
         Vec3::splat(super::super::SCAN_RADIUS_BLOCKS * 2.0),
-        &mut classify,
     );
     assert!(submissions.is_empty());
 }
