@@ -18,7 +18,7 @@ use crate::session::local_server::OwnedLocalServer;
 use crate::session::world_state::{ActiveWorld, BootstrapParams};
 use crate::session::{apply_look_delta, camera_view_proj};
 use crate::world_renderer::WorldRenderer;
-use crate::worlds::{WorldEntry, open_world, save_world};
+use crate::worlds::{WorldEntry, device_profile_file, open_world, save_world};
 use anyhow::{Result, bail, ensure};
 use assets::{RuntimeAssets, RuntimeAtmosphereAssets};
 use client_session::{NetworkConfig, NetworkControlEvent, PreparedSession};
@@ -93,7 +93,7 @@ pub fn run_local_world(
         address,
         saved.mode.as_flag()
     );
-    let core = OwnedCore::spawn_for_address(core_override, &address, None)?;
+    let core = OwnedCore::spawn_for_address(core_override, &address, None, &device_profile_file())?;
     run_live(
         window,
         gl,

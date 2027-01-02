@@ -196,6 +196,7 @@ fn run(args: ClientArgs) -> Result<()> {
                 args.core.as_deref(),
                 &address,
                 args.auth_cache.as_deref(),
+                &worlds::device_profile_file(),
             )?;
             run_live(
                 &mut window,

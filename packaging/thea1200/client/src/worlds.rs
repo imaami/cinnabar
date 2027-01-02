@@ -30,6 +30,11 @@ pub fn default_worlds_root() -> PathBuf {
     PathBuf::from("worlds")
 }
 
+/// The login device that this install's offline players belong to, kept with their worlds.
+pub fn device_profile_file() -> PathBuf {
+    default_worlds_root().join("cinnabar-device.json")
+}
+
 /// Scans `worlds_root` for saved local world folders and sorts most-recently-played first.
 pub fn scan_worlds(worlds_root: &Path) -> Vec<WorldEntry> {
     let Ok(entries) = std::fs::read_dir(worlds_root) else {
