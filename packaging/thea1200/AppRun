@@ -1,0 +1,16 @@
+#!/bin/sh
+# Pandory starts this in place of the program whose slot the game takes. See install.sh.
+set -eu
+export PATH=/bin:/usr/bin:/sbin:/usr/sbin
+export SDL_AUDIODRIVER=alsa
+export SDL_VIDEODRIVER=malifb
+for root in /mnt /run/media/usb; do
+    if [ -r "$root/gamecontrollerdb.txt" ]; then
+        export SDL_GAMECONTROLLERCONFIG_FILE="$root/gamecontrollerdb.txt"
+    fi
+    if [ -f "$root/cinnabar-thea1200/run.sh" ]; then
+        exec /bin/sh "$root/cinnabar-thea1200/run.sh" "$@" >"$root/cinnabar-thea1200/cinnabar.log" 2>&1
+    fi
+done
+echo "Cinnabar THEA1200 not found at /mnt/cinnabar-thea1200/run.sh" >&2
+exit 66

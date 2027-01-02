@@ -67,20 +67,22 @@ jobs:
           "$RUNNER_TEMP/zigbuild/bin/cargo-zigbuild" --version
           "$RUNNER_TEMP/zigbuild/bin/python-zig" version
 
-      - name: Run THEA1200 unit, localserver, and runner tests
+      - name: Run THEA1200 unit, localserver, runner and installer tests
         run: |
           cargo test --locked -p cinnabar-thea1200 -p thea1200
           (cd tools/localserver && GOWORK=off go vet ./... && GOWORK=off go test .)
           sh tools/thea1200/tests/runner.sh
+          sh packaging/thea1200/tests/install.sh
 
       - name: Build and pack the ARM32 USB bundle
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends squashfs-tools
           THEA1200_ARCHIVE_DIR="$RUNNER_TEMP/dist" \
             bash packaging/thea1200/build-armhf.sh
 
       - name: Check GLES frames, local-world join, and packaged ARM binaries
         run: |
-          sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             qemu-user xvfb xauth libsdl2-2.0-0 libegl1 libgles2 libgl1-mesa-dri
           cargo build --locked -p cinnabar-thea1200

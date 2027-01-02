@@ -70,22 +70,25 @@ Set `THEA1200_INCLUDE_LOCAL_CARRIERS=1` for local USB builds if you have already
 
 ## Install and run on THEA1200
 
-Extract `cinnabar-thea1200/` onto a writable USB drive beside `Pandory/`.
-
-### Launch directly from THEA1200's USB browser (no terminal or XFCE)
-
-On a Linux PC with `squashfs-tools` (`mksquashfs`), run the included launcher installer against the
-mounted Pandory1200 USB drive:
+Mount a USB stick that holds Pandory1200 on a Linux PC and run the `install.sh` of a finished build
+with the folder the stick is mounted in:
 
 ```sh
-bash packaging/thea1200/install-pandory-launcher.sh /path/to/usb
+sh .local/dist/thea1200-armhf/install.sh --list-slots
+sh .local/dist/thea1200-armhf/install.sh -s syncterm /media/usb
 ```
 
-This creates `Games/Minecraft (Cinnabar).hdf` + `.cfg` using an existing Pandory1200 app slot
-(default: `syncterm`, backed up as `.pandory-orig` and reversible with `--uninstall`; no Pandory
-runtime image or binary is modified). On THEA1200, select the USB stick icon, open `Games/`, and
-select **Minecraft (Cinnabar)** to launch directly into Cinnabar's full-screen Title Screen & World
-Picker with zero background terminal or desktop, returning cleanly to the USB browser on Quit.
+It copies the game to `cinnabar-thea1200/` on the stick, beside `Pandory/`, and adds it to the stick's
+menu. On the THEA1200, open the stick, then `Games/`, and start **Minecraft (Cinnabar)**. Quitting
+returns to the menu. Run the same command again to update the game: worlds, settings and logs on the
+stick stay. Without `-s` it changes nothing.
+
+The slot is needed because the console's menu starts only Amiga software. The `.hdf` start files in
+`Pandory/` lead from there to Linux, but only to the programs Pandory knows. So the game takes the
+place of one of them: a small launcher stands in for the program, which waits beside it as
+`.pandory-orig`, and a copy of the program's start file becomes the menu entry. `--uninstall` puts
+the program back. Installing into another slot frees the first. After copying a newer Pandory onto
+the stick, run `install.sh` again, since Pandory has brought its own program back.
 
 ### Manual launch from the Pandory Linux terminal
 

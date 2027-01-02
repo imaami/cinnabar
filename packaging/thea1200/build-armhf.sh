@@ -47,6 +47,11 @@ if [[ "$ZIGBUILD" == "auto" ]]; then
     fi
 fi
 
+if ! command -v mksquashfs >/dev/null 2>&1; then
+    echo "error: mksquashfs is required to pack the launcher for Pandory (install squashfs-tools)" >&2
+    exit 1
+fi
+
 VERSION="$(version_of)"
 COMMIT_FULL="${CINNABAR_BUILD_COMMIT:-$(git rev-parse HEAD 2>/dev/null || printf 'unknown')}"
 COMMIT_SHORT="${COMMIT_FULL:0:9}"
@@ -163,18 +168,22 @@ EOF
 chmod +x "$OUT_DIR/run.sh" "$OUT_DIR/cinnabar-thea1200" "$OUT_DIR/bedrock-core" "$OUT_DIR/bedrock-local-server"
 
 install -m 0755 packaging/thea1200/bench.sh "$OUT_DIR/bench.sh"
-install -m 0755 packaging/thea1200/install-pandory-launcher.sh "$OUT_DIR/install-pandory-launcher.sh"
+install -m 0755 packaging/thea1200/install.sh "$OUT_DIR/install.sh"
+# The package that Pandory starts in place of one of its own programs.
+mkdir "$stage_parent/launcher"
+install -m 0755 packaging/thea1200/AppRun "$stage_parent/launcher/AppRun"
+mksquashfs "$stage_parent/launcher" "$OUT_DIR/launcher.app" \
+    -comp xz -b 131072 -noappend -all-root -no-progress -quiet
 cat >"$OUT_DIR/README.txt" <<EOF
 Cinnabar THEA1200 port (armhf / OpenGL ES 3.0 / malifb)
 Version: ${VERSION} (${COMMIT_SHORT})
 
-Extract cinnabar-thea1200/ beside Pandory/ on the USB drive.
-
-One-click launcher in THEA1200's USB browser (no terminal or XFCE):
-  On your Linux PC (with squashfs-tools installed), run:
-    bash cinnabar-thea1200/install-pandory-launcher.sh /path/to/usb
-  Then on THEA1200, open the USB stick icon -> Games/ -> Minecraft (Cinnabar).
-  (Reversible anytime with --uninstall.)
+Install or update, on a Linux PC, with the folder where a USB stick that holds
+Pandory1200 is mounted:
+  sh install.sh --list-slots            List the Pandory programs the game can replace
+  sh install.sh -s syncterm /media/usb  Copy the game and let it replace SyncTERM
+Then open the stick on the THEA1200 and start Games/Minecraft (Cinnabar).
+Updating keeps worlds and settings. With --uninstall, the program comes back.
 
 Manual launch from the standalone Pandory Linux terminal:
   sh run.sh                             Open the graphical Title Screen & World Picker
