@@ -50,8 +50,7 @@ impl ActiveWorld {
         let record = store.block_entity(key).and_then(|record| record.parse());
         let mut sign = SignEdit::new(position, front, record.unwrap_or_default());
         sign.resolve_block(|_| {
-            let [x, y, z] = position.map(|axis| (axis & 15) as u8);
-            let block = store.sub_chunk(key.sub_chunk())?.runtime_id(0, x, y, z)?;
+            let block = self.block_at(position)?;
             self.physics_tables
                 .block_identifier(stream.network_id_mode(), block)
         });

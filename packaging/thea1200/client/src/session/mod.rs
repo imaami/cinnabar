@@ -2,6 +2,7 @@
 
 mod artwork;
 mod backdrop;
+mod bed;
 mod block_entities;
 pub mod client;
 pub mod core_process;
@@ -20,7 +21,7 @@ mod painter;
 mod play_tests;
 mod sign;
 #[cfg(test)]
-mod test_world;
+pub mod test_world;
 mod tick_clock;
 mod tick_input;
 mod world_state;

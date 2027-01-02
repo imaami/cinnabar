@@ -73,6 +73,12 @@ impl<'a> LocalPlayerUi<'a> {
         self.authority.actor_session_id()
     }
 
+    /// Whether the server has the local player asleep, also before its presentation body exists.
+    pub fn is_sleeping(self) -> bool {
+        let actor = self.authority.local_actor();
+        actor.is_some_and(ActorSnapshot::is_sleeping)
+    }
+
     /// Borrows the admitted local actor without creating a presentation copy.
     pub fn actor(self) -> Option<&'a ActorSnapshot> {
         self.authority.actor(self.runtime_id())

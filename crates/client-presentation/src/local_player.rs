@@ -674,31 +674,17 @@ pub struct CameraPublicationContext<'a, 'w> {
     pub receipt: ResMut<'w, crate::local_player_camera_receipt::CameraPublicationAttempt>,
 }
 
-/// Height of a bed's top above its block, where a sleeper lies.
-pub const BED_TOP_HEIGHT: f32 = 0.5625;
-
-/// The eye and feet a player sleeping in `bed` presents: lying on the bed top at the block's
-/// centre, with the eye at the sleeping actor-state offset.
+/// [`client_world::sleeping_subject_position`] as vectors.
 #[must_use]
 pub fn sleeping_subject_position(bed: [i32; 3]) -> (Vec3, Vec3) {
-    let feet = Vec3::new(
-        bed[0] as f32 + 0.5,
-        bed[1] as f32 + BED_TOP_HEIGHT,
-        bed[2] as f32 + 0.5,
-    );
-    (
-        feet + Vec3::Y * client_world::SLEEPING_PLAYER_NETWORK_OFFSET,
-        feet,
-    )
+    let (eye, feet) = client_world::sleeping_subject_position(bed);
+    (Vec3::from_array(eye), Vec3::from_array(feet))
 }
 
-/// The view a player sleeping with `sleep_rotation` degrees looks along: from the pillow
-/// toward the foot of the bed, level, matching the sleeping animation's `270 - rotation` turn.
-///
-/// Provisional: the native first-person sleeping view is unmeasured.
+/// The level view along [`client_world::sleeping_view_yaw`].
 #[must_use]
 pub fn sleeping_view_rotation(sleep_rotation: f32) -> Quat {
-    let yaw = 270.0 - sleep_rotation;
+    let yaw = client_world::sleeping_view_yaw(sleep_rotation);
     Quat::from_euler(
         bevy::math::EulerRot::YXZ,
         (180.0 - yaw).to_radians(),

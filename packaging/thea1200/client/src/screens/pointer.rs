@@ -33,8 +33,13 @@ const HOTBAR_KEYS: [KeyboardKey; protocol::HOTBAR_SLOT_COUNT as usize] = [
 ];
 
 impl Screens {
-    /// Applies what the devices did to the open screen, as it was last drawn.
-    pub fn drive(&self, player: &mut PlayerState, ui: &mut UiRuntime, devices: &Devices<'_>) {
+    /// Applies what the devices did to the open inventory or container.
+    pub(super) fn drive_container(
+        &self,
+        player: &mut PlayerState,
+        ui: &mut UiRuntime,
+        devices: &Devices<'_>,
+    ) {
         let input = devices.input;
         let mut edges = self.drive_pad(player, ui, devices);
         edges.primary_pressed |= input.primary.pressed;

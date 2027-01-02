@@ -481,11 +481,7 @@ pub fn run_live(
                             seconds: dt,
                         };
                         let PlayerItems { player, ui, .. } = &mut active.items;
-                        if ui.sign_editor().is_open() {
-                            screens.write_sign(ui, &devices);
-                        } else {
-                            screens.drive(player, ui, &devices);
-                        }
+                        screens.drive(player, ui, &devices);
                     }
                     _ => {}
                 }
@@ -519,6 +515,7 @@ pub fn run_live(
                     active.items.commit_ui_event(ui_event, now);
                 }
                 active.follow_sign(&network);
+                active.follow_sleep(&network);
                 if active.items.screen_open() && screens.wait().is_none() {
                     let file = assets::carriers::UI.output;
                     let reason = format!("THIS SCREEN NEEDS assets/{file}");
@@ -579,8 +576,8 @@ pub fn run_live(
 
                 let render_now = Instant::now();
                 partial_tick = active.clock.partial(render_now);
-                camera_pos = active.interpolated_eye(render_now);
-                rotation = active.rotation;
+                let standing = (active.interpolated_eye(render_now), active.rotation);
+                (camera_pos, rotation) = active.view_from_bed().unwrap_or(standing);
                 time_ticks = active.world_time_ticks;
                 let levels = active.stream.light_level_at(camera_pos.to_array());
                 let brightness = eye_brightness.follow(light.brightness_at(levels), dt);
@@ -602,7 +599,7 @@ pub fn run_live(
                     &active.physics_tables,
                     &active.items,
                     &active.physics,
-                    rotation,
+                    active.rotation,
                     input_mode,
                 );
             }
@@ -633,6 +630,7 @@ pub fn run_live(
                         fog_range: backdrop.fog_range,
                         fog_color: backdrop.horizon,
                     },
+                    rotation,
                     backdrop,
                     aspect,
                     partial_tick,
@@ -657,19 +655,23 @@ pub fn run_live(
                         "BUILDING TERRAIN...",
                         "GENERATING LOCAL WORLD CHUNKS",
                     );
-                } else if (active.death.is_some() || active.items.screen_open())
+                } else if (active.death.is_some()
+                    || active.items.screen_open()
+                    || screens.loaded().is_some_and(|screens| {
+                        screens.darkened_by_sleep(active.items.ui_millis(now))
+                    }))
                     && !menu.is_open()
                     && let Some(screens) = screens.wait()
                 {
                     let size = window.size;
                     match draw_screen(gl, screens, &mut screen_painter, active, size, now) {
                         Ok(()) => {
+                            let items = &active.items;
                             let at = match active.death {
                                 Some(_) => pointer,
-                                None => {
-                                    let ui = &active.items.ui;
-                                    Some(screens.pointer(ui, size, input.mouse_pos))
-                                }
+                                None => items
+                                    .screen_open()
+                                    .then(|| screens.pointer(&items.ui, size, input.mouse_pos)),
                             };
                             if let Some(at) = at {
                                 ui_renderer.cursor(gl, at);

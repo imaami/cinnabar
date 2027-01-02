@@ -80,8 +80,7 @@ impl WorldAuthority {
     /// The bed the local player sleeps in and its sleep rotation in degrees, while the server
     /// says it sleeps. An unloaded bed reads 0 degrees, as the native rotation does.
     pub fn local_sleeping_bed(&self) -> Option<([i32; 3], f32)> {
-        self.actor(self.local.local_player_runtime_id)?
-            .sleeping_bed()
+        self.local_actor()?.sleeping_bed()
     }
     /// Borrows the local player's admitted actor state, including data the server sent
     /// before its presentation body exists.

@@ -2551,6 +2551,7 @@ dependencies = [
  "libc",
  "libloading",
  "meshing",
+ "oreui",
  "pack-runtime",
  "player-state",
  "protocol",

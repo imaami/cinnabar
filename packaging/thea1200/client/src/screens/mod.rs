@@ -1,5 +1,6 @@
-//! Bedrock's own inventory, container, sign and death screens, laid out by the shared UI crates.
+//! Bedrock's own inventory, container, sign, bed and death screens, laid out by the shared UI crates.
 
+mod bed;
 mod pad;
 mod pointer;
 mod sign;
@@ -168,6 +169,17 @@ impl Screens {
     /// The button of the last drawn menu at a point of the window.
     pub fn menu_button_at(&self, [x, y]: [f32; 2]) -> Option<MenuAction> {
         self.presentation.hit_test_menu(UiPoint::new(x, y).ok()?)
+    }
+
+    /// Applies what the devices did to the open screen, as it was last drawn.
+    pub fn drive(&mut self, player: &mut PlayerState, ui: &mut UiRuntime, devices: &Devices<'_>) {
+        if ui.local_sleeping() {
+            self.lie_in_bed(ui, devices);
+        } else if ui.sign_editor().is_open() {
+            self.write_sign(ui, devices);
+        } else {
+            self.drive_container(player, ui, devices);
+        }
     }
 
     /// Lays out the open screen for a window of `size`.

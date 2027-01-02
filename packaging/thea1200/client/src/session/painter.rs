@@ -18,6 +18,8 @@ use assets::{RuntimeAssets, RuntimeFontCatalog};
 /// The moment a frame shows, and from where.
 pub struct Moment {
     pub view: WorldView,
+    /// The pitch and yaw of the view.
+    pub rotation: [f32; 2],
     pub backdrop: Backdrop,
     /// Width of the window over its height.
     pub aspect: f32,
@@ -112,14 +114,14 @@ impl WorldPainter {
             }
         }
         self.models.draw_models(gl, textures, view);
-        let world_from_camera = camera_from_world(world.rotation).transpose();
+        let world_from_camera = camera_from_world(moment.rotation).transpose();
         let around = Around {
             stream: &world.stream,
             registries: &world.physics_tables,
             assets: terrain.assets,
             eye: view.camera,
             world_from_camera,
-            yaw: world.rotation[1],
+            yaw: moment.rotation[1],
             partial_tick: moment.partial_tick,
         };
         let block_entities = self.block_entities.loaded();
@@ -130,8 +132,9 @@ impl WorldPainter {
 
         draw_calls += blocks.draw(gl, pipeline, textures, TRANSLUCENT_PASSES);
         self.models.draw_effects(gl, textures, view);
-        if world.death.is_some() {
-            // Bedrock shows the dead from outside, where neither hand nor target is.
+        if world.death.is_some() || world.items.ui.local_sleeping() {
+            // Bedrock shows the dead from outside, where neither hand nor target is, and the hands
+            // of sleepers rest.
             return draw_calls;
         }
         let outline = world.interactions.target().and_then(|at| at.outline);

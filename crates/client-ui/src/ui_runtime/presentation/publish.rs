@@ -137,9 +137,7 @@ pub fn capture_hud_frame(
     });
     runtime_changed |=
         runtime.observe_selected_item_identity_value(selected.identity(), now_millis);
-    let sleeping = world
-        .and_then(|world| world.local_player().actor())
-        .is_some_and(|actor| actor.is_sleeping());
+    let sleeping = world.is_some_and(|world| world.local_player().is_sleeping());
     runtime_changed |= runtime.set_local_sleeping(sleeping);
     let frame = presentation.hud_frame_mut();
     let mut changed = frame.sleep.observe(sleeping, now_millis);

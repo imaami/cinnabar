@@ -11,8 +11,8 @@ use ui::UiPoint;
 const MAX_TEXT_BYTES: usize = 256;
 
 impl Screens {
-    /// Applies what the devices did to the open sign, as it was last drawn.
-    pub fn write_sign(&mut self, ui: &mut UiRuntime, devices: &Devices<'_>) {
+    /// Applies what the devices did to the open sign.
+    pub(super) fn write_sign(&mut self, ui: &mut UiRuntime, devices: &Devices<'_>) {
         let editor = ui.sign_editor_mut();
         let Some(edit) = editor.active_mut() else {
             return;

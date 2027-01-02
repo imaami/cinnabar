@@ -96,3 +96,40 @@ fn ui_reads_keep_owner_identity_without_allocating_or_spawning_a_local_actor() {
     assert!(!Arc::ptr_eq(registry, other.item_presentation_generation()));
     assert_eq!(allocations, 0);
 }
+
+/// Clients that draw no body for their own player never admit one, and still see it sleep.
+#[test]
+fn a_local_player_without_a_body_sleeps_in_its_bed() {
+    use protocol::{ActorMetadata, ActorMetadataValue};
+    use protocol_ids::{ActorDataKey, PlayerFlag};
+
+    let mut world = world(0);
+    assert!(!world.local_player_ui().is_sleeping());
+    let asleep = PlayerFlag::Sleeping.wire_value() as i8;
+    for (sequence, flags, bed) in [(1, asleep, Some(([4, 64, -3], 0.0))), (2, 0, None)] {
+        let metadata = [
+            (ActorDataKey::PlayerFlags, ActorMetadataValue::Byte(flags)),
+            (
+                ActorDataKey::BedPosition,
+                ActorMetadataValue::BlockPosition([4, 64, -3]),
+            ),
+        ];
+        let event = protocol::ActorMetadataUpdateEvent {
+            dimension: 0,
+            runtime_id: 42,
+            metadata: metadata
+                .map(|(key, value)| ActorMetadata {
+                    key: key.wire_value(),
+                    value,
+                })
+                .into(),
+            properties: [].into(),
+            tick: 0,
+        };
+        let event = protocol::WorldEvent::Actor(protocol::ActorEvent::Metadata(event));
+        world.apply_ordered_event(event, Some(sequence)).unwrap();
+        assert!(world.local_player_ui().actor().is_none());
+        assert_eq!(world.local_player_ui().is_sleeping(), bed.is_some());
+        assert_eq!(world.local_sleeping_bed(), bed);
+    }
+}

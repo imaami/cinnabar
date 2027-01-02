@@ -163,9 +163,10 @@ impl PlayerItems {
         });
     }
 
-    /// Whether the inventory, a container or a sign is open.
+    /// Whether the inventory, a container or a sign is open, or the player lies in bed.
     pub fn screen_open(&self) -> bool {
-        self.ui.inventory_open() || self.ui.sign_editor().is_open()
+        let ui = &self.ui;
+        ui.inventory_open() || ui.sign_editor().is_open() || ui.local_sleeping()
     }
 
     /// Whether the open screen takes what the keyboard types.
@@ -173,8 +174,11 @@ impl PlayerItems {
         self.ui.sign_editor().is_open() || self.ui.screen_state().text_focused()
     }
 
-    /// Closes a screen that cannot be shown, and says so.
+    /// Closes a screen that cannot be shown, and says so. A bed works without its screen.
     pub fn refuse_screen(&mut self, reason: String, now: Instant) {
+        if self.ui.local_sleeping() {
+            return;
+        }
         self.ui.close_inventory(&mut self.player);
         self.ui.sign_editor_mut().request_finish();
         self.action_bar = Some((reason, now));
@@ -308,6 +312,11 @@ impl PlayerItems {
                     .apply_local_abilities(session, stream_identity, sequence, event);
                 Ok(())
             }
+            // Only the Game Menu gives commands, and it shows what they did.
+            CommittedUiEvent::Ui {
+                event: UiEvent::CommandOutput(_),
+                ..
+            } => Ok(()),
             CommittedUiEvent::Ui { sequence, event } => {
                 let place = TextPlace::of(&event);
                 let envelope = SequencedUiEvent {

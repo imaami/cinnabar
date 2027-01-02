@@ -47,8 +47,6 @@ pub(crate) const MAX_ACTION_EVENTS_PER_TICK: usize = 4_096;
 const DEFAULT_ACTOR_COLLISION_WIDTH: f32 = 0.6;
 const DEFAULT_ACTOR_COLLISION_HEIGHT: f32 = 1.8;
 
-/// A sleeping player's offset from its feet to its native actor-state position (its eye).
-pub const SLEEPING_PLAYER_NETWORK_OFFSET: f32 = 0.2;
 /// Width and height of a falling block whose size the server omits.
 const FALLING_BLOCK_SIZE: f32 = 0.98;
 
@@ -894,6 +892,8 @@ pub(crate) mod properties;
 mod query;
 mod shadow;
 mod shulker;
+mod sleeping;
+pub use sleeping::{SLEEPING_PLAYER_NETWORK_OFFSET, sleeping_subject_position, sleeping_view_yaw};
 mod spatial;
 pub use spatial::MIN_COLLISION_DIMENSION;
 mod synchronized_audio;

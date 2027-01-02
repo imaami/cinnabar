@@ -3,7 +3,7 @@
 use super::*;
 use crate::input::{InputFocus, InputHost};
 use crate::sdl::{SdlEvent, TypedText};
-use crate::session::{death::Death, item_facts, items::PlayerItems};
+use crate::session::{death::Death, item_facts, items::PlayerItems, test_world};
 use assets::RuntimeUiAssets;
 use client_ui::test_support::rasterize;
 use client_ui::ui_runtime::presentation::forms::container_screen_reference;
@@ -102,7 +102,7 @@ impl Game {
         let authority = InventoryEvent::Authority(InventoryAuthority::Server);
         player
             .inventory
-            .publish_local_runtime_id(SESSION, 42)
+            .publish_local_runtime_id(SESSION, test_world::PLAYER)
             .unwrap();
         assert!(
             player
@@ -117,7 +117,7 @@ impl Game {
         let mut world = WorldAuthority::new(
             protocol::WorldBootstrap {
                 local_player_unique_id: 11,
-                local_player_runtime_id: 42,
+                local_player_runtime_id: test_world::PLAYER,
                 dimension: 0,
                 player_position: [0.0; 3],
                 world_spawn_position: [0; 3],
@@ -275,11 +275,7 @@ impl Game {
             seconds: FRAME_MILLIS as f32 / 1_000.0,
         };
         let PlayerItems { player, ui, .. } = &mut self.items;
-        if ui.sign_editor().is_open() {
-            self.screens.write_sign(ui, &devices);
-        } else {
-            self.screens.drive(player, ui, &devices);
-        }
+        self.screens.drive(player, ui, &devices);
         if self.items.screen_open() {
             self.frame();
         }
@@ -828,4 +824,39 @@ fn the_dead_read_why_and_can_click_both_buttons() {
     game.screens.show_menu(None);
     assert_eq!(game.frame().vertices.len(), in_the_world.vertices.len());
     assert_eq!(game.screens.menu_button_at([640.0, 510.0]), None);
+}
+
+#[test]
+fn sleepers_lie_in_the_dark_until_they_leave_the_bed() {
+    let Some(dir) = local_assets() else { return };
+    let mut game = Game::new(&dir, PlayerGameMode::Survival);
+    let awake = game.frame();
+    let sleep = |game: &mut Game, bed| {
+        let event = test_world::sleep(bed);
+        let sequence = Some(game.now_millis);
+        game.world.apply_ordered_event(event, sequence).unwrap();
+        game.frame();
+    };
+    sleep(&mut game, Some([0, 1, 0]));
+    assert!(game.items.screen_open());
+    game.now_millis += 3_000;
+    game.frame();
+    assert!(game.screens.darkened_by_sleep(game.now_millis));
+
+    let (_, button) = game.screens.presentation.bed_hits()[0];
+    let (low, high) = (button.min(), button.max());
+    let middle = [(low.x() + high.x()) / 2.0, (low.y() + high.y()) / 2.0];
+    for (place, leaves) in [([10.0, 10.0], false), (middle, true)] {
+        game.input.mouse_pos = place;
+        game.mouse_button(true);
+        game.mouse_button(false);
+        assert_eq!(game.items.ui.wake_requested(), leaves, "at {place:?}");
+    }
+
+    sleep(&mut game, None);
+    assert!(!game.items.screen_open());
+    assert!(game.screens.darkened_by_sleep(game.now_millis));
+    game.now_millis += 1_000;
+    assert!(!game.screens.darkened_by_sleep(game.now_millis));
+    assert_eq!(game.frame().vertices.len(), awake.vertices.len());
 }

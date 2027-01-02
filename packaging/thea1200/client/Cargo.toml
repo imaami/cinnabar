@@ -33,6 +33,7 @@ json-ui = { path = "../../../crates/json-ui" }
 launcher = { path = "../../../crates/launcher" }
 libloading = "0.8"
 meshing = { path = "../../../crates/meshing" }
+oreui = { path = "../../../crates/oreui" }
 pack-runtime = { path = "../../../crates/pack-runtime" }
 player-state = { path = "../../../crates/player-state" }
 protocol = { path = "../../../crates/protocol" }

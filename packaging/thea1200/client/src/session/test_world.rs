@@ -4,10 +4,11 @@ use assets::RuntimeAssets;
 use chunk_pipeline::WorldStream;
 use gameplay::movement::PhysicsCollisionRegistries;
 use protocol::{
+    ActorEvent, ActorMetadata, ActorMetadataUpdateEvent, ActorMetadataValue,
     BlockEntityUpdateEvent, BlockUpdateEvent, LevelChunkEvent, LevelChunkMode, WorldBootstrap,
     WorldEvent,
 };
-use protocol_ids::SEQUENTIAL_AIR_NETWORK_ID;
+use protocol_ids::{ActorDataKey, PlayerFlag, SEQUENTIAL_AIR_NETWORK_ID};
 use std::sync::Arc;
 use test_time::eventually;
 
@@ -113,6 +114,29 @@ pub fn block_change(stream: &WorldStream, position: [i32; 3], name: &str) -> Wor
         layer: 0,
         network_id: wire_id(stream, name).unwrap(),
     }])
+}
+
+/// The server lays the player into the bed whose pillow is at `bed`, or lets them get up.
+pub fn sleep(bed: Option<[i32; 3]>) -> WorldEvent {
+    let asleep = bed.map_or(0, |_| PlayerFlag::Sleeping.wire_value() as i8);
+    let metadata = [
+        (ActorDataKey::PlayerFlags, ActorMetadataValue::Byte(asleep)),
+        (
+            ActorDataKey::BedPosition,
+            ActorMetadataValue::BlockPosition(bed.unwrap_or_default()),
+        ),
+    ];
+    let metadata = metadata.map(|(key, value)| ActorMetadata {
+        key: key.wire_value(),
+        value,
+    });
+    WorldEvent::Actor(ActorEvent::Metadata(ActorMetadataUpdateEvent {
+        dimension: 0,
+        runtime_id: PLAYER,
+        metadata: metadata.into(),
+        properties: [].into(),
+        tick: 0,
+    }))
 }
 
 /// What the server of `stream` calls the last state of `name`, if that is a block.

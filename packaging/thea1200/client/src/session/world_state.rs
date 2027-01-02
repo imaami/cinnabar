@@ -35,6 +35,7 @@ use simulation_clock::TICK_DURATION;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use world::BlockEntityKey;
 
 const MAX_MESH_UPLOADS_PER_FRAME: usize = 16;
 const SUB_CHUNK_REQUEST_BUDGET: usize = 32;
@@ -236,6 +237,14 @@ impl ActiveWorld {
         u64::try_from(self.sim_time.as_millis()).unwrap_or(u64::MAX)
     }
 
+    /// The server's number for the block at `position`.
+    pub fn block_at(&self, [x, y, z]: [i32; 3]) -> Option<u32> {
+        let key = BlockEntityKey::new(self.stream.current_dimension(), x, y, z);
+        let blocks = self.stream.collision_store().sub_chunk(key.sub_chunk())?;
+        let [x, y, z] = [x, y, z].map(|axis| (axis & 15) as u8);
+        blocks.runtime_id(0, x, y, z)
+    }
+
     /// Where `eye` is, whose surroundings look as bright as `brightness`.
     pub fn place(&self, eye: Vec3, brightness: f32) -> Place {
         Place {
@@ -268,7 +277,9 @@ impl ActiveWorld {
             return;
         }
         let PlayerItems { player, ui, .. } = &mut self.items;
-        if ui.sign_editor().is_open() {
+        if ui.local_sleeping() {
+            ui.request_wake();
+        } else if ui.sign_editor().is_open() {
             ui.sign_editor_mut().request_finish();
         } else if !ui.inventory_open() || ui.commit_book(false) {
             ui.toggle_inventory(player, Some(self.stream.authority().inventory_ui()));

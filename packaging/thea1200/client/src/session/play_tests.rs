@@ -2,7 +2,7 @@
 
 use super::backdrop::Place;
 use super::objects::HandView;
-use super::test_world::{PLAYER, air_column, block_change, receive, wire_id};
+use super::test_world::{PLAYER, air_column, block_change, receive, sleep, wire_id};
 use super::world_state::{ActiveWorld, BootstrapParams};
 use super::{hand, item_facts};
 use crate::audio::SoundEffect;
@@ -15,6 +15,7 @@ use assets::{
 };
 use client_session::{CapturedPackets, NetworkHandle};
 use client_world::{CommittedControlEvent, CommittedUiEvent, ResolvedServerPosition};
+use glam::Vec3;
 use inventory::inventory_ledger::{InventoryTarget, PlayerInventorySlot};
 use launcher::menu::MenuAction;
 use meshing::CameraMedium;
@@ -23,11 +24,12 @@ use protocol::test_support::transactions::{ItemUseAction, TransactionBody, obser
 use protocol::{
     ARMOR_SLOTS, ARMOR_WINDOW_ID, ActorAttribute, ActorEffectAction, ActorEffectEvent, ActorEvent,
     ActorKind, ActorSpawnEvent, ActorUseAction, BaseGameVersion, ChangeDimensionEvent,
-    ContainerIdentity, DeathRules, GameModeUpdate, InventoryAuthority, InventoryContentEvent,
-    InventoryEvent, ItemRegistryEvent, NETHER_DIMENSION_ID, NetworkItemStack,
-    OVERWORLD_DIMENSION_ID, OpenSignEvent, PLAYER_INVENTORY_SLOTS, PLAYER_INVENTORY_WINDOW_ID,
-    Packet, PhysicsSendIdentity, PlayerGameMode, RespawnEvent, TextCategory, TextEvent, TextKind,
-    UiEvent, WorldBootstrap, WorldEvent, session_wire,
+    CommandOutputEvent, CommandOutputMessage, ContainerIdentity, DeathRules, GameModeUpdate,
+    InventoryAuthority, InventoryContentEvent, InventoryEvent, ItemRegistryEvent,
+    NETHER_DIMENSION_ID, NetworkItemStack, OVERWORLD_DIMENSION_ID, OpenSignEvent,
+    PLAYER_INVENTORY_SLOTS, PLAYER_INVENTORY_WINDOW_ID, Packet, PhysicsSendIdentity,
+    PlayerGameMode, RespawnEvent, TextCategory, TextEvent, TextKind, UiEvent, WorldBootstrap,
+    WorldEvent, session_wire,
 };
 use protocol_ids::Effect;
 use semantic_input::{Action, ActionPhase, ActionSnapshot, identity::InputSequence};
@@ -247,6 +249,12 @@ impl Play {
         assert!(!self.world.apply_control(death, &self.net));
     }
 
+    /// The server lays the player into the bed whose pillow is at `bed`, or lets them get up.
+    fn sleep(&mut self, bed: Option<[i32; 3]>) {
+        self.receive(sleep(bed));
+        self.world.follow_sleep(&self.net);
+    }
+
     /// Lets a dead player press keys.
     fn choose(&mut self, events: &[MenuEvent]) -> Option<MenuAction> {
         let death = self.world.death.as_mut().unwrap();
@@ -386,6 +394,7 @@ enum Sent {
     Hit(u64),
     Swing,
     Respawn,
+    GetUp,
 }
 
 impl Sent {
@@ -395,6 +404,9 @@ impl Sent {
         }
         if *packet == protocol::respawn_request_packet(PLAYER) {
             return Some(Self::Respawn);
+        }
+        if *packet == protocol::stop_sleeping_packet(PLAYER) {
+            return Some(Self::GetUp);
         }
         match observe_transaction(packet)?.body {
             TransactionBody::ItemUse(used) => match used.action {
@@ -766,6 +778,33 @@ fn a_sign_closes_before_the_server_refuses_it() {
 }
 
 #[test]
+fn sleepers_see_the_foot_of_their_bed_until_they_get_up() {
+    let mut play = Play::new(PlayerGameMode::Survival);
+    let pillow = [9, 1, 9];
+    // Its foot is in the west.
+    play.set_block(pillow, "minecraft:bed");
+    play.sleep(None);
+    assert_eq!(play.world.view_from_bed(), None);
+
+    play.sleep(Some(pillow));
+    let (eye, rotation) = play.world.view_from_bed().unwrap();
+    assert!(eye.distance(Vec3::new(9.5, 1.7625, 9.5)) < 0.001, "{eye}");
+    assert_eq!(rotation, [0.0, 90.0]);
+    assert!(play.world.items.screen_open());
+    assert_eq!(play.tick(1), []);
+
+    play.world.toggle_inventory();
+    play.world.follow_sleep(&play.net);
+    play.world.follow_sleep(&play.net);
+    assert_eq!(play.tick(1), [Sent::GetUp]);
+    assert!(play.world.view_from_bed().is_some(), "the server decides");
+
+    play.sleep(None);
+    assert_eq!(play.world.view_from_bed(), None);
+    assert!(!play.world.items.screen_open());
+}
+
+#[test]
 fn messages_of_the_server_arrive_translated() {
     let mut play = Play::new(PlayerGameMode::Survival);
     let words = [
@@ -811,4 +850,21 @@ fn messages_of_the_server_arrive_translated() {
     assert_eq!(feed, wanted);
     let (banner, _) = items.action_bar.as_ref().unwrap();
     assert_eq!(banner, "Now playing: C418");
+
+    // What a command of the Game Menu did, which the menu shows itself.
+    let rows = items.ui.chat().messages().len();
+    let event = UiEvent::CommandOutput(CommandOutputEvent {
+        output_type: "alloutput".into(),
+        success_count: 1,
+        messages: [CommandOutputMessage {
+            message_id: "commands.time.set".into(),
+            success: true,
+            parameters: [].into(),
+        }]
+        .into(),
+        data: None,
+    });
+    let sequence = 2_000;
+    items.commit_ui_event(CommittedUiEvent::Ui { sequence, event }, now);
+    assert_eq!(items.ui.chat().messages().len(), rows);
 }
