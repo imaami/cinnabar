@@ -55,7 +55,7 @@ pub(super) fn compose(
         material.texture = *sequence.first()?;
         let initial = sample(material)?;
         if sequence.iter().any(|&frame| frame != material.texture) {
-            let mut pixels = BTreeMap::from([(material.texture, initial.rgba8.clone())]);
+            let mut pixels = BTreeMap::from([(material.texture, initial.rgba8.loaded())]);
             for &frame in sequence {
                 if let std::collections::btree_map::Entry::Vacant(entry) = pixels.entry(frame) {
                     entry.insert(
@@ -63,7 +63,8 @@ pub(super) fn compose(
                             texture: frame,
                             ..material
                         })?
-                        .rgba8,
+                        .rgba8
+                        .loaded(),
                     );
                 }
             }

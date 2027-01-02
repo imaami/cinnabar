@@ -691,7 +691,7 @@ fn with_startup_icon(identifier: &str) -> UiPresentationRuntime {
             &[assets::IconSprite {
                 width: 1,
                 height: 1,
-                rgba8: Arc::from([255; 4]),
+                rgba8: [255; 4].into(),
             }],
             &[assets::IconEntry {
                 identifier: identifier.into(),

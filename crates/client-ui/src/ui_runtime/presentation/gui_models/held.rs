@@ -164,7 +164,7 @@ pub(super) fn prepare(
                     let sheet = &blocks.sheets[index];
                     let mut pixels = sheet.rgba8.clone();
                     if mode != render_model::HandItemAlphaMode::Blend {
-                        for texel in Arc::make_mut(&mut pixels).as_chunks_mut::<4>().0 {
+                        for texel in pixels.make_mut().as_chunks_mut::<4>().0 {
                             texel[3] = if mode == render_model::HandItemAlphaMode::Opaque
                                 || texel[3] >= assets::gui_item::GUI_BLOCK_ALPHA_THRESHOLD
                             {

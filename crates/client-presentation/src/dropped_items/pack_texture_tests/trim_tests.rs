@@ -196,7 +196,7 @@ fn trimmed_world_sprite_cost_measures_the_built_sprite() {
             &[assets::IconSprite {
                 width: 2,
                 height: 2,
-                rgba8: Arc::from(base),
+                rgba8: base.into(),
             }],
             &[assets::IconEntry {
                 identifier: CHESTPLATE.into(),

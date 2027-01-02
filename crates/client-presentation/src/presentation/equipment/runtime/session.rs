@@ -57,7 +57,7 @@ impl StagedSessionIcons {
             sprites.push(IconSprite {
                 width,
                 height,
-                rgba8,
+                rgba8: rgba8.into(),
             });
         }
         let [width, height] = assets::BLOCK_ITEM_SHEET_SIZE;
@@ -87,7 +87,7 @@ impl StagedSessionIcons {
             sprites.push(IconSprite {
                 width,
                 height,
-                rgba8: Arc::from(&sheet.rgba8[..]),
+                rgba8: sheet.rgba8[..].into(),
             });
         }
         (!sprites.is_empty()).then(|| Self {

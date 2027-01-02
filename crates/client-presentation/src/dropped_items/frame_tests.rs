@@ -21,7 +21,7 @@ fn icons(kinds: usize) -> (UiPresentationRuntime, Vec<protocol::ItemRegistryEntr
         .map(|kind| assets::IconSprite {
             width: 1,
             height: 1,
-            rgba8: Arc::from([kind as u8, (kind >> 8) as u8, 40, 255]),
+            rgba8: [kind as u8, (kind >> 8) as u8, 40, 255].into(),
         })
         .collect();
     let catalog = entries

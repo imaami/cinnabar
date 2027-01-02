@@ -1,6 +1,6 @@
 //! Source-deduplicated flat icon baking and bounded texture decoding.
 
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{collections::BTreeMap, path::Path};
 
 use assets::{AssetError, CompiledEntityAssets, IconSprite, MAX_ICON_SIDE};
 use sha2::{Digest, Sha256};
@@ -94,7 +94,7 @@ pub(super) fn bounded_sprite(
     let sprite = IconSprite {
         width: u16::try_from(width).ok()?,
         height: u16::try_from(height).ok()?,
-        rgba8: Arc::from(rgba8),
+        rgba8: rgba8.into(),
     };
     Some((sprite, strip))
 }
@@ -140,7 +140,7 @@ fn split_strip(decoded: pack_compile_input::image::DecodedTexture) -> Vec<IconSp
         .map(|frame| IconSprite {
             width: side16,
             height: side16,
-            rgba8: Arc::from(frame),
+            rgba8: frame.into(),
         })
         .collect()
 }

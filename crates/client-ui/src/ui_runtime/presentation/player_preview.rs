@@ -340,7 +340,7 @@ impl UiPresentationRuntime {
                 .as_ref()?
                 .lookup(identifier, metadata)?;
             Some(PreviewTexture {
-                rgba: Arc::clone(&sprite.rgba8),
+                rgba: sprite.rgba8.loaded(),
                 width: sprite.width,
                 height: sprite.height,
                 tint: None,

@@ -32,7 +32,7 @@ fn fixture_item(
             &[assets::IconSprite {
                 width: 1,
                 height: 1,
-                rgba8: Arc::from([20, 30, 40, 255]),
+                rgba8: [20, 30, 40, 255].into(),
             }],
             &[assets::IconEntry {
                 identifier: identifier.into(),
@@ -422,7 +422,7 @@ fn carried_fixture() -> (
                 assets::IconSprite {
                     width: 1,
                     height: 1,
-                    rgba8: Arc::from([20, 30, 40, 255]),
+                    rgba8: [20, 30, 40, 255].into(),
                 },
                 assets::compose_block_item_sheet(&tiles).unwrap(),
             ],

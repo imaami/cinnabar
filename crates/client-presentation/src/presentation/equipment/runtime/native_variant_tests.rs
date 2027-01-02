@@ -17,7 +17,7 @@ fn bow_startup_runtime() -> (EquipmentRuntime, render_model::ActorArtworkPages) 
                 &[assets::IconSprite {
                     width: texture.width,
                     height: texture.height,
-                    rgba8: Arc::clone(&texture.rgba8),
+                    rgba8: Arc::clone(&texture.rgba8).into(),
                 }],
                 &[assets::IconEntry {
                     identifier: BOW.into(),

@@ -180,6 +180,6 @@ pub fn item_tile(
     Some(TileRequest {
         key: ITEM_KEY_FLAG | index as u64,
         size: u32::from(sprite.width),
-        pixels: Arc::clone(&sprite.rgba8),
+        pixels: sprite.rgba8.loaded(),
     })
 }

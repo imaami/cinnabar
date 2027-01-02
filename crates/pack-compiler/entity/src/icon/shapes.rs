@@ -6,7 +6,7 @@ use super::{
 };
 use assets::facts::pack::PackBlock as B;
 use assets::{AssetError, BlockFace, BlockVisualId, IconSprite};
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 
 /// Bakes carried geometry while keeping the body and attachment textures separate.
 pub(super) fn raster(
@@ -50,11 +50,7 @@ pub(super) fn raster(
         return Ok(None);
     };
     if !dried && !shrieker {
-        for pixel in Arc::make_mut(&mut attachment.rgba8)
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-        {
+        for pixel in attachment.rgba8.make_mut().as_chunks_mut::<4>().0 {
             for channel in &mut pixel[..3] {
                 *channel = (u16::from(*channel)
                     * u16::from(assets::gui_item::SENSOR_TENDRIL_BRIGHTNESS)

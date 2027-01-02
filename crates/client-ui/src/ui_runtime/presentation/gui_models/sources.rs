@@ -84,7 +84,9 @@ pub(super) fn normalize_sheet_alpha(sprite: &mut assets::IconSprite, flags: [Opt
     let side = usize::from(assets::BLOCK_ITEM_FACE_SIDE);
     let columns = usize::from(assets::BLOCK_ITEM_SHEET_GRID[0]);
     let width = usize::from(sprite.width);
-    for (pixel, texel) in Arc::make_mut(&mut sprite.rgba8)
+    for (pixel, texel) in sprite
+        .rgba8
+        .make_mut()
         .as_chunks_mut::<4>()
         .0
         .iter_mut()

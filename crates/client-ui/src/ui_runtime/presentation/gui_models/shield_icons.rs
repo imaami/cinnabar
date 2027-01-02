@@ -172,7 +172,7 @@ impl UiPresentationRuntime {
         let image = self.shield_image(appearance, None)?;
         let pixels = &image.sprite.pixels;
         Some(player_preview::PreviewTexture {
-            rgba: Arc::clone(&pixels.rgba8),
+            rgba: pixels.rgba8.loaded(),
             width: pixels.width,
             height: pixels.height,
             tint: None,

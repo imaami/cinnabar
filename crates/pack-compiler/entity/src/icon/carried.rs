@@ -1,7 +1,7 @@
 //! Carried opaque-mask texture baking. The source's alpha interpolates the
 //! overlay tint; it is not the rendered face opacity.
 
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 
 use assets::{AssetError, BLOCK_ITEM_FACE_SIDE, IconSprite};
 
@@ -30,7 +30,7 @@ pub(super) fn flip(mut sprite: IconSprite, flip: u8) -> Result<IconSprite, Asset
             });
         }
     };
-    sprite.rgba8 = Arc::from(rotated.into_raw());
+    sprite.rgba8 = rotated.into_raw().into();
     Ok(sprite)
 }
 
@@ -57,11 +57,12 @@ pub(super) fn tile(
     }
     if first_strip_frame && sprite.width > BLOCK_ITEM_FACE_SIDE {
         // Overlay alpha is a tint weight; resolve it before opacity-aware resampling.
-        sprite.rgba8 = Arc::from(pack_compile_input::image::normalize_texture_tile(
+        sprite.rgba8 = pack_compile_input::image::normalize_texture_tile(
             sprite.rgba8.to_vec().into_boxed_slice(),
             u32::from(sprite.width),
             path,
-        )?);
+        )?
+        .into();
         sprite.width = BLOCK_ITEM_FACE_SIDE;
         sprite.height = BLOCK_ITEM_FACE_SIDE;
     }
@@ -105,7 +106,7 @@ fn apply_overlay(sprite: &mut IconSprite, overlay: Option<&str>) -> Option<()> {
             }
             pixel[3] = 255;
         }
-        sprite.rgba8 = Arc::from(pixels);
+        sprite.rgba8 = pixels.into();
     }
     Some(())
 }

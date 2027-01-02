@@ -18,7 +18,7 @@ pub const UI_SPRITE_GUTTER: u32 = 1;
 pub struct UiPlacedSprite {
     pub origin: [u32; 2],
     pub size: [u32; 2],
-    pub rgba8: Arc<[u8]>,
+    pub rgba8: assets::IconTexels,
 }
 
 /// RGBA texels borrowed from wherever they lie.

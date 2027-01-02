@@ -312,7 +312,7 @@ pub fn item_sprite(look: &ItemLook, icons: &RuntimeIconCatalog) -> Option<Droppe
     Some(DroppedItemSprite {
         width: sprite.width.into(),
         height: sprite.height.into(),
-        rgba8: Arc::clone(&sprite.rgba8),
+        rgba8: sprite.rgba8.loaded(),
     })
 }
 
@@ -332,7 +332,7 @@ fn carried_block(
     let sheet = DroppedItemSprite {
         width: held.sheet.width.into(),
         height: held.sheet.height.into(),
-        rgba8: held.sheet.rgba8,
+        rgba8: held.sheet.rgba8.loaded(),
     };
     dropped_model(sheet, &vertices).map(DroppedItemModel::Block)
 }

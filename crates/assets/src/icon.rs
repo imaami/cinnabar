@@ -18,8 +18,10 @@ use crate::AssetError;
 mod atlas;
 mod block;
 mod sources;
+mod texels;
 pub use atlas::{SpawnEggAtlas, spawn_egg_atlas};
 pub use sources::IconSource;
+pub use texels::IconTexels;
 pub mod dial;
 pub use block::{
     BLOCK_ITEM_FACE_SIDE, BLOCK_ITEM_SHEET_GRID, BLOCK_ITEM_SHEET_SIZE, IconBlockModel,
@@ -49,7 +51,7 @@ const HASH_BYTES: usize = 32;
 pub struct IconSprite {
     pub width: u16,
     pub height: u16,
-    pub rgba8: Arc<[u8]>,
+    pub rgba8: IconTexels,
 }
 
 /// One `(identifier, metadata)` key resolving to a sprite index.
@@ -86,6 +88,19 @@ impl std::fmt::Debug for RuntimeIconCatalog {
 
 impl RuntimeIconCatalog {
     pub fn decode(bytes: &[u8]) -> Result<Self, AssetError> {
+        Self::decode_sprites(bytes, |texels| texels.into())
+    }
+
+    /// [`Self::decode`] for bytes that stay readable for good, such as a mapped file. The texels
+    /// of the sprites are then read from there instead of taking memory of their own.
+    pub fn decode_static(bytes: &'static [u8]) -> Result<Self, AssetError> {
+        Self::decode_sprites(bytes, IconTexels::Mapped)
+    }
+
+    fn decode_sprites<'a>(
+        bytes: &'a [u8],
+        texels: impl Fn(&'a [u8]) -> IconTexels,
+    ) -> Result<Self, AssetError> {
         if bytes.len() > MAX_ICON_CARRIER_BYTES {
             return Err(invalid("icon carrier exceeds bound"));
         }
@@ -138,7 +153,7 @@ impl RuntimeIconCatalog {
             sprites.push(IconSprite {
                 width,
                 height,
-                rgba8: Arc::from(&bytes[cursor..end]),
+                rgba8: texels(&bytes[cursor..end]),
             });
             cursor = end;
         }

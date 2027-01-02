@@ -42,7 +42,7 @@ fn superseded_icon_formats_report_a_rebuild() {
     let sprite = assets::IconSprite {
         width: 1,
         height: 1,
-        rgba8: std::sync::Arc::from([1, 2, 3, 255]),
+        rgba8: [1, 2, 3, 255].into(),
     };
     let current = assets::encode_icon_catalog(manifest, &[sprite], &[]).unwrap();
     for version in 1..assets::icon::ICON_CARRIER_VERSION {

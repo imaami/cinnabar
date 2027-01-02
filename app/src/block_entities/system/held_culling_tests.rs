@@ -39,7 +39,7 @@ fn presentation() -> UiPresentationRuntime {
     let sprite = assets::IconSprite {
         width: 1,
         height: 1,
-        rgba8: Arc::from([200, 40, 40, 255]),
+        rgba8: [200, 40, 40, 255].into(),
     };
     let entry = assets::IconEntry {
         identifier: ITEM.into(),

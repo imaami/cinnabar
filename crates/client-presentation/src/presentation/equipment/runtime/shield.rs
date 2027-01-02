@@ -118,7 +118,7 @@ impl EquipmentRuntime {
                     EquipmentRaster {
                         width: sprite.width,
                         height: sprite.height,
-                        rgba8: sprite.rgba8,
+                        rgba8: sprite.rgba8.loaded(),
                     },
                     Some(rig),
                 )

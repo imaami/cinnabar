@@ -15,7 +15,7 @@ fn presentation() -> UiPresentationRuntime {
         .map(|index| assets::IconSprite {
             width: 1,
             height: 1,
-            rgba8: Arc::from([index, 0, 0, 255]),
+            rgba8: [index, 0, 0, 255].into(),
         })
         .collect::<Vec<_>>();
     let mut entries = vec![assets::IconEntry {

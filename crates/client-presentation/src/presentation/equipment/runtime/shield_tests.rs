@@ -201,7 +201,7 @@ fn shield_sprite_fallback_caches_small_artwork_and_matching_geometry() {
         [output.width, output.height],
         [expected.width, expected.height]
     );
-    assert_eq!(output.rgba8, expected.rgba8);
+    assert_eq!(*output.rgba8, *expected.rgba8);
     for base in 2..16 {
         let mut other = item.clone();
         other.shield_pattern = Some(Arc::new(render_api::ShieldPattern {

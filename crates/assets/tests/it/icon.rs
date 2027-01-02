@@ -1,7 +1,5 @@
 //! Icon carrier round-trip, ordering, dedup, bounds, and tamper coverage.
 
-use std::sync::Arc;
-
 use assets::{
     BLOCK_ITEM_FACE_SIDE, BLOCK_ITEM_SHEET_GRID, BLOCK_ITEM_SHEET_SIZE, BlockVisualId,
     IconBlockModel, IconBlockSheet, IconEntry, IconSprite, MAX_ICON_ENTRIES, MAX_ICON_SIDE,
@@ -13,7 +11,7 @@ fn sprite(width: u16, height: u16, fill: u8) -> IconSprite {
     IconSprite {
         width,
         height,
-        rgba8: Arc::from(vec![fill; usize::from(width) * usize::from(height) * 4]),
+        rgba8: vec![fill; usize::from(width) * usize::from(height) * 4].into(),
     }
 }
 
@@ -64,6 +62,26 @@ fn catalog_round_trips_sprites_and_resolves_alias_and_metadata_lookups() {
         20
     );
     assert!(catalog.lookup("minecraft:missing", 0).is_none());
+}
+
+#[test]
+fn bytes_that_stay_readable_keep_the_sprites() {
+    let sprites = [sprite(16, 16, 10), sprite(32, 32, 20)];
+    let entries = [entry("minecraft:apple", 0, 1)];
+    let bytes: &'static [u8] = encode_icon_catalog([7; 32], &sprites, &entries)
+        .unwrap()
+        .leak();
+    let copied = RuntimeIconCatalog::decode(bytes).unwrap();
+    let in_place = RuntimeIconCatalog::decode_static(bytes).unwrap();
+    for (catalog, stays) in [(copied, false), (in_place, true)] {
+        assert_eq!(catalog.sprites(), sprites);
+        for sprite in catalog.sprites() {
+            let lies_in = |texels: &[u8]| bytes.as_ptr_range().contains(&texels.as_ptr());
+            assert_eq!(lies_in(&sprite.rgba8), stays);
+            assert_eq!(lies_in(&sprite.rgba8.clone()), stays);
+            assert!(!lies_in(&sprite.rgba8.loaded()));
+        }
+    }
 }
 
 #[test]
@@ -127,7 +145,7 @@ fn unsorted_dangling_and_oversized_inputs_fail_closed_at_encode_time() {
     let torn = IconSprite {
         width: 16,
         height: 16,
-        rgba8: Arc::from(vec![0u8; 4]),
+        rgba8: vec![0u8; 4].into(),
     };
     assert!(encode_icon_catalog([0; 32], &[torn], &[]).is_err());
 }
@@ -232,7 +250,7 @@ fn carried_block_sheet_order_references_and_dimensions_fail_closed() {
     }
     assert!(encode_held(&[sprite(16, 16, 1)], &[], &[binding(7, 0)], &[]).is_err());
     let mut tiles = std::array::from_fn(|_| sprite(BLOCK_ITEM_FACE_SIDE, BLOCK_ITEM_FACE_SIDE, 1));
-    tiles[3].rgba8 = Arc::from([1; 4]);
+    tiles[3].rgba8 = [1; 4].into();
     assert!(compose_block_item_sheet(&tiles).is_none());
 }
 

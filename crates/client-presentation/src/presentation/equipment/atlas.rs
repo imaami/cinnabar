@@ -196,7 +196,7 @@ impl SpriteAtlas {
             atlas.layers.push(EquipmentRaster {
                 width,
                 height,
-                rgba8: sprite.rgba8.clone(),
+                rgba8: sprite.rgba8.loaded(),
             });
             atlas.animations.insert(layer, animation);
         }
@@ -256,7 +256,7 @@ mod tests {
         sprites.push(IconSprite {
             width: 4,
             height: 4,
-            rgba8: Arc::from([0u8; 3]),
+            rgba8: [0u8; 3].into(),
         });
         let atlas = SpriteAtlas::pack(&sprites);
         assert!(

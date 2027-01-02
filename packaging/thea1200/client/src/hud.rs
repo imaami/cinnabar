@@ -1,6 +1,7 @@
 //! In-game HUD rendering: crosshair, 9-slot hotbar, survival bars, chat feed and F3 debug overlay.
 
 use crate::gles::ui::Ui2dRenderer;
+use crate::memory;
 use crate::session::items::PlayerItems;
 use assets::{HudTextureRole, RuntimeHudCatalog, RuntimeIconCatalog};
 use glam::Vec3;
@@ -64,8 +65,8 @@ impl HudAssets {
                 pictures = Some(Arc::new(catalog));
             }
             let icon_path = dir.join(assets::carriers::ICON.output);
-            if let Ok(bytes) = std::fs::read(&icon_path)
-                && let Ok(catalog) = RuntimeIconCatalog::decode(&bytes)
+            if let Ok(bytes) = memory::file(&icon_path)
+                && let Ok(catalog) = RuntimeIconCatalog::decode_static(bytes)
             {
                 icons = Some(Arc::new(catalog));
             }

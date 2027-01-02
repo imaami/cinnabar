@@ -45,7 +45,7 @@ mod tests {
             &[assets::IconSprite {
                 width: 1,
                 height: 1,
-                rgba8: Arc::from([90, 65, 40, 255]),
+                rgba8: [90, 65, 40, 255].into(),
             }],
             &entries,
         )

@@ -6,7 +6,6 @@ use assets::{
     VisualKind, VisualSupport,
 };
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
 
 pub(super) const POLICY: &str = "opaque-cube-thumbnail-v1";
 pub(super) const PIXEL_BYTES: usize =
@@ -169,7 +168,7 @@ impl<'a> Cube<'a> {
         IconSprite {
             width: 16,
             height: 16,
-            rgba8: Arc::from(pixels),
+            rgba8: pixels.into(),
         }
     }
 }

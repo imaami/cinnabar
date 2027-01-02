@@ -340,7 +340,7 @@ impl<'a> Model<'a> {
         IconSprite {
             width: SIDE as u16,
             height: SIDE as u16,
-            rgba8: Arc::from(pixels),
+            rgba8: pixels.into(),
         }
     }
 }

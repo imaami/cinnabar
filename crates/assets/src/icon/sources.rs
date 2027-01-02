@@ -101,12 +101,12 @@ mod tests {
             IconSprite {
                 width: 1,
                 height: 1,
-                rgba8: Arc::from([12, 34, 56, 255]),
+                rgba8: [12, 34, 56, 255].into(),
             },
             IconSprite {
                 width: 1,
                 height: 1,
-                rgba8: Arc::from([200, 210, 220, 96]),
+                rgba8: [200, 210, 220, 96].into(),
             },
         ];
         let sources = [IconSource {

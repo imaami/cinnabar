@@ -4,7 +4,6 @@ use crate::gui_item::{
     shield_face_uvs as face_uvs,
 };
 use crate::{EntityGeometry, EntityGeometryCube, EquipmentTexture, IconSprite};
-use std::sync::Arc;
 mod raster;
 /// Resolution of shield GUI carriers; geometry retains its sixteen-pixel item frame.
 const SIDE: usize = 64;
@@ -43,7 +42,7 @@ pub fn bake(geometry: &EntityGeometry, texture: &EquipmentTexture) -> Option<Ico
     Some(IconSprite {
         width: SIDE as u16,
         height: SIDE as u16,
-        rgba8: Arc::from(pixels),
+        rgba8: pixels.into(),
     })
 }
 

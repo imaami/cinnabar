@@ -117,7 +117,7 @@ fn browser_startup_item_alias_inherits_base_sprite_without_pack_raster() {
     let sprite = assets::IconSprite {
         width: 16,
         height: 16,
-        rgba8: Arc::from([12, 34, 56, 255].repeat(16 * 16)),
+        rgba8: [12, 34, 56, 255].repeat(16 * 16).into(),
     };
     let encoded = assets::encode_icon_catalog_with_gui_cube_sheets(
         entities.source_manifest_sha256(),

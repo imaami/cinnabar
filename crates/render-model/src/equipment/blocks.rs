@@ -719,13 +719,10 @@ pub fn overlay_face_sheet_tinted(
             }
             let mut tile = overlay_face_tile(overlay, &material, base)?;
             if rotated {
-                Arc::make_mut(&mut tile.rgba8)
-                    .as_chunks_mut::<4>()
-                    .0
-                    .reverse();
+                tile.rgba8.make_mut().as_chunks_mut::<4>().0.reverse();
             }
             if let Some(color) = color {
-                for pixel in Arc::make_mut(&mut tile.rgba8).as_chunks_mut::<4>().0 {
+                for pixel in tile.rgba8.make_mut().as_chunks_mut::<4>().0 {
                     for axis in 0..3 {
                         pixel[axis] = (u16::from(pixel[axis]) * u16::from(color[axis]) / 255) as u8;
                     }

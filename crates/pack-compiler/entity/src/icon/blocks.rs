@@ -5,7 +5,7 @@
 //! its shape, and then shows the carried icon face at the
 //! block's variant.
 
-use std::{borrow::Cow, path::Path, sync::Arc};
+use std::{borrow::Cow, path::Path};
 
 use assets::facts::pack::PackTexture;
 use assets::registry::BlockTraits;
@@ -472,11 +472,12 @@ impl IconBlocks {
                 tiles.push(IconSprite {
                     width: assets::BLOCK_ITEM_FACE_SIDE,
                     height: assets::BLOCK_ITEM_FACE_SIDE,
-                    rgba8: Arc::from(pack_compile_input::image::normalize_texture_tile(
+                    rgba8: pack_compile_input::image::normalize_texture_tile(
                         pixels,
                         width,
                         &record.name,
-                    )?),
+                    )?
+                    .into(),
                 });
                 continue;
             }
@@ -724,7 +725,7 @@ impl IconBlocks {
                 return Ok(Some(IconSprite {
                     width: decoded.width as u16,
                     height: decoded.height as u16,
-                    rgba8: Arc::from(decoded.rgba8),
+                    rgba8: decoded.rgba8.into(),
                 }));
             }
             return Ok(None);

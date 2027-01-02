@@ -317,7 +317,7 @@ pub(super) fn font_texture_array_with_hud_and_icons(
             icon_pages[placement.layer_offset as usize].push(UiPlacedSprite {
                 origin: [left, top],
                 size: [sprite_width, sprite_height],
-                rgba8: Arc::clone(&sprite.rgba8),
+                rgba8: sprite.rgba8.clone(),
             });
             refs.push(IconRef {
                 color_mask: None,
