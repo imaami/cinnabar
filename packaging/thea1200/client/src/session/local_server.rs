@@ -5,6 +5,7 @@
 //! (on non-Unix hosts), with zero Wi-Fi or external server required.
 
 use crate::memory;
+use crate::session::out_of_memory::{self, Rank};
 use crate::worlds::WorldEntry;
 use anyhow::{Context, Result, bail, ensure};
 use std::ffi::OsString;
@@ -75,6 +76,7 @@ impl OwnedLocalServer {
         let mut child = command
             .spawn()
             .with_context(|| format!("start bedrock-local-server at {}", executable.display()))?;
+        out_of_memory::rank(&child, Rank::Last);
         let stdout = child
             .stdout
             .take()
@@ -137,26 +139,33 @@ impl OwnedLocalServer {
         }
     }
 
-    fn stop(&mut self) {
+    /// Whether the system ended the server, which has not saved the world then.
+    pub fn was_killed(&mut self) -> bool {
+        out_of_memory::took(&mut self.child)
+    }
+
+    /// Has the server save the world and end. Returns whether it did, also when it has ended.
+    pub fn close(&mut self) -> bool {
         if let Some(mut stdin) = self.child.stdin.take() {
             let _ = writeln!(stdin, "stop");
             let _ = stdin.flush();
         }
         let deadline = Instant::now() + STOP_GRACE;
         while Instant::now() < deadline {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
-                return;
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return status.success();
             }
             thread::sleep(POLL_INTERVAL);
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        false
     }
 }
 
 impl Drop for OwnedLocalServer {
     fn drop(&mut self) {
-        self.stop();
+        self.close();
     }
 }
 
@@ -242,7 +251,7 @@ fn resolve_server_executable(override_path: Option<&Path>) -> Result<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::cli::LocalGameMode;
 
@@ -255,6 +264,45 @@ mod tests {
             always_day: false,
             weather: true,
             last_played: 0,
+        }
+    }
+
+    /// A server that does what a shell `script` says once it is ready, and the folder of both.
+    #[cfg(unix)]
+    pub fn stand_in(script: &str) -> (tempfile::TempDir, OwnedLocalServer) {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("server");
+        let mut options = std::fs::OpenOptions::new();
+        let mut file = options
+            .write(true)
+            .create(true)
+            .mode(0o755)
+            .open(&program)
+            .unwrap();
+        write!(file, "#!/bin/sh\necho ready\n{script}\n").unwrap();
+        drop(file);
+        let mut world = world(LocalGameMode::Creative);
+        world.dir = dir.path().join("world");
+        let mut server = None;
+        // While another test starts a program, that holds the script open for a moment.
+        test_time::eventually("the script to start", || {
+            server = OwnedLocalServer::spawn(Some(&program), &world, 5).ok();
+            server.is_some()
+        });
+        (dir, server.unwrap())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_server_tells_whether_it_saved_the_world() {
+        for (script, saved) in [
+            ("read line; [ \"$line\" = stop ]", true),
+            ("read line; exit 1", false),
+        ] {
+            let (_dir, mut server) = stand_in(script);
+            assert_eq!([server.close(), server.close()], [saved; 2], "{script}");
+            assert!(!server.was_killed());
         }
     }
 

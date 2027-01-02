@@ -39,6 +39,7 @@ use launcher::LauncherChoice;
 use render_model::LightmapInputs;
 use session::client::{LiveSessionConfig, run_live, run_local_world};
 use session::core_process::{CoreConnection, OwnedCore};
+use session::out_of_memory;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -179,7 +180,7 @@ fn run(args: ClientArgs) -> Result<()> {
                             &mut audio,
                         ) {
                             eprintln!("session ended with error: {err:#}");
-                            launcher_notice = Some(format!("WORLD FAILED: {err:#}"));
+                            launcher_notice = Some(out_of_memory::notice(&err));
                         }
                         renderer.clear(&gl);
                         audio.leave_world();

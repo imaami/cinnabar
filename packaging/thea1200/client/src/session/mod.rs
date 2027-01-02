@@ -19,6 +19,7 @@ pub mod items;
 mod lighting;
 pub mod local_server;
 mod objects;
+pub mod out_of_memory;
 mod painter;
 mod particles;
 #[cfg(test)]

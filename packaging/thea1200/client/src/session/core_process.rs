@@ -1,6 +1,7 @@
 //! Lifecycle management for the sibling `bedrock-core` Go process.
 
 use crate::memory;
+use crate::session::out_of_memory::{self, Rank};
 use crate::worlds::write_durably;
 use anyhow::{Context, Result, ensure};
 use std::io::Write;
@@ -31,6 +32,14 @@ impl CoreConnection {
         match self {
             Self::Owned(core) => Some(&core.pack_cache),
             Self::External(_) => None,
+        }
+    }
+
+    /// Whether the system ended the core.
+    pub fn was_killed(&mut self) -> bool {
+        match self {
+            Self::Owned(core) => out_of_memory::took(&mut core.child),
+            Self::External(_) => false,
         }
     }
 }
@@ -74,6 +83,7 @@ impl OwnedCore {
         let child = command
             .spawn()
             .with_context(|| format!("start bedrock-core at {}", executable.display()))?;
+        out_of_memory::rank(&child, Rank::First);
         let mut owned = Self {
             child,
             dir,

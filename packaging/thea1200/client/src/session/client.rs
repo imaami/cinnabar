@@ -25,6 +25,7 @@ use crate::session::items::PlayerItems;
 use crate::session::lighting::{EyeBrightness, WorldLight};
 use crate::session::local_server::OwnedLocalServer;
 use crate::session::objects::Objects;
+use crate::session::out_of_memory;
 use crate::session::painter::{Moment, Terrain, WorldPainter};
 use crate::session::tick_input::TickInput;
 use crate::session::world_state::{ActiveWorld, BootstrapParams};
@@ -144,7 +145,7 @@ pub fn run_live(
     textures: &GpuTerrainTextures,
     renderer: &mut WorldRenderer,
     runtime_assets: Arc<RuntimeAssets>,
-    core: CoreConnection,
+    mut core: CoreConnection,
     mut config: LiveSessionConfig,
     audio: &mut SoundMixer,
 ) -> Result<()> {
@@ -243,7 +244,7 @@ pub fn run_live(
     let mut smoothed_fps = 50.0f32;
     let view_blocks = f32::from(config.render_distance).max(3.0) * 16.0;
 
-    let result = (|| -> Result<()> {
+    let mut result = (|| -> Result<()> {
         loop {
             let now = Instant::now();
             let dt = now
@@ -816,7 +817,7 @@ pub fn run_live(
     println!("the world closes: {}", memory::summary());
     network.shutdown();
     options.store();
-    if let Some(local) = config.local.take() {
+    if let Some(mut local) = config.local.take() {
         pipeline.clear_frame(gl, window.size, [0.10, 0.14, 0.18]);
         ui_renderer.begin(gl, window.size);
         draw_loading_screen(
@@ -828,7 +829,12 @@ pub fn run_live(
         );
         ui_renderer.end(gl);
         window.swap();
-        // Stopping the server writes the world.
+        // Stopping the server writes the world, for which it needs memory.
+        drop(world);
+        renderer.clear(gl);
+        memory::release_unused();
+        result = result
+            .map_err(|error| out_of_memory::explain(error, core.was_killed(), &mut local.server));
         drop(local);
     }
     hud_assets.destroy(gl);

@@ -34,9 +34,11 @@ Japanese and Korean characters.
 
 Without swap, the system makes room by dropping pages of the running programs' own code, and reads
 them from the USB stick again when they are needed. A game that outgrows the console's memory
-therefore freezes for seconds at a time. In an emulation of the console, a flight through new land
-settles at about 190 MiB for the client, its two Go programs and the GPU together. Measure that
-before and after adding anything that stays in memory, and where possible:
+therefore freezes for seconds at a time, until the kernel kills one of its programs. In an emulation
+of the console, a flight through new land settles at about 190 MiB for the client, its two Go
+programs and the GPU together. The console's own graphics driver, which the emulation lacks, took
+over 100 MiB more: a GPU that draws tile by tile keeps every corner of the frames it still works on.
+Measure before and after adding anything that stays in memory, and where possible:
 
 - draw only what the player can see: `session/sight.rs` leaves out caves and land behind hills,
   `mesh_expand/facing.rs` the sides of blocks that face away,
@@ -47,7 +49,9 @@ before and after adding anything that stays in memory, and where possible:
   buffer that is made anew.
 
 Where memory is scarce, the client starts its server with `-low-memory`, which unloads land out of
-sight within seconds and keeps the buffers of its database small.
+sight within seconds and keeps the buffers of its database small. Should the kernel kill a program
+all the same, `session/out_of_memory.rs` has it take `bedrock-core` before the server, which then
+saves the world.
 
 ## Run locally on desktop Linux
 
