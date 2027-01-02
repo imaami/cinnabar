@@ -107,25 +107,22 @@ layout(location = 2) in vec2 a_uv;
 layout(location = 3) in vec4 a_tint;
 layout(location = 4) in vec4 a_light_shade;
 
+// The GPU keeps these in memory for every corner of a frame, hence half the precision.
 out vec2 v_uv;
-flat out float v_layer;
-out vec4 v_tint;
-out vec2 v_light_uv;
-out float v_ao_face;
-flat out float v_flags;
-out float v_fog;
+flat out mediump vec2 v_layer_flags;
+out mediump vec4 v_tint;
+/// Where the light is in the lightmap, the shade and the fog.
+out mediump vec4 v_shade;
 
 void main() {
     vec3 rel = a_pos * u_chunk_offset.w + u_chunk_offset.xyz;
     gl_Position = u_view_proj * vec4(rel, 1.0);
     v_uv = a_uv;
-    v_layer = a_layer;
+    v_layer_flags = vec2(a_layer, a_light_shade.w);
     v_tint = a_tint;
-    v_light_uv = (a_light_shade.xy + vec2(0.5)) / 16.0;
-    v_ao_face = a_light_shade.z / 255.0;
-    v_flags = a_light_shade.w;
     float dist = length(rel);
-    v_fog = clamp((dist - u_fog_range.x) / max(u_fog_range.y - u_fog_range.x, 0.001), 0.0, 1.0);
+    float fog = clamp((dist - u_fog_range.x) / max(u_fog_range.y - u_fog_range.x, 0.001), 0.0, 1.0);
+    v_shade = vec4((a_light_shade.xy + vec2(0.5)) / 16.0, a_light_shade.z / 255.0, fog);
 }
 "#;
 
@@ -138,29 +135,26 @@ uniform sampler2D u_lightmap;
 uniform vec3 u_fog_color;
 
 in vec2 v_uv;
-flat in float v_layer;
-in vec4 v_tint;
-in vec2 v_light_uv;
-in float v_ao_face;
-flat in float v_flags;
-in float v_fog;
+flat in mediump vec2 v_layer_flags;
+in mediump vec4 v_tint;
+in mediump vec4 v_shade;
 
 out vec4 o_color;
 
 void main() {
-    int flags = int(v_flags + 0.5);
+    int flags = int(v_layer_flags.y + 0.5);
     int grid = (flags >> 2) & 7;
     vec2 uv = (grid != 0) ? (fract(v_uv) * exp2(-float(grid))) : v_uv;
-    vec4 tex = texture(u_textures, vec3(uv, v_layer));
+    vec4 tex = texture(u_textures, vec3(uv, v_layer_flags.x));
     if ((flags & 2) != 0 && tex.a < 0.5) {
         discard;
     }
     bool overlay = (flags & 1) != 0;
     vec3 tint = overlay ? mix(vec3(1.0), v_tint.rgb, tex.a) : v_tint.rgb;
     float alpha = overlay ? 1.0 : (tex.a * v_tint.a);
-    vec3 light = texture(u_lightmap, v_light_uv).rgb;
-    vec3 lit = tex.rgb * tint * v_ao_face * light;
-    o_color = vec4(mix(lit, u_fog_color, v_fog), alpha);
+    vec3 light = texture(u_lightmap, v_shade.xy).rgb;
+    vec3 lit = tex.rgb * tint * v_shade.z * light;
+    o_color = vec4(mix(lit, u_fog_color, v_shade.w), alpha);
 }
 "#;
 

@@ -40,6 +40,7 @@ before and after adding anything that stays in memory, and where possible:
 
 - draw only what the player can see: `session/sight.rs` leaves out caves and land behind hills,
   `mesh_expand/facing.rs` the sides of blocks that face away,
+- hand little from the vertex to the fragment shader,
 - leave files on the stick with `memory::file`, since the system may drop what it can read again,
 - keep pictures only on the GPU once they are uploaded,
 - write changing vertices through `gles/ring.rs`, because the driver takes new memory for every
