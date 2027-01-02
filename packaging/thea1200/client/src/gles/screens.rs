@@ -316,7 +316,7 @@ fn replace_page(
             0,
             channels,
             glow::UNSIGNED_BYTE,
-            glow::PixelUnpackData::Slice(Some(source.pixels())),
+            glow::PixelUnpackData::Slice(Some(&source.pixels_once())),
         );
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
         *page = Some(Page { identity, texture });

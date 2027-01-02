@@ -58,23 +58,14 @@ pub(super) const fn icon_at(page: u16, origin: [u32; 2]) -> IconRef {
 }
 
 pub fn render(textures: &UiRenderTextureArray, icon: IconRef, left_hand: bool) -> Option<Vec<u8>> {
-    let width = usize::from(icon.uv[2].checked_sub(icon.uv[0])?);
-    let height = usize::from(icon.uv[3].checked_sub(icon.uv[1])?);
-    if width == 0 || height == 0 {
-        return None;
-    }
+    let [x, y, right, bottom] = icon.uv.map(u32::from);
+    let size = [right.checked_sub(x)?, bottom.checked_sub(y)?];
     let page = textures.pages().get(usize::from(icon.page))?;
-    let [page_width, page_height] = page.dimensions();
-    if u32::from(icon.uv[2]) > page_width || u32::from(icon.uv[3]) > page_height {
-        return None;
-    }
+    let texels = page.texels([x, y], size)?;
+    let [width, height] = size.map(|side| side as usize);
     let mut source = vec![[0u8; 4]; width.checked_mul(height)?];
     for y in 0..height {
-        for x in 0..width {
-            let offset =
-                ((usize::from(icon.uv[1]) + y) * page_width as usize + usize::from(icon.uv[0]) + x)
-                    * 4;
-            let texel: [u8; 4] = page.pixels().get(offset..offset + 4)?.try_into().ok()?;
+        for (x, &texel) in texels.row(y).as_chunks::<4>().0.iter().enumerate() {
             source[y * width + x] = match icon.color_mask {
                 Some(color) if texel[3] != 0 => assets::color_mask_texel(texel, color),
                 _ => texel,

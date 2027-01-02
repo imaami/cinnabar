@@ -255,12 +255,9 @@ impl UiPresentationRuntime {
             .textures
             .pages()
             .get(usize::from(base_icon.page))?;
-        let [pw, ph] = page.dimensions();
         let [x, y, right, bottom] = base_icon.uv;
         let (width, height) = (right.checked_sub(x)?, bottom.checked_sub(y)?);
-        if u32::from(right) > pw || u32::from(bottom) > ph {
-            return None;
-        }
+        let texels = page.texels([x, y].map(u32::from), [width, height].map(u32::from))?;
         let source = {
             let mut cache = self
                 .gui_models
@@ -268,13 +265,12 @@ impl UiPresentationRuntime {
                 .cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let key = (page.pixels().as_ptr() as usize, base_icon.uv);
+            let key = (texels.row(0).as_ptr() as usize, base_icon.uv);
             let cell = cache.cells.entry(key).or_insert_with(|| {
                 // Admitted mask and session art are immutable; retain one extracted cell per appearance.
                 let mut pixels = Vec::with_capacity(usize::from(width) * usize::from(height) * 4);
-                for row in y..bottom {
-                    let at = (usize::from(row) * pw as usize + usize::from(x)) * 4;
-                    pixels.extend_from_slice(&page.pixels()[at..at + usize::from(width) * 4]);
+                for row in 0..usize::from(height) {
+                    pixels.extend_from_slice(texels.row(row));
                 }
                 SourceCell {
                     _page: page.clone(),

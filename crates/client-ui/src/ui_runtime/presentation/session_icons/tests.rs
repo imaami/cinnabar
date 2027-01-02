@@ -710,6 +710,24 @@ fn with_startup_icon(identifier: &str) -> UiPresentationRuntime {
     .unwrap()
 }
 
+#[test]
+fn reading_a_startup_icon_keeps_no_copy_of_its_page() {
+    let sword = "minecraft:diamond_sword";
+    let presentation = with_startup_icon(sword);
+    let icon = presentation.startup_item_icon(sword, 0).unwrap();
+    let textures = &presentation.images.textures;
+    assert!(super::super::item_viewmodel::render(textures, icon, false).is_some());
+    assert!(presentation.resolved_item_sprite(icon, 16).is_some());
+    assert!(presentation.resolved_item_cost(icon, 16, true).is_some());
+    let trim = render_api::ItemTrim {
+        material: "gold".into(),
+        pattern: "sentry".into(),
+    };
+    let _ = presentation.trim_icon(sword, 0, &trim, None);
+    let page = &textures.pages()[usize::from(icon.page)];
+    assert!(matches!(page.pixels_once(), std::borrow::Cow::Owned(_)));
+}
+
 // World routes prefer a session icon over the block's model, so a redrawn thumbnail must stay
 // out of their reach.
 #[test]

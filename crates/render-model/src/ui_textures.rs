@@ -15,6 +15,7 @@ mod canvas;
 mod glyph_sheets;
 mod mipmaps;
 mod server_images;
+mod sprites;
 use budget::{fixed_budget_bytes, menu_art_budget};
 pub use canvas::UiPageCanvas;
 use mipmaps::{UiMip, storage_bytes};
@@ -22,6 +23,7 @@ pub use server_images::{
     UI_SERVER_IMAGE_BYTES, UI_SERVER_IMAGE_GROUPS, UI_SERVER_IMAGE_PAGES, UI_SERVER_IMAGE_SIDE,
     UiServerImageGroup, ui_server_image_group,
 };
+pub use sprites::{UI_SPRITE_GUTTER, UiPlacedSprite, UiTexels};
 
 /// Buckets bind independently; page count and byte limits bound their residency.
 pub const MAX_UI_TEXTURE_BUCKETS: usize = MAX_UI_TEXTURE_PAGES as usize;
@@ -152,6 +154,7 @@ enum Pixels {
     },
     /// Packed server glyphs, uploaded on demand like a font page.
     Sheet(Arc<[u8]>),
+    Sprites(Arc<sprites::SpritePage>),
 }
 
 /// How a page's texels are stored, and so the format of the bucket it uploads to.
@@ -303,6 +306,7 @@ impl UiTexturePage {
         match &self.pixels {
             Pixels::Owned(pixels) | Pixels::Sheet(pixels) => pixels,
             Pixels::Font { catalog, page } => catalog.pages()[*page].pixels.bytes(),
+            Pixels::Sprites(page) => page.whole(),
         }
     }
 
@@ -346,7 +350,9 @@ impl UiTexturePage {
 
     /// Total upload storage across every source level.
     pub fn byte_len(&self) -> usize {
-        self.pixels().len() + self.mips.iter().map(|mip| mip.pixels.len()).sum::<usize>()
+        let [width, height] = self.dimensions.map(|side| side as usize);
+        let source = width * height * self.format.bytes_per_texel();
+        source + self.mips.iter().map(|mip| mip.pixels.len()).sum::<usize>()
     }
 
     pub const fn dimensions(&self) -> [u32; 2] {

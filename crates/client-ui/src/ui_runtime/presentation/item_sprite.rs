@@ -243,9 +243,7 @@ pub(in crate::ui_runtime::presentation) struct IconPixels<'a> {
     pub(in crate::ui_runtime::presentation) width: u32,
     pub(in crate::ui_runtime::presentation) height: u32,
     factor: u32,
-    origin: [u32; 2],
-    stride: u32,
-    pixels: &'a [u8],
+    texels: render_model::UiTexels<'a>,
 }
 
 impl<'a> IconPixels<'a> {
@@ -263,35 +261,20 @@ impl<'a> IconPixels<'a> {
             .textures
             .pages()
             .get(usize::from(icon.page))?;
-        let [stride, rows] = page.dimensions();
-        if u32::from(icon.uv[2]) > stride || u32::from(icon.uv[3]) > rows {
-            return None;
-        }
         let factor = reduction_factor(width, height, max_side)?;
-        let pixels = page.pixels();
-        if pixels.len()
-            != (stride as usize)
-                .checked_mul(rows as usize)?
-                .checked_mul(4)?
-        {
-            return None;
-        }
+        let origin = [u32::from(icon.uv[0]), u32::from(icon.uv[1])];
         Some(Self {
             width: width / factor,
             height: height / factor,
             factor,
-            origin: [u32::from(icon.uv[0]), u32::from(icon.uv[1])],
-            stride,
-            pixels,
+            texels: page.texels(origin, [width, height])?,
         })
     }
 
     /// Samples the middle of the same reduced source block as the cropped icon.
     pub(in crate::ui_runtime::presentation) fn pixel(&self, x: u32, y: u32) -> &[u8] {
-        let x = self.origin[0] + x * self.factor + self.factor / 2;
-        let y = self.origin[1] + y * self.factor + self.factor / 2;
-        let offset = ((y * self.stride + x) * 4) as usize;
-        &self.pixels[offset..offset + 4]
+        let [x, y] = [x, y].map(|at| (at * self.factor + self.factor / 2) as usize);
+        &self.texels.row(y)[x * 4..][..4]
     }
 }
 

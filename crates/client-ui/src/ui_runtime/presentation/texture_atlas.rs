@@ -4,8 +4,8 @@
 
 use assets::{HudTextureRole, RuntimeFontCatalog, RuntimeHudCatalog, RuntimeIconCatalog};
 use render_model::{
-    MAX_UI_FIXED_TEXTURE_BYTES, MAX_UI_TEXTURE_PAGES, UiRenderTextureArray, UiTextureFormat,
-    UiTexturePage, UiTexturePlan,
+    MAX_UI_FIXED_TEXTURE_BYTES, MAX_UI_TEXTURE_PAGES, UiPlacedSprite, UiRenderTextureArray,
+    UiTextureFormat, UiTexturePage, UiTexturePlan,
 };
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::UiPresentationError;
 
 use render_model::UI_DYNAMIC_PAGE_SIDE as VANILLA_HUD_ATLAS_SIDE;
-const HUD_ATLAS_GUTTER: u32 = 1;
+use render_model::UI_SPRITE_GUTTER as HUD_ATLAS_GUTTER;
 
 use ui::IconRef;
 
@@ -33,7 +33,6 @@ impl HudTexturePages {
 struct IconPlacement {
     layer_offset: u32,
     cursor: [u32; 2],
-    padded: [u32; 2],
 }
 
 /// Plans gutter-padded row placements for every icon sprite across as many
@@ -81,7 +80,6 @@ fn plan_icon_placements(
         placements.push(IconPlacement {
             layer_offset,
             cursor,
-            padded,
         });
         cursor[0] = cursor[0]
             .checked_add(padded[0])
@@ -217,7 +215,7 @@ pub(super) fn font_texture_array_with_hud_and_icons(
     if plan.bytes() > MAX_UI_FIXED_TEXTURE_BYTES {
         return Err(UiPresentationError::InvalidFontTexture);
     }
-    let total_bytes = layer_bytes * (layers - font_layers) as usize;
+    let total_bytes = layer_bytes * (1 + hud_layers) as usize;
     let mut rgba8 = vec![0; total_bytes];
     let solid_start = 0;
     rgba8[solid_start..solid_start + layer_bytes].fill(255);
@@ -306,34 +304,21 @@ pub(super) fn font_texture_array_with_hud_and_icons(
 
     // Item icons fill their planned placements in the layers after the HUD
     // layer, with the same replicated 1px gutter so sampling never bleeds.
+    let mut icon_pages = vec![Vec::new(); icon_layers as usize];
     let icon_refs = if let (Some(icons), Some((placements, _))) = (icons, &icon_placements) {
         let first_icon_layer = font_layers + 1 + hud_layers;
         let mut refs = Vec::with_capacity(placements.len());
         for (sprite, placement) in icons.sprites().iter().zip(placements.iter()) {
             let layer = first_icon_layer + placement.layer_offset;
-            let layer_start = (layer - font_layers) as usize * layer_bytes;
             let sprite_width = u32::from(sprite.width);
             let sprite_height = u32::from(sprite.height);
-            for padded_y in 0..placement.padded[1] {
-                let source_y = padded_y
-                    .saturating_sub(HUD_ATLAS_GUTTER)
-                    .min(sprite_height - 1);
-                for padded_x in 0..placement.padded[0] {
-                    let source_x = padded_x
-                        .saturating_sub(HUD_ATLAS_GUTTER)
-                        .min(sprite_width - 1);
-                    let source_start =
-                        (source_y as usize * sprite_width as usize + source_x as usize) * 4;
-                    let target_start = layer_start
-                        + ((placement.cursor[1] + padded_y) as usize * width as usize
-                            + (placement.cursor[0] + padded_x) as usize)
-                            * 4;
-                    rgba8[target_start..target_start + 4]
-                        .copy_from_slice(&sprite.rgba8[source_start..source_start + 4]);
-                }
-            }
             let left = placement.cursor[0] + HUD_ATLAS_GUTTER;
             let top = placement.cursor[1] + HUD_ATLAS_GUTTER;
+            icon_pages[placement.layer_offset as usize].push(UiPlacedSprite {
+                origin: [left, top],
+                size: [sprite_width, sprite_height],
+                rgba8: Arc::clone(&sprite.rgba8),
+            });
             refs.push(IconRef {
                 color_mask: None,
                 page: u16::try_from(layer).map_err(|_| UiPresentationError::InvalidFontTexture)?,
@@ -357,6 +342,12 @@ pub(super) fn font_texture_array_with_hud_and_icons(
     for pixels in rgba8.chunks_exact(layer_bytes) {
         pages.push(
             UiTexturePage::owned([width, height], Arc::from(pixels))
+                .map_err(|_| UiPresentationError::InvalidFontTexture)?,
+        );
+    }
+    for sprites in icon_pages {
+        pages.push(
+            UiTexturePage::sprites([width, height], sprites)
                 .map_err(|_| UiPresentationError::InvalidFontTexture)?,
         );
     }
