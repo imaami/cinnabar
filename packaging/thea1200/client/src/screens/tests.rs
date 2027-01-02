@@ -1,7 +1,7 @@
 //! Drives the real screens over local carriers; without them each test says what to build.
 
 use super::*;
-use crate::input::{InputFocus, InputHost};
+use crate::input::{InputFocus, InputHost, MenuEvent};
 use crate::sdl::{SdlEvent, TypedText};
 use crate::session::{death::Death, item_facts, items::PlayerItems, test_world};
 use assets::RuntimeUiAssets;
@@ -33,7 +33,8 @@ use world::NbtCompound;
 
 const SIZE: [i32; 2] = [1280, 720];
 const SESSION: u64 = 1;
-const FRAME_MILLIS: u64 = 20;
+/// A whole tick, because an untouched screen only changes with the next one.
+const FRAME_MILLIS: u64 = TICK_MILLIS;
 const POTION: &str = "minecraft:potion";
 const SWIFTNESS: u32 = 14;
 const STRENGTH: u32 = 31;
@@ -254,6 +255,17 @@ impl Game {
 
     fn frame(&mut self) -> UiRenderInput {
         self.now_millis += FRAME_MILLIS;
+        self.frame_now()
+    }
+
+    /// How often the screen is laid out for a frame without any time since the last one.
+    fn layouts(&mut self) -> u64 {
+        let before = self.screens.presentation.frames_built();
+        self.frame_now();
+        self.screens.presentation.frames_built() - before
+    }
+
+    fn frame_now(&mut self) -> UiRenderInput {
         let PlayerItems { player, ui, .. } = &mut self.items;
         let world = Some(self.world.inventory_ui());
         self.screens
@@ -263,6 +275,14 @@ impl Game {
 
     /// One frame of the game in which the devices send `events`.
     fn step(&mut self, events: &[SdlEvent]) {
+        self.act(events);
+        if self.items.screen_open() {
+            self.frame();
+        }
+    }
+
+    /// Lets the devices send `events` to the screen.
+    fn act(&mut self, events: &[SdlEvent]) {
         let typing = self.items.typing();
         self.input
             .ingest_live(events, false, InputFocus::Screen { typing });
@@ -276,9 +296,6 @@ impl Game {
         };
         let PlayerItems { player, ui, .. } = &mut self.items;
         self.screens.drive(player, ui, &devices);
-        if self.items.screen_open() {
-            self.frame();
-        }
     }
 
     /// The cells on the screen that `wanted` accepts, in reading order.
@@ -585,6 +602,75 @@ fn a_screen_appears_in_place() {
     game.now_millis += 1_000;
     game.frame();
     assert_eq!(game.screens.presentation.engine_container_cells(), first);
+}
+
+/// Laying a screen out takes the console longer than all else in a frame.
+#[test]
+fn an_untouched_screen_is_laid_out_once_a_tick() {
+    let Some(dir) = local_assets() else { return };
+    let mut game = Game::new(&dir, PlayerGameMode::Survival);
+    game.receive_player_slots(Vec::new());
+    game.open_inventory();
+    let [x, y] = [20.0, 20.0];
+    let [dx, dy] = [0.0, 0.0];
+    let [press, release] = [true, false].map(|pressed| SdlEvent::MouseButton {
+        button: 1,
+        pressed,
+        x,
+        y,
+    });
+    let pad = SdlEvent::ControllerButton {
+        instance_id: 1,
+        button: PAD_RIGHT,
+        pressed: true,
+    };
+    for event in [
+        SdlEvent::MouseMotion { x, y, dx, dy },
+        press,
+        release,
+        SdlEvent::MouseWheel { dy: 1 },
+        key(SCANCODE_SHIFT),
+        key(SCANCODE_A),
+        pad,
+    ] {
+        game.act(&[event]);
+        assert_eq!(game.layouts(), 1, "{event:?}");
+        game.act(&[]);
+        assert_eq!(game.layouts(), 0, "after {event:?}");
+    }
+    for (value, layouts) in [(1.0, 1), (0.1, 0)] {
+        game.act(&[SdlEvent::ControllerAxis {
+            instance_id: 1,
+            axis: 0,
+            value,
+        }]);
+        game.act(&[]);
+        assert_eq!(game.layouts(), layouts, "the stick rests at {value}");
+    }
+
+    game.now_millis += TICK_MILLIS - 1;
+    assert_eq!(game.layouts(), 0);
+    game.now_millis += 1;
+    assert_eq!(game.layouts(), 1, "a tick later");
+}
+
+#[test]
+fn another_screen_shows_at_once() {
+    let Some(dir) = local_assets() else { return };
+    let mut game = Game::new(&dir, PlayerGameMode::Survival);
+    game.receive_player_slots(Vec::new());
+    game.open_inventory();
+    assert_eq!(game.layouts(), 0);
+    game.close_inventory();
+    assert_eq!(game.layouts(), 1, "no screen");
+    let mut death = Death::new(false);
+    death.advance(10.0);
+    for button in ["the first button", "the second button"] {
+        game.screens.show_menu(Some(death.view()));
+        assert_eq!(game.layouts(), 1, "{button}");
+        assert_eq!(game.layouts(), 0, "still {button}");
+        death.drive(&[MenuEvent::Down], None, |_| None);
+    }
 }
 
 #[test]

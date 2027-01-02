@@ -121,6 +121,15 @@ impl ScreenInput {
     pub fn pad(&self, button: u8) -> ButtonState {
         self.pad.get(&button).copied().unwrap_or_default()
     }
+
+    /// Whether a button went down or up, the wheel turned or something was typed.
+    pub fn acted(&self) -> bool {
+        let moved = |button: &ButtonState| button.pressed || button.released;
+        [self.primary, self.secondary, self.shift].iter().any(moved)
+            || self.pad.values().any(moved)
+            || self.wheel != 0
+            || !self.strokes.is_empty()
+    }
 }
 
 /// Controller buttons, as [`map_sdl_controller_button`] numbers them.
