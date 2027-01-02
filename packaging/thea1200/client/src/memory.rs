@@ -24,12 +24,18 @@ const LOGGED: [&str; 9] = [
     "VmRSS",
 ];
 
+/// What the system can hand out without taking it from a program: unused memory, and files that it
+/// can read again.
+const SPARE: [&str; 3] = ["MemFree", "Buffers", "Cached"];
+
 /// All physical memory in bytes, or 0 if unknown.
 pub fn total_bytes() -> u64 {
-    let text = std::fs::read_to_string(MACHINE).unwrap_or_default();
-    let total = entries(&text).find(|(name, _)| *name == "MemTotal");
-    let kib = total.and_then(|(_, value)| value.split_whitespace().next()?.parse::<u64>().ok());
-    kib.unwrap_or(0).saturating_mul(1024)
+    sum_kib(&read(MACHINE), &["MemTotal"]).unwrap_or(0) * 1024
+}
+
+/// How many bytes the system can still hand out, if that is known.
+pub fn spare_bytes() -> Option<u64> {
+    Some(sum_kib(&read(MACHINE), &SPARE)? * 1024)
 }
 
 pub fn is_scarce() -> bool {
@@ -38,8 +44,8 @@ pub fn is_scarce() -> bool {
 
 /// The machine's memory and this program's share of it in one line.
 pub fn summary() -> String {
-    let files = [MACHINE, PROGRAM].map(|path| std::fs::read_to_string(path).unwrap_or_default());
-    summary_of(&files)
+    let [machine, program] = [MACHINE, PROGRAM].map(read);
+    summary_of(&[&machine, &program])
 }
 
 /// How many pages this program had to read from disk so far. With too little memory, it reads its
@@ -71,13 +77,25 @@ pub fn release_unused() {
     }
 }
 
-fn summary_of(files: &[String]) -> String {
+fn read(path: &str) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+fn summary_of(files: &[&str]) -> String {
     let all = files.iter().flat_map(|text| entries(text));
     let logged = all.filter(|(name, _)| LOGGED.contains(name));
     let parts: Vec<_> = logged
         .map(|(name, value)| format!("{name}={value}"))
         .collect();
     parts.join(" ")
+}
+
+/// Adds up all numbers that `text` has under one of `names`. `None` without any.
+fn sum_kib(text: &str, names: &[&str]) -> Option<u64> {
+    let named = entries(text).filter(|(name, _)| names.contains(name));
+    named
+        .filter_map(|(_, value)| value.split_whitespace().next()?.parse::<u64>().ok())
+        .reduce(u64::saturating_add)
 }
 
 /// The names and values in a file such as `/proc/meminfo`.
@@ -101,10 +119,16 @@ mod tests {
                        Shmem:               812 kB\n";
         let program = "Name:\tcinnabar\nVmHWM:\t  180000 kB\nVmRSS:\t  170000 kB\n";
         assert_eq!(
-            summary_of(&[machine.into(), program.into()]),
+            summary_of(&[machine, program]),
             "MemTotal=482304 kB MemFree=61220 kB Buffers=1024 kB Cached=152000 kB \
              AnonPages=201000 kB Shmem=812 kB VmHWM=180000 kB VmRSS=170000 kB"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_numbers_are_those_of_this_machine() {
+        assert!((1..=total_bytes()).contains(&spare_bytes().unwrap()));
     }
 
     #[cfg(target_os = "linux")]

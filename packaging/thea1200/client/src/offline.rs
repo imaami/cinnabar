@@ -294,6 +294,7 @@ pub fn run_offline(
                 fog_range,
                 fog_color: CLEAR_SKY,
             },
+            f32::INFINITY,
             None,
         );
         let spans = [OPAQUE_PASSES, TRANSLUCENT_PASSES]

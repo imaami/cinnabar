@@ -23,6 +23,8 @@ use assets::{RuntimeAssets, RuntimeFontCatalog};
 /// The moment a frame shows, and from where.
 pub struct Moment<'a> {
     pub view: WorldView,
+    /// The distance from which on no land is drawn.
+    pub cut: f32,
     /// The pitch and yaw of the view.
     pub rotation: [f32; 2],
     pub backdrop: Backdrop,
@@ -108,7 +110,7 @@ impl WorldPainter {
             moment.seconds,
         );
         let in_sight = self.sight.before(&world.stream, view.camera);
-        let blocks = terrain.renderer.visible(*view, Some(in_sight));
+        let blocks = terrain.renderer.visible(*view, moment.cut, Some(in_sight));
         let mut drawn = blocks.draw(gl, pipeline, textures, OPAQUE_PASSES);
 
         let crack = world.interactions.mining_crack(&world.stream);

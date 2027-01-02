@@ -281,11 +281,12 @@ impl WorldRenderer {
         self.total_vbo_bytes = 0;
     }
 
-    /// The resident sub-chunks that `view` can see. Only those `in_sight` have nothing solid in
-    /// front of them, if that is known.
+    /// The resident sub-chunks that `view` can see within `reach` blocks. Only those `in_sight`
+    /// have nothing solid in front of them, if that is known.
     pub fn visible(
         &self,
         view: WorldView,
+        reach: f32,
         in_sight: Option<&CaveVisibleSet>,
     ) -> VisibleTerrain<'_> {
         let frustum = Frustum::from_view_proj(view.view_proj);
@@ -297,8 +298,8 @@ impl WorldRenderer {
             .filter_map(|(_, chunk)| {
                 let min = chunk.world_origin - view.camera - Vec3::splat(1.0);
                 let max = min + Vec3::splat(side + 2.0);
-                frustum
-                    .intersects_aabb(min, max)
+                let nearest = Vec3::ZERO.clamp(min, max);
+                (nearest.length() < reach && frustum.intersects_aabb(min, max))
                     .then(|| (chunk, (chunk.center - view.camera).length_squared()))
             })
             .collect();
@@ -479,14 +480,17 @@ mod tests {
             fog_range: [20.0, 60.0],
             fog_color: [0.0; 3],
         };
-        let places = |in_sight| {
-            let seen = renderer.visible(view, in_sight);
+        let places = |reach, in_sight| {
+            let seen = renderer.visible(view, reach, in_sight);
             let places = seen.chunks.iter().map(|(chunk, _)| chunk.world_origin.x);
             places.collect::<Vec<_>>()
         };
-        assert_eq!(places(None), [0.0, 16.0, 32.0, 48.0]);
+        assert_eq!(places(f32::INFINITY, None), [0.0, 16.0, 32.0, 48.0]);
+        // The last one begins 40 blocks away, and a plant in it may reach out of it a little.
+        assert_eq!(places(38.9, None), [0.0, 16.0, 32.0]);
+        assert_eq!(places(39.1, None), [0.0, 16.0, 32.0, 48.0]);
         let nothing = CaveVisibleSet::default();
-        assert!(places(Some(&nothing)).is_empty());
+        assert!(places(f32::INFINITY, Some(&nothing)).is_empty());
     }
 
     #[test]

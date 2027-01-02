@@ -49,9 +49,10 @@ Measure before and after adding anything that stays in memory, and where possibl
   buffer that is made anew.
 
 Where memory is scarce, the client starts its server with `-low-memory`, which unloads land out of
-sight within seconds and keeps the buffers of its database small. Should the kernel kill a program
-all the same, `session/out_of_memory.rs` has it take `bedrock-core` before the server, which then
-saves the world.
+sight within seconds and keeps the buffers of its database small. With less than 40 MiB to spare,
+fog comes closer until there are 80 MiB again (`session/reach.rs`). Should the kernel still kill a
+program, `session/out_of_memory.rs` has it take `bedrock-core` before the server, which then saves
+the world.
 
 ## Run locally on desktop Linux
 

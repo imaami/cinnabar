@@ -27,6 +27,7 @@ use crate::session::local_server::OwnedLocalServer;
 use crate::session::objects::Objects;
 use crate::session::out_of_memory;
 use crate::session::painter::{Moment, Terrain, WorldPainter};
+use crate::session::reach::Reach;
 use crate::session::tick_input::TickInput;
 use crate::session::world_state::{ActiveWorld, BootstrapParams};
 use crate::session::{
@@ -242,7 +243,8 @@ pub fn run_live(
     let mut shown_light = None;
     let mut eye_brightness = EyeBrightness::default();
     let mut smoothed_fps = 50.0f32;
-    let view_blocks = f32::from(config.render_distance).max(3.0) * 16.0;
+    let mut reach = Reach::new(f32::from(config.render_distance).max(3.0) * 16.0);
+    let scarce = memory::is_scarce();
 
     let mut result = (|| -> Result<()> {
         loop {
@@ -255,6 +257,11 @@ pub fn run_live(
             if let Some(line) = frame_log.next_frame(now, memory::disk_reads()) {
                 println!("{line}: {}", memory::summary());
             }
+            let spare = || scarce.then(memory::spare_bytes).flatten();
+            if let Some(news) = reach.follow(now, spare) {
+                println!("{news}: {}", memory::summary());
+            }
+            let view_blocks = reach.blocks();
             smoothed_fps = smoothed_fps * 0.9 + (1.0 / dt) * 0.1;
 
             let was_open = menu.is_open();
@@ -661,6 +668,7 @@ pub fn run_live(
                         fog_range: backdrop.fog_range,
                         fog_color: backdrop.horizon,
                     },
+                    cut: reach.cut(),
                     rotation,
                     backdrop,
                     aspect,

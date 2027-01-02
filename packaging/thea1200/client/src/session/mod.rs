@@ -24,6 +24,7 @@ mod painter;
 mod particles;
 #[cfg(test)]
 mod play_tests;
+mod reach;
 mod sight;
 mod sign;
 #[cfg(test)]
