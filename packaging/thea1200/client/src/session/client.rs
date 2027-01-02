@@ -679,6 +679,7 @@ pub fn run_live(
                 };
                 let font = screens.loaded().map(|screens| Arc::clone(screens.font()));
                 drawn = world_painter.draw(gl, active, terrain, font.as_deref(), &moment);
+                frame_log.drew(drawn.quads);
                 frame_log.did("to draw the world", Instant::now());
 
                 ui_renderer.begin(gl, window.size);

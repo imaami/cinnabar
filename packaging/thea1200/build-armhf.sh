@@ -158,12 +158,37 @@ restore_tty() {
 }
 trap restore_tty EXIT INT TERM
 
-if [ "${CINNABAR_STDOUT:-0}" != "1" ] && [ "${SDL_VIDEODRIVER:-}" = "malifb" ] && [ -t 1 ]; then
-    ./cinnabar-thea1200 "$@" >./cinnabar.log 2>&1
+# For the log: whether the kernel can compress memory that runs short, and how much it and the
+# graphics driver hold back.
+memory_settings() {
+    echo "kernel $(uname -r), user $(id -u), swap: $(cat /proc/swaps 2>/dev/null || echo unsupported)"
+    echo "zram: $(ls -d /sys/block/zram* 2>/dev/null; grep -hs zram "/lib/modules/$(uname -r)/modules.dep")"
+    for file in /proc/sys/vm/min_free_kbytes /proc/sys/vm/overcommit_memory \
+        /sys/class/misc/mali0/device/mem_pool*; do
+        if [ -r "$file" ]; then echo "$file: $(cat "$file")"; fi
+    done
+}
+
+# For the log: the kernel's reports on programs that it ended because memory ran out.
+memory_victims() {
+    dmesg 2>/dev/null | grep -i -A 100 "oom-killer"
+}
+
+play() {
+    memory_settings
+    ./cinnabar-thea1200 "$@"
     rc=$?
-    exit "$rc"
+    memory_victims
+    return "$rc"
+}
+
+# Pandory's menu keeps the log itself. See AppRun.
+if [ "${CINNABAR_STDOUT:-0}" != "1" ] && [ "${SDL_VIDEODRIVER:-}" = "malifb" ] && [ -t 1 ]; then
+    mv -f ./cinnabar.log ./cinnabar-before.log 2>/dev/null || true
+    play "$@" >./cinnabar.log 2>&1
+else
+    play "$@"
 fi
-./cinnabar-thea1200 "$@"
 EOF
 chmod +x "$OUT_DIR/run.sh" "$OUT_DIR/cinnabar-thea1200" "$OUT_DIR/bedrock-core" "$OUT_DIR/bedrock-local-server"
 

@@ -6,20 +6,25 @@ use std::path::Path;
 
 const MACHINE: &str = "/proc/meminfo";
 const PROGRAM: &str = "/proc/self/status";
+const MAPPINGS: &str = "/proc/self/smaps";
 
 /// With less than this, buffers and caches must stay small.
 const SCARCE_BELOW_BYTES: u64 = 1_536 * 1024 * 1024;
 
 /// What the log tells. Linux before 3.14, such as the console's, does not say how much memory is
-/// available, only what that consists of.
-const LOGGED: [&str; 9] = [
+/// available, only what that consists of. `Shmem` and `Mapped` are part of `Cached`.
+const LOGGED: [&str; 13] = [
     "MemTotal",
     "MemFree",
     "MemAvailable",
     "Buffers",
     "Cached",
     "Shmem",
+    "Mapped",
     "AnonPages",
+    "Slab",
+    "KernelStack",
+    "PageTables",
     "VmHWM",
     "VmRSS",
 ];
@@ -44,8 +49,10 @@ pub fn is_scarce() -> bool {
 
 /// The machine's memory and this program's share of it in one line.
 pub fn summary() -> String {
-    let [machine, program] = [MACHINE, PROGRAM].map(read);
-    summary_of(&[&machine, &program])
+    let [machine, program, mappings] = [MACHINE, PROGRAM, MAPPINGS].map(read);
+    let mut parts = vec![summary_of(&[&machine, &program])];
+    parts.extend(shares_of(&program, &mappings));
+    parts.join(" ")
 }
 
 /// How many pages this program had to read from disk so far. With too little memory, it reads its
@@ -90,6 +97,21 @@ fn summary_of(files: &[&str]) -> String {
     parts.join(" ")
 }
 
+/// What this program's `VmRSS` consists of: memory of its own, pages of files, and the graphics
+/// driver's memory for it, which the driver adds to the sum but to none of the `mappings`, and the
+/// machine's numbers leave out.
+fn shares_of(program: &str, mappings: &str) -> Option<String> {
+    let [all, mapped, own] = [
+        (program, "VmRSS"),
+        (mappings, "Rss"),
+        (mappings, "Anonymous"),
+    ]
+    .map(|(text, name)| sum_kib(text, &[name]));
+    let (all, mapped, own) = (all?, mapped?, own?);
+    let (files, driver) = (mapped.saturating_sub(own), all.saturating_sub(mapped));
+    Some(format!("Own={own} kB Files={files} kB Driver={driver} kB"))
+}
+
 /// Adds up all numbers that `text` has under one of `names`. `None` without any.
 fn sum_kib(text: &str, names: &[&str]) -> Option<u64> {
     let named = entries(text).filter(|(name, _)| names.contains(name));
@@ -116,19 +138,51 @@ mod tests {
                        Cached:           152000 kB\n\
                        SwapCached:            0 kB\n\
                        AnonPages:        201000 kB\n\
-                       Shmem:               812 kB\n";
+                       Mapped:            61000 kB\n\
+                       Shmem:               812 kB\n\
+                       Slab:              11000 kB\n\
+                       KernelStack:        1500 kB\n\
+                       PageTables:         2400 kB\n\
+                       VmallocTotal:     573440 kB\n";
         let program = "Name:\tcinnabar\nVmHWM:\t  180000 kB\nVmRSS:\t  170000 kB\n";
         assert_eq!(
             summary_of(&[machine, program]),
             "MemTotal=482304 kB MemFree=61220 kB Buffers=1024 kB Cached=152000 kB \
-             AnonPages=201000 kB Shmem=812 kB VmHWM=180000 kB VmRSS=170000 kB"
+             AnonPages=201000 kB Mapped=61000 kB Shmem=812 kB Slab=11000 kB KernelStack=1500 kB \
+             PageTables=2400 kB VmHWM=180000 kB VmRSS=170000 kB"
         );
+    }
+
+    #[test]
+    fn the_log_tells_the_programs_memory_from_the_drivers() {
+        let mappings = "00010000-00c00000 r-xp 00000000 08:11 42         /mnt/cinnabar-thea1200\n\
+                        Size:              12224 kB\n\
+                        Rss:                9000 kB\n\
+                        Anonymous:             0 kB\n\
+                        01000000-09000000 rw-p 00000000 00:00 0          [heap]\n\
+                        Size:             131072 kB\n\
+                        Rss:              110000 kB\n\
+                        Anonymous:        110000 kB\n\
+                        a0000000-a2000000 rw-s 00041000 00:05 7777       /dev/mali0\n\
+                        Size:              32768 kB\n\
+                        Rss:                   0 kB\n\
+                        Anonymous:             0 kB\n";
+        let program = "Name:\tcinnabar\nVmRSS:\t  200000 kB\n";
+        assert_eq!(
+            shares_of(program, mappings).unwrap(),
+            "Own=110000 kB Files=9000 kB Driver=81000 kB"
+        );
+        assert_eq!(shares_of(program, ""), None);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn the_numbers_are_those_of_this_machine() {
         assert!((1..=total_bytes()).contains(&spare_bytes().unwrap()));
+        let summary = summary();
+        for name in ["MemTotal=", "VmRSS=", "Own=", "Files=", "Driver="] {
+            assert!(summary.contains(name), "no {name} in {summary}");
+        }
     }
 
     #[cfg(target_os = "linux")]

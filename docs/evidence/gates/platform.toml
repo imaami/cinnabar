@@ -98,9 +98,9 @@ closes_when = "THEGAMEPAD and a gamepad with two sticks play a session on a phys
 [[gap]]
 id = "platform-thea1200-memory"
 kind = "unverified"
-paths = ["packaging/thea1200/client/src/memory.rs", "packaging/thea1200/client/src/session/frame_log.rs", "tools/localserver/thrifty_db.go"]
-summary = "cinnabar-thea1200 fits into the console's memory without rereading itself from the USB stick only in an emulation of the console."
-closes_when = "A physical THEA1200 flies through new land for half an hour, and the log of pauses names none that waited for the disk."
+paths = ["packaging/thea1200/client/src/memory.rs", "packaging/thea1200/client/src/session/frame_log.rs", "packaging/thea1200/client/src/session/out_of_memory.rs", "packaging/thea1200/client/src/session/reach.rs", "tools/localserver/thrifty_db.go"]
+summary = "cinnabar-thea1200 fits into the console's memory without rereading itself from the USB stick only in an emulation of the console, which lacks its graphics driver."
+closes_when = "A physical THEA1200 is played for an hour, and the log names no pause that waited for the disk, no short view and no killed program."
 
 [[gap]]
 id = "platform-browser-client"

@@ -190,8 +190,10 @@ stands close and sets wood on fire, as in Bedrock.
 Worlds are saved every two minutes, whenever the Game Menu opens and on quitting. Open the menu
 before switching the console off at the wall, or up to two minutes of play are lost.
 
-`cinnabar.log` beside `run.sh` has the messages of the last start. It names the game's pauses, what
-each of them waited for, and after `MemTotal=` how much of the console's memory was in use.
+`cinnabar.log` beside `run.sh` has the messages of the last start, `cinnabar-before.log` those of the
+start before it. They name the game's pauses, what each of them waited for, and after `MemTotal=` how
+much of the console's memory was in use. `Driver=` is the graphics driver's part in that. The
+kernel's reports on programs that it killed follow at the end.
 
 `worlds/cinnabar-device.json` tells the worlds who the player is. Keep it with them when copying
 them to another drive: without it every world greets a new player, at the spawn point with an empty

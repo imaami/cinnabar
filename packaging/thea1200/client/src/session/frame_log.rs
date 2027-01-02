@@ -21,6 +21,10 @@ pub struct FrameLog {
     /// The pages that were read from disk until this frame.
     disk_reads: u64,
     told: Instant,
+    /// The frames since then.
+    frames: u32,
+    /// The most quads that one of them drew. The graphics driver takes memory for each.
+    most_quads: usize,
     /// Pauses that the log has not heard about.
     untold: u32,
 }
@@ -34,6 +38,8 @@ impl FrameLog {
             longest: ("", Duration::ZERO),
             disk_reads,
             told: now,
+            frames: 0,
+            most_quads: 0,
             untold: 0,
         }
     }
@@ -47,6 +53,11 @@ impl FrameLog {
         self.work = now;
     }
 
+    /// Notes that this frame drew `quads` of land.
+    pub fn drew(&mut self, quads: usize) {
+        self.most_quads = self.most_quads.max(quads);
+    }
+
     /// Ends the frame, until which the program read `disk_reads` pages from disk. Returns what the
     /// log should say now.
     pub fn next_frame(&mut self, now: Instant, disk_reads: u64) -> Option<String> {
@@ -54,6 +65,7 @@ impl FrameLog {
         let (work, longest) = std::mem::take(&mut self.longest);
         let read = disk_reads.saturating_sub(self.disk_reads);
         (self.frame, self.work, self.disk_reads) = (now, now, disk_reads);
+        self.frames += 1;
 
         let quiet = now.duration_since(self.told);
         let minutes = now.duration_since(self.started).as_secs() / 60;
@@ -77,7 +89,12 @@ impl FrameLog {
             format!("minute {minutes}")
         };
         self.told = now;
-        Some(line)
+        let frames = std::mem::take(&mut self.frames);
+        let rate = f64::from(frames) / quiet.as_secs_f64().max(1.0);
+        let quads = std::mem::take(&mut self.most_quads);
+        Some(format!(
+            "{line}, {rate:.0} frames a second, {quads} quads at most"
+        ))
     }
 }
 
@@ -101,6 +118,7 @@ mod tests {
             log.did("for input", *now);
             *now += Duration::from_millis(millis);
             *disk_reads += reads;
+            log.drew(millis as usize);
             log.did("to draw", *now);
             log.next_frame(*now, *disk_reads)
         }
@@ -118,7 +136,8 @@ mod tests {
         assert_eq!(run.smooth(70), [""; 0]);
         assert_eq!(
             run.frame(2_000, 300).unwrap(),
-            "minute 1: a frame took 2.01 s, 2.00 s of it to draw, with 300 pages from disk"
+            "minute 1: a frame took 2.01 s, 2.00 s of it to draw, with 300 pages from disk, \
+             10 frames a second, 2000 quads at most"
         );
         assert_eq!(run.smooth(60), [""; 0]);
     }
@@ -134,6 +153,13 @@ mod tests {
     #[test]
     fn a_smooth_game_says_so_now_and_then() {
         let mut run = Run::new();
-        assert_eq!(run.smooth(11 * 60), ["minute 5", "minute 10"]);
+        run.frame(300, 0);
+        assert_eq!(
+            run.smooth(11 * 60),
+            [
+                "minute 5, 10 frames a second, 300 quads at most",
+                "minute 10, 10 frames a second, 95 quads at most"
+            ]
+        );
     }
 }

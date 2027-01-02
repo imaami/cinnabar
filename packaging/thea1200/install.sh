@@ -149,7 +149,7 @@ if [ "$here" != "$(CDPATH='' cd -P -- "$game" && pwd)" ]; then
     for item in "$here"/*; do
         case ${item##*/} in
             # The game and bench.sh write these. The stick keeps its own.
-            worlds | cinnabar-options.* | cinnabar.log | CINNABAR-*.txt) ;;
+            worlds | cinnabar-options.* | cinnabar*.log | CINNABAR-*.txt) ;;
             *) cp -R -- "$item" "$game/" ;;
         esac
     done

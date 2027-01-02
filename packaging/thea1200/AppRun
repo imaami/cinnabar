@@ -8,8 +8,10 @@ for root in /mnt /run/media/usb; do
     if [ -r "$root/gamecontrollerdb.txt" ]; then
         export SDL_GAMECONTROLLERCONFIG_FILE="$root/gamecontrollerdb.txt"
     fi
-    if [ -f "$root/cinnabar-thea1200/run.sh" ]; then
-        exec /bin/sh "$root/cinnabar-thea1200/run.sh" "$@" >"$root/cinnabar-thea1200/cinnabar.log" 2>&1
+    game=$root/cinnabar-thea1200
+    if [ -f "$game/run.sh" ]; then
+        mv -f "$game/cinnabar.log" "$game/cinnabar-before.log" 2>/dev/null || true
+        exec /bin/sh "$game/run.sh" "$@" >"$game/cinnabar.log" 2>&1
     fi
 done
 echo "Cinnabar THEA1200 not found at /mnt/cinnabar-thea1200/run.sh" >&2
